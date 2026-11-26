@@ -292,6 +292,8 @@ import { fitUiGroup } from "@/engine/foundation/ui/layout";
 import { createExperimentalHud, experimentalRows, experimentalTabs } from "./hud/experimental-hud";
 import { createEventCalendarHud } from "./hud/event-calendar-hud";
 import { createMaintenanceNoticeHud } from "./hud/maintenance-notice-hud";
+import { createTitleRegister } from "./title/register";
+import { REGISTER_CANCEL, REGISTER_ID, REGISTER_SUBMIT } from "@/engine/foundation/ui/title-register";
 import { createJobHonorHud } from "./hud/job-honor-hud";
 import {
 	JOB_HONOR_HEIGHT,
@@ -1516,6 +1518,9 @@ export function createUi( ports: UiPorts ) {
 	const eventCalendar = createEventCalendarHud();
 	// Port-only (#3925): the title screens' maintenance notice feed.
 	const maintenanceHud = createMaintenanceNoticeHud();
+	// Port-only, not native (server SRO_ACCOUNT_REGISTRATION): the login
+	// window's Register button and popup.
+	const titleRegister = createTitleRegister();
 	// Port-only, not native (#3530): the Job Honor Rank window's state.
 	const jobHonor = createJobHonorHud();
 	// Port-only, not native (#3648): the Styria Clash windows' state,
@@ -4688,6 +4693,8 @@ export function createUi( ports: UiPorts ) {
 			if ( composing ) return;
 			id = "shop-trade";
 		}
+		// Enter in the Register popup registers instead of logging in.
+		if ( id === "submit" && titleRegister.isOpen() ) id = REGISTER_SUBMIT;
 		if ( id === "submit" ) {
 			if ( view.frontend?.dialog || view.frontend?.creation ) return;
 			id = phase === "world" ? "chat-send" : phase === "character-select" ? "enter" : "login";
@@ -6123,6 +6130,17 @@ export function createUi( ports: UiPorts ) {
 		} else if ( id.startsWith( "chat-channel:" ) ) {
 			chatChannel = Number( id.slice( 13 ) );
 			chatPage = 0;
+		} else if ( titleRegister.owns( id ) ) {
+			// Port-only, not native (SRO_ACCOUNT_REGISTRATION): the popup's
+			// controls. Opening focuses its ID edit; closing leaves no focus.
+			if ( titleRegister.activate( id, endpoint ) ) {
+				sound( "open" );
+				focus = REGISTER_ID;
+				focusRequest = { id: REGISTER_ID, revision: ++focusRevision, caret: 0 };
+			} else if ( id === REGISTER_CANCEL ) {
+				sound( "close" );
+				if ( focus && titleRegister.owns( focus ) ) focus = null;
+			}
 		} else if ( id === "native:servers" ) {
 			if ( !serverList ) sound( "open" );
 			serverList = true;
@@ -10340,6 +10358,7 @@ export function createUi( ports: UiPorts ) {
 				} else if ( event.id === "chat-target" ) chatTarget = event.value;
 				else if ( event.id === "account" ) account = event.value;
 				else if ( event.id === "password" ) password = event.value;
+				else if ( titleRegister.owns( event.id ) ) titleRegister.type( event.id, event.value );
 				else if ( event.id === "endpoint" ) {
 					endpoint = event.value;
 					servers = [];
@@ -10384,6 +10403,11 @@ export function createUi( ports: UiPorts ) {
 					}
 					confirmDrop = "";
 					closeServer();
+					// Port-only (SRO_ACCOUNT_REGISTRATION): Escape closes the popup.
+					if ( titleRegister.close() ) {
+						sound( "close" );
+						if ( focus && titleRegister.owns( focus ) ) focus = null;
+					}
 					confirmAbandon = false;
 					if ( panel ) closePanelByPlayer();
 					else if ( view?.session?.phase === "world" ) setPanel( "System" );
@@ -13014,6 +13038,22 @@ export function createUi( ports: UiPorts ) {
 			const noticeOn = experimental.state().saved.maintenanceNotice;
 			maintenanceHud.frame( apiBase, now, noticeOn && !worldVisible );
 			const maintenanceLine = noticeOn ? maintenanceHud.notice() ?? undefined : undefined;
+			// Port-only, not native (SRO_ACCOUNT_REGISTRATION): whether the
+			// login window offers Register, and what the popup's request
+			// answered. A created account fills the login window.
+			const registerScreen = !next.frontend || worldVisible ?
+				"away" :
+				next.frontend.phase === "login" ?
+				"login" :
+				"title";
+			if ( titleRegister.frame( endpoint, now, registerScreen ) ) dirty = true;
+			const registered = titleRegister.takeCreated();
+			if ( registered ) {
+				account = registered.id;
+				password = registered.password;
+				if ( focus && titleRegister.owns( focus ) ) focus = null;
+			}
+			const registerView = titleRegister.view();
 			if ( !(phase === "world" || retainedWorld) ) windowWarm.reset();
 			// One unseen window build per idle frame; see window-warm.ts.
 			const warming = windowWarm.begin(
@@ -13062,7 +13102,8 @@ export function createUi( ports: UiPorts ) {
 							now,
 							message: error,
 							credentialsLocked: loginReplyPending || phase === "authenticating",
-							notice: maintenanceLine
+							notice: maintenanceLine,
+							register: registerView
 						},
 						roster,
 						selectedCharacter
@@ -13095,7 +13136,8 @@ export function createUi( ports: UiPorts ) {
 						now,
 						message: error,
 						credentialsLocked: loginReplyPending || phase === "authenticating",
-						notice: maintenanceLine
+						notice: maintenanceLine,
+						register: registerView
 					},
 					roster,
 					selectedCharacter
@@ -31417,6 +31459,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					stallCategories,
 					localization,
 					title,
+					titleRegister,
 					text
 				]
 			) {

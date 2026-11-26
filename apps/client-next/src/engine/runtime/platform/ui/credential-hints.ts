@@ -4,8 +4,9 @@
 credential-hints.ts - which mirrored text edits a password manager may use
 
 The bridge mirrors every text edit as a real input, so password managers
-see them all. Only the title screen's login edits may be saved or filled;
-every other edit is marked for the managers to leave alone.
+see them all. Only the title screen's login edits (and the port-only
+Register popup's) may be saved or filled; every other edit is marked for
+the managers to leave alone.
 
 ===========================================================================
 */
@@ -14,7 +15,12 @@ every other edit is marked for the managers to leave alone.
 // save or fill. Value is the autocomplete token that identifies the field.
 const LOGIN_AUTOCOMPLETE: Readonly<Record<string, string>> = {
 	account: "username",
-	password: "current-password"
+	password: "current-password",
+	// Port-only (SRO_ACCOUNT_REGISTRATION): the Register popup's edits
+	// (ui/title/register.ts), so a manager offers to save the new account.
+	"register:id": "username",
+	"register:password": "new-password",
+	"register:confirm": "new-password"
 };
 
 /*

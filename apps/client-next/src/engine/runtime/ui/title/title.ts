@@ -27,6 +27,8 @@ import { screenPoint } from "@/engine/foundation/rendering/screen-point";
 import type { TitleNode, TitleInteraction } from "./internal/title-contract";
 import { skillPointReadouts } from "@/engine/foundation/ui/hud-readouts";
 import { serverStateBand } from "@/engine/foundation/ui/title-status";
+import { titleEditQuads } from "@/engine/foundation/ui/title-edit";
+import { drawRegisterEntry, drawRegisterWindow } from "./register-window";
 
 // The authored width of the title's top and bottom bars (pstitle
 // GDR_STA_SCREENUP / GDR_STA_SCREENDOWN, 1600 x 172).
@@ -34,6 +36,12 @@ const SCREEN_BAR_WIDTH = 1600;
 // Port-only: on a narrow screen the version sits this far above the bottom,
 // on the project credit's row, clear of the copyright line.
 const NARROW_VERSION_BOTTOM = 45;
+// The Connect/Exit row's x offsets from the centre: native, and with the
+// port-only Register button between them (SRO_ACCOUNT_REGISTRATION).
+const NATIVE_ROW = { connect: -100, exit: 9 } as const;
+const REGISTER_ROW = { connect: -146, register: -46, exit: 54 } as const;
+// The login window and the Register popup cross-fade like the server list.
+const PANEL_FADE_MS = 500;
 /*
 ================
 createTitleUi
@@ -44,7 +52,7 @@ export function createTitleUi(
 	base: string
 ) {
 	const resources = createTitleResources( assets, base );
-	let listAlpha = 0, lastTime: number | null = null;
+	let listAlpha = 0, registerAlpha = 0, lastTime: number | null = null;
 	const nameAlpha = new Map<number, number>(), raceAlpha = [ 0, 0 ];
 	return {
 		/*
@@ -188,6 +196,11 @@ export function createTitleUi(
 			lastTime = input.now;
 			// 0x741BD0 loads float 0.5 at 0xBD5034 for both server/main chrome fades.
 			listAlpha = Math.max( 0, Math.min( 1, listAlpha + (serverList ? 1 : -1) * elapsed / 500 ) );
+			const registerOpen = input.register?.open === true;
+			registerAlpha = Math.max(
+				0,
+				Math.min( 1, registerAlpha + (registerOpen ? 1 : -1) * elapsed / PANEL_FADE_MS )
+			);
 			/*
 			================
 			fill
@@ -742,9 +755,10 @@ export function createTitleUi(
 					controls.push( { id: "frontend:reveal", kind: "button", label: "Continue to login", rect: full } );
 				} else {
 					const alpha = phase === "login-reveal" ? state.alpha : 1,
-						mainAlpha = alpha * (1 - listAlpha),
-						interactive = !serverList && phase !== "login-accepted";
+						mainAlpha = alpha * (1 - listAlpha) * (1 - registerAlpha),
+						interactive = !serverList && !registerOpen && phase !== "login-accepted";
 					picture( "GDR_STA_TITLE", undefined, alpha );
+					const loginWindow: UiRect = [ cx - 144, cy + 6, 288, 140 ];
 					if ( mainAlpha > 0 ) {
 						const firstQuad = quads.length, firstControl = controls.length;
 						// Preserve 0x743B80's anchor where it fits; tall windows need a panel gap.
@@ -754,7 +768,7 @@ export function createTitleUi(
 							508 * scale,
 							172 * scale
 						], mainAlpha );
-						const login: UiRect = [ cx - 144, cy + 6, 288, 140 ];
+						const login = loginWindow;
 						picture( "GDR_STA_LOGINWINDOW", login, mainAlpha );
 						for ( const name of [ "GDR_STATIC1", "GDR_STATIC2", "GDR_STATIC3" ] ) {
 							const n = nodes![name]!;
@@ -769,18 +783,7 @@ export function createTitleUi(
 								"text"
 							], [ "GDR_EDIT_PASS", "password", password, "Password", "password" ] ] as const
 						) {
-							const n = nodes![name]!,
-								r = local( name, login ),
-								c = n.clientRect,
-								display = kind === "password" ? "*".repeat( Math.min( value.length, 24 ) ) : value;
-							const area: UiRect = c ?
-								[
-									r[0] + c.x,
-									r[1] + c.y,
-									Math.max( 0, r[2] - c.x - c.width ),
-									Math.max( 0, r[3] - c.y - c.height )
-								] :
-								r;
+							const r = local( name, login );
 							if ( interactive ) {
 								controls.push( {
 									id,
@@ -791,43 +794,19 @@ export function createTitleUi(
 									disabled: input.credentialsLocked === true
 								} );
 							}
-							if ( input.focus === id ) {
-								const font = data.font.fonts[String( n.fontIndex ?? 0 )]!,
-									width = ( s: string ) =>
-										Array.from( s ).reduce(
-											( sum, c ) =>
-												sum +
-												(font.glyphs[String( c.codePointAt( 0 ) )] ?? font.glyphs["63"])!
-													.advanceX,
-											0
-										);
-								const line = font.recordHeight + 5,
-									start = Math.min( display.length, input.selection?.[0] ?? display.length ),
-									end = Math.min( display.length, input.selection?.[1] ?? start );
-								const x = area[0] +
-										(n.hAlign === 1 ? Math.floor( (area[2] - width( display )) / 2 ) : 0) +
-										width( display.slice( 0, start ) ),
-									y = area[1] + Math.floor( (area[3] - line) / 2 );
-								if ( end > start ) {
-									quads.push( {
-										rect: [ x, y, width( display.slice( start, end ) ), line ],
-										uv: [ 0, 0, 1, 1 ],
-										clip: area,
-										texture: "",
-										color: [ .2, .4, .8, .6 * mainAlpha ]
-									} );
-								}
-								if ( Math.floor( input.now / 500 ) % 2 === 0 ) {
-									quads.push( {
-										rect: [ x, y, 1, line ],
-										uv: [ 0, 0, 1, 1 ],
-										clip: area,
-										texture: "",
-										color: [ 1, 1, 1, mainAlpha ]
-									} );
-								}
-							}
-							text( display, area, mainAlpha, n.hAlign ?? 0, [ 1, 1, 1, 1 ], area, n, "clip" );
+							paths.push( data.font.image );
+							quads.push(
+								...titleEditQuads( data.font, {
+									style: nodes![name]!,
+									rect: r,
+									value,
+									kind,
+									focused: input.focus === id,
+									selection: input.selection,
+									now: input.now,
+									alpha: mainAlpha
+								} )
+							);
 						}
 						// Only a login attempt locks the server choice. A list refresh
 						// must not: the overlay drops clicks on a disabled control, and
@@ -846,11 +825,12 @@ export function createTitleUi(
 							local( "GDR_STA_SERVER", login ),
 							mainAlpha
 						);
+						const row = input.register ? REGISTER_ROW : NATIVE_ROW;
 						for (
-							const [name, id, x] of [ [ "GDR_BTN_OK", "login", cx - 100 ], [
+							const [name, id, x] of [ [ "GDR_BTN_OK", "login", cx + row.connect ], [
 								"GDR_BTN_CANCEL",
 								"logout",
-								cx + 9
+								cx + row.exit
 							] ] as const
 						) {
 							const n = nodes![name]!;
@@ -863,6 +843,40 @@ export function createTitleUi(
 								pending
 							);
 						}
+						// Port-only, not native (SRO_ACCOUNT_REGISTRATION).
+						if ( input.register ) {
+							const ok = nodes!.GDR_BTN_OK!;
+							const entry = drawRegisterEntry( nodes!, data.font, input.register, input, {
+								full,
+								login,
+								cx,
+								buttonY: cy + 156,
+								alpha: mainAlpha,
+								interactive,
+								rect: [ cx + REGISTER_ROW.register, cy + 156, ok.rect.width, ok.rect.height ],
+								pending
+							} );
+							quads.push( ...entry.quads );
+							controls.push( ...entry.controls );
+							paths.push( ...entry.paths );
+						}
+						fitUiGroup( quads, controls, firstQuad, firstControl, playfield, full );
+					}
+					// Port-only, not native (SRO_ACCOUNT_REGISTRATION): the
+					// Register popup in the login window's place.
+					if ( registerAlpha > 0 && input.register ) {
+						const firstQuad = quads.length, firstControl = controls.length;
+						const popup = drawRegisterWindow( nodes!, data.font, data.text, input.register, input, {
+							full,
+							login: loginWindow,
+							cx,
+							buttonY: cy + 156,
+							alpha: alpha * registerAlpha,
+							interactive: registerOpen && phase === "login"
+						} );
+						quads.push( ...popup.quads );
+						controls.push( ...popup.controls );
+						paths.push( ...popup.paths );
 						fitUiGroup( quads, controls, firstQuad, firstControl, playfield, full );
 					}
 					if ( listAlpha > 0 ) {

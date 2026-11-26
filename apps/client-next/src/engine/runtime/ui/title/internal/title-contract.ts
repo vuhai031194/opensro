@@ -40,4 +40,8 @@ export interface TitleInteraction {
 	// login and server-list screens, while the Experimental row is on and
 	// a maintenance runs. Absent is the native title.
 	notice?: string;
+	// Port-only, not native (server SRO_ACCOUNT_REGISTRATION): the
+	// Register button and popup, present only while the Agent says
+	// registration is on (register.ts). Absent is the native title.
+	register?: import("@/engine/foundation/ui/title-register").TitleRegisterView;
 }

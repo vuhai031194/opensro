@@ -130,6 +130,10 @@ type Config struct {
 	// Port-only, not native: off is the native list; see
 	// agentapi.EnvComingSoonShards.
 	ComingSoonShards bool
+	// AccountRegistration lets the title login screen create accounts
+	// (/title/register, SRO_ACCOUNT_REGISTRATION). Port-only, not
+	// native: off is the native title; see register.go.
+	AccountRegistration bool
 	// BugReports is nil when the operator has not configured bug reports.
 	BugReports *bugreport.Service
 	// BcryptCost is the cost of the unknown-account refusal and of the hashes
@@ -182,7 +186,11 @@ type Server struct {
 	maintenanceGatePath string
 	// comingSoonShards mirrors Config.
 	comingSoonShards bool
-	bugReports       *bugreport.Service
+	// accountRegistration mirrors Config; registerAttempts paces the
+	// title registrations one client address may make (register.go).
+	accountRegistration bool
+	registerAttempts    *loginLimiter
+	bugReports          *bugreport.Service
 	// startedAt is when this Agent was built, for /title/build's uptime.
 	startedAt        time.Time
 	revokedMu        sync.Mutex
@@ -278,6 +286,8 @@ func New(config Config) (*Server, error) {
 		maintenanceMessage:      config.MaintenanceMessage,
 		maintenanceGatePath:     config.MaintenanceGatePath,
 		comingSoonShards:        config.ComingSoonShards,
+		accountRegistration:     config.AccountRegistration,
+		registerAttempts:        newRegisterLimiter(now),
 		bugReports:              config.BugReports,
 		startedAt:               now(),
 		revokedNonces:           make(map[string]time.Time),
@@ -319,6 +329,12 @@ func (server *Server) Handler() http.Handler {
 	mux.Handle(
 		loginPath,
 		browser(server.requireRunning(http.HandlerFunc(server.handleLogin))),
+	)
+	// Port-only, not native (SRO_ACCOUNT_REGISTRATION): always routed so
+	// the client can ask; off answers disabled (register.go).
+	mux.Handle(
+		registerPath,
+		browser(server.requireRunning(http.HandlerFunc(server.handleRegister))),
 	)
 	mux.HandleFunc("/marks/", server.handleMark)
 	mux.Handle("/title/session", browser(server.requireRunning(http.HandlerFunc(server.handleBrowserSession))))

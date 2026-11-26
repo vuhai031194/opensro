@@ -235,7 +235,9 @@ export const rules = {
 		// The Agent's public schedule feed for the port-only Event Calendar (#3532).
 		runtime + "ui/hud/event-calendar-hud.ts",
 		// The Agent's public schedule feed for the port-only title maintenance notice (#3925).
-		runtime + "ui/hud/maintenance-notice-hud.ts"
+		runtime + "ui/hud/maintenance-notice-hud.ts",
+		// The port-only title registration (SRO_ACCOUNT_REGISTRATION): GET and POST /title/register.
+		runtime + "ui/title/register.ts"
 	],
 	WebSocket: [ runtime + "simulation/worker/network/network.ts" ],
 	WebTransport: [ runtime + "simulation/worker/network/network.ts" ],

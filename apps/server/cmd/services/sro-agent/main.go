@@ -130,6 +130,7 @@ func main() {
 		MaintenanceMessage:      agentapi.MaintenanceMessageFromEnv(),
 		MaintenanceGatePath:     strings.TrimSpace(os.Getenv(agentapi.EnvMaintenanceGate)),
 		ComingSoonShards:        agentapi.ComingSoonShardsFromEnv(),
+		AccountRegistration:     agentapi.AccountRegistrationFromEnv(),
 		ControlIdentityVerifier: controlVerifier,
 		ControlNamespace:        nomadNamespace,
 		AllowedOrigins:          splitCSV(os.Getenv(envOrigins)),

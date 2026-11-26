@@ -1,0 +1,212 @@
+/*
+===========================================================================
+
+register_test.go - title account registration (SRO_ACCOUNT_REGISTRATION)
+
+Both switch settings: off serves the native title (GET says disabled,
+POST refuses and creates nothing); on creates an account the login path
+accepts at once, refuses a taken id case-insensitively, rejects a bad id
+or password before the per-address allowance is spent, and paces the
+rest.
+
+===========================================================================
+*/
+
+package agentserver
+
+import (
+	"context"
+	"net/http"
+	"path/filepath"
+	"testing"
+
+	"golang.org/x/crypto/bcrypt"
+	"opensro.online/server/internal/security/auth"
+)
+
+/*
+================
+registerFixture
+
+An Agent over the real account store, with the registration switch set.
+================
+*/
+func registerFixture(t *testing.T, enabled bool) (agentFixture, *auth.Accounts) {
+	t.Helper()
+	accounts, err := auth.OpenAccountsWith(
+		filepath.Join(t.TempDir(), "accounts.db"),
+		auth.AccountsOptions{BcryptCost: bcrypt.MinCost},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = accounts.Close() })
+	fixture := newAgentFixture(
+		t,
+		http.NotFoundHandler(),
+		http.NotFoundHandler(),
+		func(config *Config) {
+			config.Accounts = accounts
+			config.AccountRegistration = enabled
+		},
+	)
+	return fixture, accounts
+}
+
+/*
+================
+registerAnswer
+
+One POST /title/register; the status and the decoded body.
+================
+*/
+func registerAnswer(t *testing.T, fixture agentFixture, body string) (int, map[string]any) {
+	t.Helper()
+	response := performJSON(t, fixture.handler, http.MethodPost, registerPath, body, "")
+	return response.Code, decodeObject(t, response)
+}
+
+/*
+================
+registerEnabled
+
+What GET /title/register says.
+================
+*/
+func registerEnabled(t *testing.T, fixture agentFixture) bool {
+	t.Helper()
+	response := performJSON(t, fixture.handler, http.MethodGet, registerPath, "", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET status = %d, body = %s", response.Code, response.Body.String())
+	}
+	enabled, ok := decodeObject(t, response)["enabled"].(bool)
+	if !ok {
+		t.Fatalf("GET body has no enabled flag: %s", response.Body.String())
+	}
+	return enabled
+}
+
+/*
+================
+TestRegisterOffIsNative
+================
+*/
+func TestRegisterOffIsNative(t *testing.T) {
+	fixture, accounts := registerFixture(t, false)
+	if registerEnabled(t, fixture) {
+		t.Fatal("GET reports registration enabled with the switch off")
+	}
+	status, body := registerAnswer(t, fixture, `{"id":"newbie","password":"password1"}`)
+	if status != http.StatusNotFound || body["code"] != registerCodeDisabled {
+		t.Fatalf("POST = %d %v, want 404 %s", status, body, registerCodeDisabled)
+	}
+	if _, err := accounts.Lookup("newbie"); err == nil {
+		t.Fatal("a disabled registration created an account")
+	}
+}
+
+/*
+================
+TestRegisterCreatesLoginAccount
+================
+*/
+func TestRegisterCreatesLoginAccount(t *testing.T) {
+	fixture, accounts := registerFixture(t, true)
+	if !registerEnabled(t, fixture) {
+		t.Fatal("GET reports registration disabled with the switch on")
+	}
+	status, body := registerAnswer(t, fixture, `{"id":"Newbie_01","password":"password1"}`)
+	if status != http.StatusOK || body["ok"] != true || body["id"] != "Newbie_01" {
+		t.Fatalf("POST = %d %v, want ok for Newbie_01", status, body)
+	}
+	valid, err := accounts.Verify(context.Background(), "Newbie_01", "password1")
+	if err != nil || !valid {
+		t.Fatalf("the new account does not verify: valid=%v err=%v", valid, err)
+	}
+	// The login path resolves the typed id case-insensitively to the stored one.
+	if stored, _, found := accounts.Credential("newbie_01"); !found || stored != "Newbie_01" {
+		t.Fatalf("Credential(newbie_01) = %q %v", stored, found)
+	}
+	status, body = registerAnswer(t, fixture, `{"id":"NEWBIE_01","password":"password2"}`)
+	if status != http.StatusOK || body["ok"] != false || body["code"] != registerCodeExists {
+		t.Fatalf("taken id = %d %v, want %s", status, body, registerCodeExists)
+	}
+}
+
+/*
+================
+TestRegisterRejectsShapeBeforeAllowance
+
+A bad id or password is refused without spending the address's
+allowance: after more shape refusals than the burst, a valid
+registration still succeeds.
+================
+*/
+func TestRegisterRejectsShapeBeforeAllowance(t *testing.T) {
+	fixture, _ := registerFixture(t, true)
+	cases := []struct {
+		body string
+		code string
+	}{
+		{`{"id":"abc","password":"password1"}`, registerCodeIDInvalid},
+		{`{"id":"seventeen_chars_x","password":"password1"}`, registerCodeIDInvalid},
+		{`{"id":"has space","password":"password1"}`, registerCodeIDInvalid},
+		{`{"id":"trần","password":"password1"}`, registerCodeIDInvalid},
+		{`{"id":"__open_dev__","password":"password1"}`, registerCodeIDInvalid},
+		{`{"id":"shortpw","password":"seven77"}`, registerCodePassword},
+	}
+	for _, c := range cases {
+		status, body := registerAnswer(t, fixture, c.body)
+		if status != http.StatusOK || body["code"] != c.code {
+			t.Fatalf("%s = %d %v, want %s", c.body, status, body, c.code)
+		}
+	}
+	status, body := registerAnswer(t, fixture, `{"id":"__open_dev_","password":"password1"}`)
+	if status != http.StatusOK || body["ok"] != true {
+		t.Fatalf("valid registration after shape refusals = %d %v", status, body)
+	}
+	status, body = registerAnswer(t, fixture, `{"id":"newbie","password":"password1","email":"x"}`)
+	if status != http.StatusBadRequest || body["code"] != registerCodeBadInput {
+		t.Fatalf("unknown field = %d %v, want 400 %s", status, body, registerCodeBadInput)
+	}
+}
+
+/*
+================
+TestRegisterPacesPerAddress
+================
+*/
+func TestRegisterPacesPerAddress(t *testing.T) {
+	fixture, _ := registerFixture(t, true)
+	for i := 0; i < registerAttemptBurst; i++ {
+		// Taken ids spend the allowance as well: they reveal what exists.
+		status, body := registerAnswer(t, fixture, `{"id":"repeat","password":"password1"}`)
+		if status != http.StatusOK {
+			t.Fatalf("attempt %d = %d %v", i, status, body)
+		}
+	}
+	status, body := registerAnswer(t, fixture, `{"id":"another","password":"password1"}`)
+	if status != http.StatusTooManyRequests || body["code"] != registerCodeLimited {
+		t.Fatalf("attempt past the burst = %d %v, want 429 %s", status, body, registerCodeLimited)
+	}
+}
+
+/*
+================
+TestRegisterNeedsCreatingStore
+
+A store that cannot create accounts (a fixed catalog) keeps
+registration off whatever the switch says.
+================
+*/
+func TestRegisterNeedsCreatingStore(t *testing.T) {
+	fixture := newAgentFixture(
+		t,
+		http.NotFoundHandler(),
+		http.NotFoundHandler(),
+		func(config *Config) { config.AccountRegistration = true },
+	)
+	if registerEnabled(t, fixture) {
+		t.Fatal("GET reports registration enabled over a store that cannot create")
+	}
+}

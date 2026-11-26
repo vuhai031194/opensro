@@ -91,6 +91,13 @@ const (
 	// soon and carrying no transport URL, so it can be shown but never
 	// entered (#3925).
 	EnvComingSoonShards = "SRO_COMING_SOON_SHARDS"
+
+	// EnvAccountRegistration lets a player create an account from the
+	// title login screen (/title/register, internal/agent/server).
+	// Port-only, not native: the retail title has no registration and
+	// accounts came from the operator's website. Off is the native title:
+	// the route answers disabled and the client draws no Register button.
+	EnvAccountRegistration = "SRO_ACCOUNT_REGISTRATION"
 )
 
 /*
@@ -120,6 +127,21 @@ The EnvComingSoonShards switch as the Agent reads it.
 */
 func ComingSoonShardsFromEnv() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvComingSoonShards))) {
+	case "on", "1", "true":
+		return true
+	}
+	return false
+}
+
+/*
+================
+AccountRegistrationFromEnv
+
+The EnvAccountRegistration switch as the Agent reads it.
+================
+*/
+func AccountRegistrationFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvAccountRegistration))) {
 	case "on", "1", "true":
 		return true
 	}
