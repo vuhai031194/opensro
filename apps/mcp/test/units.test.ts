@@ -9,7 +9,7 @@ rules and coordinates. No game server needed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { decodeTcvn3 } from "../src/tcvn3";
-import { ChatGuard, characterName, rawCommandRefusal, CHAT_MIN_GAP_MS } from "../src/policy";
+import { ChatGuard, characterName, rawCommandRefusal, rawTargetRefusal, CHAT_MIN_GAP_MS } from "../src/policy";
 import { describeRule, ruleMatches, validateRules, type Rule, type RuleView } from "../src/rules";
 import { direction, fromWorld, toWorld } from "../src/geo";
 import { watchHostAllowed } from "../src/watch";
@@ -52,6 +52,20 @@ test("Raw commands are allowlisted: anything that could trade, destroy or reach 
 	assert.equal( rawCommandRefusal( "gold-drop", "gold-drop" ), undefined );
 	assert.equal( rawCommandRefusal( "market", "letter-send, market" ), undefined );
 	assert.equal( rawCommandRefusal( "mall-buy", "all" ), undefined );
+});
+
+test("Raw commands never point at players, and pets only at monsters", () => {
+	const kinds: Record<number, string> = { 1: "player", 2: "monster", 3: "npc" };
+	const kindOf = ( gid: number ) => kinds[gid];
+	assert.ok( rawCommandRefusal( "action-command", undefined ) );
+	assert.ok( rawTargetRefusal( { kind: "select", gid: 1 }, kindOf ) );
+	assert.equal( rawTargetRefusal( { kind: "select", gid: 2 }, kindOf ), undefined );
+	assert.equal( rawTargetRefusal( { kind: "select", gid: 3 }, kindOf ), undefined );
+	assert.ok( rawTargetRefusal( { kind: "cos-attack", gid: 1 }, kindOf ) );
+	assert.ok( rawTargetRefusal( { kind: "cos-attack", gid: 3 }, kindOf ) );
+	assert.equal( rawTargetRefusal( { kind: "cos-attack", gid: 2 }, kindOf ), undefined );
+	assert.ok( rawTargetRefusal( { kind: "select", gid: 99 }, kindOf ) );
+	assert.equal( rawTargetRefusal( { kind: "quickslot-set" }, kindOf ), undefined );
 });
 
 test("The watch page answers only its own loopback host", () => {

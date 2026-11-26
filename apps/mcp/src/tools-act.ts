@@ -27,7 +27,7 @@ import {
 	nameForSkill,
 	skillSearch
 } from "./names";
-import { RAW_ALLOWED, rawCommandRefusal } from "./policy";
+import { RAW_ALLOWED, rawCommandRefusal, rawTargetRefusal } from "./policy";
 
 const CHANNEL_IDS = { all: 1, whisper: 2, party: 4, guild: 5 } as const;
 const STAT_PRESS_GAP_MS = 150;
@@ -367,7 +367,8 @@ export function registerActionTools( ctx: Ctx ) {
 		guard( ( { command }: { command: Record<string, unknown>; } ) => {
 			const { c } = requireWorld( ctx );
 			if ( typeof command.kind !== "string" ) return fail( "command.kind is required." );
-			const refusal = rawCommandRefusal( command.kind, env.SRO_MCP_ALLOW_RAW );
+			const refusal = rawCommandRefusal( command.kind, env.SRO_MCP_ALLOW_RAW ) ??
+				rawTargetRefusal( command as { kind: string; gid?: unknown; }, gid => c.entities.get( gid )?.kind );
 			if ( refusal ) return fail( refusal );
 			if ( command.kind === "chat" ) return fail( "Use sro_chat for chat." );
 			c.command( command as never );

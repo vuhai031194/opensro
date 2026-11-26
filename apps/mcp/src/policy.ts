@@ -24,6 +24,8 @@ is the shard owner's decision.
 // other kind (exchange, market, letters, stalls, drops, guild and fortress
 // orders, GM and debug paths, ...) is refused unless SRO_MCP_ALLOW_RAW names
 // it, or is "all". Deny by default: a kind the client adds later stays shut.
+// action-command stays out: its ids include a trade request to the selected
+// player (1006), tracing a player (1003) and the fortress return (1015).
 export const RAW_ALLOWED = new Set( [
 	"select",
 	"release-target",
@@ -35,7 +37,6 @@ export const RAW_ALLOWED = new Set( [
 	"inventory-move",
 	"inventory-sort",
 	"avatar-move",
-	"action-command",
 	"mount",
 	"cos-select",
 	"cos-follow",
@@ -67,6 +68,31 @@ export function rawCommandRefusal( kind: string, allow: string | undefined ): st
 	const allowed = new Set( (allow ?? "").split( "," ).map( s => s.trim() ).filter( Boolean ) );
 	if ( RAW_ALLOWED.has( kind ) || allowed.has( "all" ) || allowed.has( kind ) ) return undefined;
 	return `"${kind}" is not on the AI's raw command list (it could trade, give away, destroy or spend something, or reach another player). Use a dedicated tool; the owner can allow it with SRO_MCP_ALLOW_RAW.`;
+}
+
+/*
+================
+rawTargetRefusal
+
+An allowlisted kind may still point at someone: selecting a player is the
+first step of every player-directed action, and a pet attack on a player
+is a PvP act. Those raw targets must be monsters, NPCs or items (kindOf
+answers what a gid is, undefined when it is not in sight).
+================
+*/
+export function rawTargetRefusal(
+	command: { readonly kind: string; readonly gid?: unknown; },
+	kindOf: ( gid: number ) => string | undefined
+): string | undefined {
+	if ( command.kind !== "select" && command.kind !== "cos-attack" ) return undefined;
+	if ( typeof command.gid !== "number" ) return `"${command.kind}" needs a numeric gid.`;
+	const kind = kindOf( command.gid );
+	if ( kind === undefined ) return `No entity with gid ${command.gid} in sight.`;
+	if ( command.kind === "cos-attack" && kind !== "monster" ) return "A pet may only be sent against monsters.";
+	if ( kind === "player" || kind === "local-player" ) {
+		return "Raw commands may not target players; use the dedicated tools (sro_party, sro_follow).";
+	}
+	return undefined;
 }
 
 /*
