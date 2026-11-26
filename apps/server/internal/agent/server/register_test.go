@@ -7,7 +7,8 @@ Both switch settings: off serves the native title (GET says disabled,
 POST refuses and creates nothing); on creates an account the login path
 accepts at once, refuses a taken id case-insensitively, rejects a bad id
 or password before the per-address allowance is spent, and paces the
-rest per address and, for rotating addresses, for the whole Agent.
+rest per address and, for rotating addresses, with the whole Agent's
+taken-id and creation ceilings.
 
 ===========================================================================
 */
@@ -245,27 +246,63 @@ func TestRegisterCeilingBoundsRotatingAddresses(t *testing.T) {
 
 /*
 ================
-TestRegisterCeilingChargesOnlyCreatedAccounts
+TestRegisterProbeCeilingBoundsTakenIDReplays
 
-Refused creates give the ceiling's token back: a client rotating
-addresses and replaying a taken id, far past the burst, leaves the
-whole Agent's allowance for the next real registration.
+A client rotating addresses and replaying a taken id learns the answer
+registerProbeBurst times across the whole Agent, then is refused: which
+ids exist is never an unbounded oracle.
 ================
 */
-func TestRegisterCeilingChargesOnlyCreatedAccounts(t *testing.T) {
+func TestRegisterProbeCeilingBoundsTakenIDReplays(t *testing.T) {
 	fixture, accounts := registerFixture(t, true)
 	if _, err := accounts.Create(context.Background(), "taken", "password1"); err != nil {
 		t.Fatal(err)
 	}
-	for i := range 3 * registerCeilingBurst {
+	for i := range registerProbeBurst {
 		response := spoofedRegister(fixture, "taken", i)
 		if response.Code != http.StatusOK || decodeObject(t, response)["code"] != registerCodeExists {
 			t.Fatalf("taken id %d = %d %s, want %s", i, response.Code, response.Body.String(), registerCodeExists)
 		}
 	}
-	response := spoofedRegister(fixture, "realplayer", 3*registerCeilingBurst)
-	if response.Code != http.StatusOK || decodeObject(t, response)["ok"] != true {
-		t.Fatalf("a real registration after the replays = %d %s", response.Code, response.Body.String())
+	response := spoofedRegister(fixture, "taken", registerProbeBurst)
+	if response.Code != http.StatusTooManyRequests || decodeObject(t, response)["code"] != registerCodeLimited {
+		t.Fatalf("taken id past the probe ceiling = %d %s, want 429 %s",
+			response.Code, response.Body.String(), registerCodeLimited)
+	}
+}
+
+/*
+================
+TestRegisterTakenIDsNeverSpendCreations
+
+Taken-id replays charge only the probe ceiling: after them the whole
+creation burst is still there for new accounts, and the creation
+ceiling alone then refuses.
+================
+*/
+func TestRegisterTakenIDsNeverSpendCreations(t *testing.T) {
+	fixture, accounts := registerFixture(t, true)
+	if _, err := accounts.Create(context.Background(), "taken", "password1"); err != nil {
+		t.Fatal(err)
+	}
+	replays := registerProbeBurst - registerCeilingBurst - 1
+	for i := range replays {
+		if response := spoofedRegister(fixture, "taken", i); response.Code != http.StatusOK {
+			t.Fatalf("taken id %d = %d %s", i, response.Code, response.Body.String())
+		}
+	}
+	for i := range registerCeilingBurst {
+		response := spoofedRegister(fixture, fmt.Sprintf("fresh%03d", i), replays+i)
+		if response.Code != http.StatusOK || decodeObject(t, response)["ok"] != true {
+			t.Fatalf("new account %d after the replays = %d %s", i, response.Code, response.Body.String())
+		}
+	}
+	response := spoofedRegister(fixture, "onemore", replays+registerCeilingBurst)
+	if response.Code != http.StatusTooManyRequests || decodeObject(t, response)["code"] != registerCodeLimited {
+		t.Fatalf("account past the creation ceiling = %d %s, want 429", response.Code, response.Body.String())
+	}
+	if _, err := accounts.Lookup("onemore"); err == nil {
+		t.Fatal("the creation ceiling let an account through")
 	}
 }
 

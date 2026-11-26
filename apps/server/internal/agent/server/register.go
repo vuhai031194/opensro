@@ -22,9 +22,11 @@ admits any trimmed Unicode): ASCII letters, digits and '_', the shape
 the native login edit accepts and a player can retype on any keyboard.
 The shape is checked before the per-address allowance is spent, so a
 typo costs nothing; the allowance then bounds what a client learns about
-taken ids and how much bcrypt work it can cause. A whole-Agent ceiling
-behind it bounds a client that rotates its address key; it charges only
-created accounts, so refused attempts cannot lock everyone out.
+taken ids and how much bcrypt work it can cause. Behind it, for a client
+that rotates its address key, two whole-Agent ceilings: one charged for
+every taken-id check (what all clients may learn), one charged only for
+created accounts (how fast the store fills; refused attempts cannot
+spend it). A taken id is answered by lookup, before any bcrypt work.
 
 ===========================================================================
 */
@@ -58,15 +60,27 @@ const (
 	registerAttemptBurst  = 5
 	registerAttemptRefill = 10 * time.Minute
 
-	// registerCeilingBurst registrations for the whole Agent, then one
-	// every registerCeilingRefill, whatever addresses they come from. The
-	// per-address key is only as good as the edge's forwarding header
+	// The per-address key is only as good as the edge's forwarding header
 	// (clientIP trusts X-Forwarded-For from the loopback edge, and an edge
-	// that appends lets a client choose it): rotating keys must still not
-	// fill the store.
+	// that appends lets a client choose it), so two whole-Agent ceilings
+	// stand behind it, whatever addresses requests claim:
+	//
+	// registerProbeBurst attempts that reach the taken-id check, then one
+	// every registerProbeRefill. Charged for every such attempt and never
+	// given back: it bounds what all clients together learn about which
+	// ids exist.
+	registerProbeBurst  = 60
+	registerProbeRefill = 5 * time.Second
+
+	// registerCeilingBurst created accounts, then one every
+	// registerCeilingRefill. Charged only for an account actually created
+	// (a failed create gives its token back), so replaying taken ids can
+	// never spend it; it bounds how fast the store can be filled.
 	registerCeilingBurst  = 20
 	registerCeilingRefill = 30 * time.Second
-	registerCeilingKey    = "all"
+
+	// registerGlobalKey is the one bucket of each whole-Agent ceiling.
+	registerGlobalKey = "all"
 )
 
 // Stable registration refusal codes.
@@ -111,18 +125,36 @@ func newRegisterLimiter(now func() time.Time) *loginLimiter {
 
 /*
 ================
-newRegisterCeiling
+newRegisterGlobal
 
-The whole Agent's registration allowance: one bucket, registerCeilingKey.
+A whole-Agent registration ceiling: one bucket, registerGlobalKey.
 ================
 */
-func newRegisterCeiling(now func() time.Time) *loginLimiter {
+func newRegisterGlobal(now func() time.Time, burst int, refill time.Duration) *loginLimiter {
 	return &loginLimiter{keyed: pacer.New(pacer.Config{
-		Burst:   registerCeilingBurst,
-		Refill:  registerCeilingRefill,
+		Burst:   burst,
+		Refill:  refill,
 		MaxKeys: 1,
 		Now:     now,
 	})}
+}
+
+/*
+================
+registerIDTaken
+
+Whether id (ASCII case ignored) names a stored account, a disabled one
+included. A plain lookup: a taken id is answered without bcrypt work,
+so replaying taken ids never holds the password slots logins need.
+================
+*/
+func (server *Server) registerIDTaken(id string) bool {
+	if store, ok := server.accounts.(blockAuthority); ok {
+		_, _, found := store.CredentialAny(id)
+		return found
+	}
+	_, _, found := server.accounts.Credential(id)
+	return found
 }
 
 /*
@@ -197,19 +229,27 @@ func (server *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusTooManyRequests, registerCodeLimited, "Too many registrations. Try again later.")
 		return
 	}
-	if !server.registerCeiling.Allow(registerCeilingKey) {
+	if !server.registerProbes.Allow(registerGlobalKey) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(registerProbeRefill/time.Second)))
+		refuse(http.StatusTooManyRequests, registerCodeLimited, "Registrations are paused for a moment. Try again later.")
+		return
+	}
+	if server.registerIDTaken(request.ID) {
+		refuse(http.StatusOK, registerCodeExists, "That ID is already taken.")
+		return
+	}
+	if !server.registerCeiling.Allow(registerGlobalKey) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(registerCeilingRefill/time.Second)))
 		refuse(http.StatusTooManyRequests, registerCodeLimited, "Registrations are paused for a moment. Try again later.")
 		return
 	}
-	// The ceiling charges created accounts only: a refused create (a taken
-	// id, a busy server, a store error) gives its token back, so a client
-	// rotating addresses cannot drain everyone's allowance without
-	// creating the accounts the ceiling exists to bound.
+	// The creation ceiling charges created accounts only: a create that
+	// fails (a busy server, a racing registration, a store error) gives its
+	// token back.
 	created := false
 	defer func() {
 		if !created {
-			server.registerCeiling.Return(registerCeilingKey)
+			server.registerCeiling.Return(registerGlobalKey)
 		}
 	}()
 	// Account creation hashes with bcrypt: it shares the login's slots so
@@ -225,6 +265,7 @@ func (server *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	info, err := creator.Create(r.Context(), request.ID, request.Password)
 	switch {
 	case errors.Is(err, auth.ErrAccountExists):
+		// Another registration took the id between the check and the insert.
 		refuse(http.StatusOK, registerCodeExists, "That ID is already taken.")
 		return
 	case errors.Is(err, auth.ErrAccountIDInvalid):

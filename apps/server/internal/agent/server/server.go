@@ -187,10 +187,12 @@ type Server struct {
 	// comingSoonShards mirrors Config.
 	comingSoonShards bool
 	// accountRegistration mirrors Config; registerAttempts paces the
-	// title registrations one client address may make, registerCeiling
-	// those of the whole Agent (register.go).
+	// title registrations one client address may make, registerProbes the
+	// whole Agent's taken-id checks and registerCeiling its created
+	// accounts (register.go).
 	accountRegistration bool
 	registerAttempts    *loginLimiter
+	registerProbes      *loginLimiter
 	registerCeiling     *loginLimiter
 	bugReports          *bugreport.Service
 	// startedAt is when this Agent was built, for /title/build's uptime.
@@ -290,7 +292,8 @@ func New(config Config) (*Server, error) {
 		comingSoonShards:        config.ComingSoonShards,
 		accountRegistration:     config.AccountRegistration,
 		registerAttempts:        newRegisterLimiter(now),
-		registerCeiling:         newRegisterCeiling(now),
+		registerProbes:          newRegisterGlobal(now, registerProbeBurst, registerProbeRefill),
+		registerCeiling:         newRegisterGlobal(now, registerCeilingBurst, registerCeilingRefill),
 		bugReports:              config.BugReports,
 		startedAt:               now(),
 		revokedNonces:           make(map[string]time.Time),
