@@ -275,8 +275,12 @@ export class Copilot {
 	hello
 
 	A window says which character it plays. Welcome it only for this
-	process's character, and only one window at a time; any other is
-	told goodbye and tries the next port (another MCP process).
+	process's character, only one window at a time, and only once the AI
+	no longer holds the character itself: a real window signed in to it,
+	which ended the AI's headless session. A local process that merely
+	claims to be the page cannot take a character the AI is playing. Any
+	other window is told goodbye and tries the next port (another MCP
+	process); a real one that came early is welcome on its next round.
 	================
 	*/
 	private hello( peer: WebSocketPeer, m: Record<string, unknown> ) {
@@ -286,7 +290,9 @@ export class Copilot {
 			peer.close();
 		};
 		if ( m.v !== COPILOT_PROTOCOL ) return bye( "another protocol version" );
-		if ( !this.ctx.session.client || !rt ) return bye( "no AI is playing" );
+		const c = this.ctx.session.client;
+		if ( !c || !rt ) return bye( "no AI is playing" );
+		if ( c.link === "local" && c.inWorld() ) return bye( "the AI is playing this character itself" );
 		if ( String( m.character ?? "" ).toLowerCase() !== rt.character.toLowerCase() ) {
 			return bye( "this AI plays another character" );
 		}

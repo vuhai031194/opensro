@@ -191,6 +191,38 @@ test("leaving the world tells the MCP why before the socket closes", () => {
 	assert.equal( socket.closed, true );
 });
 
+test("each command is rebuilt from what its kind allows; the rest never reaches the game", async () => {
+	const { copilotCommand } = await import( sourceFileUrl( "src/engine/runtime/copilot/copilot-commands.ts" ).href );
+	// Extra fields are dropped: no Alt-attack on a player, no global line on an item use.
+	assert.deepEqual( copilotCommand( { kind: "skill", skillId: 30, gid: 7, alt: true }, null ), {
+		kind: "skill",
+		skillId: 30,
+		gid: 7
+	} );
+	assert.deepEqual( copilotCommand( { kind: "item-use", slot: 13, message: "buy gold", skin: {} }, null ), {
+		kind: "item-use",
+		slot: 13
+	} );
+	// Out of range, wrong type or not the AI's kind: refused.
+	assert.equal( copilotCommand( { kind: "inventory-move", source: 13, destination: 999, quantity: 1 }, null ), null );
+	assert.equal( copilotCommand( { kind: "chat", channel: 3, text: "hi" }, null ), null );
+	assert.equal( copilotCommand( { kind: "chat", channel: 2, text: "hi" }, null ), null );
+	assert.equal( copilotCommand( { kind: "attack", gid: "7" }, null ), null );
+	assert.equal( copilotCommand( { kind: "exchange-request", gid: 7 }, null ), null );
+	assert.equal( copilotCommand( { kind: "gm-command", line: "/item" }, null ), null );
+	// Only a party's invitation may be accepted; any may be declined.
+	const invited = type => ({ social: { invitation: { type, gid: 9 } } });
+	assert.deepEqual( copilotCommand( { kind: "social-consent", accept: true }, invited( 2 ) ), {
+		kind: "social-consent",
+		accept: true
+	} );
+	assert.equal( copilotCommand( { kind: "social-consent", accept: true }, invited( 1 ) ), null );
+	assert.deepEqual( copilotCommand( { kind: "social-consent", accept: false, automatic: true }, invited( 1 ) ), {
+		kind: "social-consent",
+		accept: false
+	} );
+});
+
 test("what is sent carries no byte arrays and no GM catalogue", () => {
 	const text = copilotJson( { a: new Uint8Array( 4 ), gmCatalog: [ 1, 2 ], b: 1 } );
 	assert.deepEqual( JSON.parse( text ), { b: 1 } );

@@ -83,6 +83,7 @@
     "src/engine/runtime/runtime.ts": "src/bootstrap.ts",
     "src/engine/runtime/platform/platform.ts": "src/engine/runtime/runtime.ts",
     "src/engine/runtime/release/release-watch.ts": "src/engine/runtime/runtime.ts",
+    "src/engine/runtime/copilot/copilot-commands.ts": "src/engine/runtime/copilot/copilot.ts",
     "src/engine/runtime/copilot/copilot.ts": "src/engine/runtime/runtime.ts",
     "src/engine/runtime/renderer/renderer.ts": "src/engine/runtime/runtime.ts",
     "src/engine/runtime/renderer/device/device.ts": "src/engine/runtime/renderer/renderer.ts",

@@ -154,9 +154,10 @@ function scriptedCharacter() {
 		presence: "",
 		session: { phase: "world", revision: 1, character: "AIHunter01" } as Record<string, unknown>,
 		notes: [] as string[],
-		attachWindow( _send: unknown, snapshot: { entities: unknown[]; } ) {
+		attachWindow( _send: unknown, snapshot: { entities: unknown[]; session: Record<string, unknown>; } ) {
 			calls.push( `attach ${snapshot.entities.length}` );
 			this.link = "window";
+			this.session = snapshot.session;
 		},
 		ingestWindow( feed: { session?: Record<string, unknown>; } ) {
 			if ( feed.session ) this.session = feed.session;
@@ -168,6 +169,9 @@ function scriptedCharacter() {
 		},
 		sessionReplaced() {
 			return /replaced/.test( String( this.session.disconnectMessage ?? "" ) );
+		},
+		inWorld() {
+			return this.session.phase === "world";
 		},
 		restartLocal() {
 			calls.push( "restart" );
@@ -208,6 +212,21 @@ function scriptedCharacter() {
 	};
 	const ctx = { session: { client, runtime } } as unknown as Ctx;
 	return { calls, holds, client, runtime, ctx };
+}
+
+/*
+================
+signedInElsewhere
+
+The window's login replaced the AI's headless session.
+================
+*/
+function signedInElsewhere( client: { session: Record<string, unknown>; } ) {
+	client.session = {
+		phase: "disconnected",
+		revision: 2,
+		disconnectMessage: "This session was replaced by another login."
+	};
 }
 
 /*
@@ -328,8 +347,14 @@ test("The player's window plays the character, takes the controls and hands them
 	await withCopilot( ctx, 60000, async ( port, copilot ) => {
 		const other = await RawPeer.open( port, { Origin: GAME } );
 		assert.match( other.status(), /101/ );
-		other.send( { t: "hello", v: 1, character: "AI_Buddy" } );
+		// While the AI plays the character itself, no window takes it.
+		other.send( { t: "hello", v: 1, character: "AIHunter01" } );
 		await until( () => other.messages().some( m => m.t === "bye" ) );
+		assert.ok( !calls.includes( "attach 1" ) );
+		signedInElsewhere( client );
+		const third = await RawPeer.open( port, { Origin: GAME } );
+		third.send( { t: "hello", v: 1, character: "AI_Buddy" } );
+		await until( () => third.messages().some( m => m.t === "bye" ) );
 
 		const peer = await RawPeer.open( port, { Origin: "http://localhost:5180" } );
 		peer.send( { t: "hello", v: 1, character: "AIHunter01" } );
@@ -359,6 +384,7 @@ test("The player's window plays the character, takes the controls and hands them
 
 test("A closed window hands the character back to the AI after the grace", async () => {
 	const { ctx, calls, client, holds } = scriptedCharacter();
+	signedInElsewhere( client );
 	await withCopilot( ctx, 1, async ( port, copilot ) => {
 		const peer = await RawPeer.open( port, { Origin: GAME } );
 		peer.send( { t: "hello", v: 1, character: "AIHunter01" } );
@@ -379,6 +405,7 @@ test("A closed window hands the character back to the AI after the grace", async
 test("A window replaced by a newer login, or turned off, leaves the AI waiting", async () => {
 	for ( const ending of [ "replaced", "park" ] ) {
 		const { ctx, calls, client, holds } = scriptedCharacter();
+		signedInElsewhere( client );
 		await withCopilot( ctx, 1, async ( port, copilot ) => {
 			const peer = await RawPeer.open( port, { Origin: GAME } );
 			peer.send( { t: "hello", v: 1, character: "AIHunter01" } );

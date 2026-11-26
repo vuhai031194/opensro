@@ -30,6 +30,7 @@ import type { EntityState, WorldBatch, WorldEvent } from "@/engine/contracts/wor
 import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay";
 import type { SessionState } from "@/engine/contracts/session";
 import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
+import { copilotCommand } from "./copilot-commands";
 
 export const COPILOT_PROTOCOL = 1;
 export const COPILOT_FIRST_PORT = 7788;
@@ -60,52 +61,6 @@ const FORWARDED_EVENTS: ReadonlySet<string> = new Set( [
 	"hp-revive",
 	"hp-result",
 	"level-up"
-] );
-
-// The gameplay commands the AI may give this window: play, buy and sell
-// at NPCs, train, party, chat and its own pet. Trades with other players,
-// drops, mall purchases and GM paths never pass, whatever the AI sends.
-export const COPILOT_COMMANDS: ReadonlySet<string> = new Set( [
-	"select",
-	"release-target",
-	"select-nearest-monster",
-	"attack",
-	"skill",
-	"move",
-	"pickup",
-	"pickup-nearest",
-	"item-use",
-	"stat-increase",
-	"skill-train",
-	"mastery-train",
-	"rebirth",
-	"npc-talk",
-	"npc-choice",
-	"npc-close",
-	"shop-open",
-	"shop-buy",
-	"shop-sell",
-	"shop-repair",
-	"chat",
-	"party-invite-named",
-	"social-consent",
-	"party-leave",
-	"quest-reward",
-	"quickslot-set",
-	"quickslot-bind",
-	"inventory-move",
-	"inventory-sort",
-	"avatar-move",
-	"mount",
-	"cos-select",
-	"cos-follow",
-	"cos-attack",
-	"cos-behavior",
-	"cos-cancel",
-	"cos-ride",
-	"effect-cancel",
-	"return-cancel",
-	"gathering-cancel"
 ] );
 
 // Catalogues the AI never reads, left out of what is sent.
@@ -321,10 +276,12 @@ export function createCopilot(
 				if ( typeof message.line === "string" ) line = message.line.slice( 0, COPILOT_MAX_LINE );
 				return;
 			case "command": {
-				const command = message.command as { kind?: unknown; } | null;
-				if ( !aiPlays || !welcomed || !command || typeof command.kind !== "string" ) return;
-				if ( !COPILOT_COMMANDS.has( command.kind ) ) return;
-				commands.push( command as GameplayCommand );
+				// Rebuilt field by field (copilot-commands.ts): only what the
+				// kind allows reaches the simulation.
+				const raw = message.command;
+				if ( !aiPlays || !welcomed || !raw || typeof raw !== "object" || Array.isArray( raw ) ) return;
+				const command = copilotCommand( raw as Record<string, unknown>, gameplay );
+				if ( command ) commands.push( command );
 				return;
 			}
 			default:
