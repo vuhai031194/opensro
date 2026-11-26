@@ -340,6 +340,15 @@ func TestRegisterClientKeyIsTheEdgesHop(t *testing.T) {
 				c.remote, c.forwarded, c.realIP, got, c.want)
 		}
 	}
+	// An edge that appends its hop as a field line of its own, after the
+	// client's: the edge's line is still the right-most hop.
+	request := httptest.NewRequest(http.MethodPost, registerPath, nil)
+	request.RemoteAddr = "127.0.0.1:40000"
+	request.Header.Add("X-Forwarded-For", "203.0.113.9")
+	request.Header.Add("X-Forwarded-For", "198.51.100.7")
+	if got := registerClientKey(request); got != "198.51.100.7" {
+		t.Fatalf("two X-Forwarded-For lines keyed %q, want the edge's 198.51.100.7", got)
+	}
 }
 
 /*

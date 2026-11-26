@@ -162,7 +162,9 @@ func registerClientKey(r *http.Request) string {
 	if peer := net.ParseIP(host); peer == nil || !peer.IsLoopback() {
 		return host
 	}
-	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+	// Every field line counts: an edge may append its hop as a line of its
+	// own after the client's, and Header.Get would read only the first.
+	if forwarded := strings.TrimSpace(strings.Join(r.Header.Values("X-Forwarded-For"), ",")); forwarded != "" {
 		hops := strings.Split(forwarded, ",")
 		if ip := net.ParseIP(strings.TrimSpace(hops[len(hops)-1])); ip != nil {
 			return ip.String()
