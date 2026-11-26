@@ -6,6 +6,7 @@ Area rules live next to the code:
 
 - [`apps/server/AGENTS.md`](apps/server/AGENTS.md) - Go server
 - [`apps/client-next/AGENTS.md`](apps/client-next/AGENTS.md) - browser client
+- [`apps/mcp/AGENTS.md`](apps/mcp/AGENTS.md) - Silkroad MCP (AI players)
 - [`scripts/AGENTS.md`](scripts/AGENTS.md) - asset pipeline, checks, task runner
 
 Topic guides for contributors' agents live in [`docs/agents/`](docs/agents/README.md).
@@ -21,6 +22,8 @@ Machine-specific notes belong in an untracked `CLAUDE.local.md`, not here.
 
 - `apps/server/` - Go Agent/GameWorld server.
 - `apps/client-next/` - browser client (TypeScript, WebGPU, Vite).
+- `apps/mcp/` - Silkroad MCP: AI models play through the headless client
+  simulation (local addition on `vsro-local`).
 - `scripts/` - asset pipeline, product checks, `pnpm task` runner.
 - `../research/` - reverse-engineering evidence and native reconstruction.
   Read it for evidence; never import from it. It is the maintainers' tree

@@ -1,0 +1,170 @@
+/*
+===========================================================================
+
+context.ts - what every tool shares: the session, services and formatting
+
+One MCP process plays one character. The session holds its headless
+client and runtime between tool calls; the services (routes, storage,
+chat guard) live for the whole process. Tools reach all of it through
+one Ctx, and answer in words through ok/fail/guard.
+
+===========================================================================
+*/
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { potionCount, potionSlot } from "./actions";
+import type { HeadlessClient } from "./client";
+import type { WorldPoint } from "./geo";
+import { experienceToLevel, zoneName } from "./names";
+import type { NavQuery } from "./nav";
+import type { ChatGuard } from "./policy";
+import { describeGoal, potionName, type Runtime } from "./runtime";
+import type { Store } from "./store";
+
+export interface Session {
+	client: HeadlessClient | null;
+	runtime: Runtime | null;
+}
+
+export interface Ctx {
+	readonly server: McpServer;
+	readonly env: NodeJS.ProcessEnv;
+	readonly nav: NavQuery;
+	readonly store: Store;
+	readonly chat: ChatGuard;
+	readonly session: Session;
+	watchUrl: string;
+}
+
+export type ToolResult = { content: { type: "text"; text: string; }[]; isError?: boolean; };
+
+export function ok( body: string ): ToolResult {
+	return { content: [ { type: "text", text: body } ] };
+}
+
+export function fail( body: string ): ToolResult {
+	return { content: [ { type: "text", text: body } ], isError: true };
+}
+
+/*
+================
+guard
+
+Every tool answers in words: an exception becomes an error result the
+model can read and recover from.
+================
+*/
+export function guard<A>( fn: ( args: A ) => Promise<ToolResult> | ToolResult ) {
+	return async ( args: A ): Promise<ToolResult> => {
+		try {
+			return await fn( args );
+		} catch ( error ) {
+			return fail( error instanceof Error ? error.message : String( error ) );
+		}
+	};
+}
+
+/*
+================
+requireWorld
+
+Out of the world, say why: the model decides whether to reconnect.
+================
+*/
+export function requireWorld( ctx: Ctx ): { c: HeadlessClient; rt: Runtime; } {
+	const { client, runtime } = ctx.session;
+	if ( !client || !runtime ) throw new Error( "Not connected. Call sro_connect first." );
+	if ( !client.inWorld() ) {
+		const s = client.session;
+		const why = [
+			s?.phase,
+			s?.disconnectMessage,
+			s?.error,
+			s?.code,
+			s?.entryFailure ? JSON.stringify( s.entryFailure ) : ""
+		].filter( Boolean ).join( " / " );
+		const recent = client.eventsSince( 0 ).filter( e => e.kind === "connection" || e.kind === "failure" ).slice(
+			-3
+		).map( e => e.text ).join( "; " );
+		throw new Error(
+			`Not in the game world (${why || "unknown state"}).${
+				recent ? ` Recent: ${recent}.` : ""
+			} Call sro_connect to enter again.`
+		);
+	}
+	return { c: client, rt: runtime };
+}
+
+// ============================================================================
+// formatting
+
+export function fmtPoint( p: WorldPoint ): string {
+	return `(${p.x.toFixed( 0 )}, ${p.y.toFixed( 0 )})${p.dungeon ? " [dungeon]" : ""}`;
+}
+
+export function pct( value: number | undefined, max: number | undefined ): string {
+	if ( value === undefined || !max ) return "?";
+	return `${Math.round( (value / max) * 100 )}%`;
+}
+
+export function experiencePercent( c: HeadlessClient ): number | undefined {
+	const p = c.gameplay?.progression;
+	const need = p?.level ? experienceToLevel( p.level ) : undefined;
+	return p?.experience !== undefined && need ? (Number( p.experience ) / need) * 100 : undefined;
+}
+
+/*
+================
+statusText
+
+The character sheet every status-like answer ends with.
+================
+*/
+export function statusText( c: HeadlessClient, rt: Runtime ): string {
+	const g = c.gameplay, me = c.localVitals(), here = c.localPosition();
+	const p = g?.progression;
+	const name = c.session?.character ?? c.localEntity()?.name ?? "?";
+	const stats = p?.stats as Record<string, unknown> | undefined;
+	const statLine = stats ?
+		Object.entries( stats ).filter( ( [, v] ) => typeof v === "number" ).slice( 0, 8 ).map( ( [k, v] ) =>
+			`${k} ${v}`
+		).join( ", " ) :
+		"";
+	const targetGid = g?.target ?? 0;
+	const target = targetGid ? c.tracked().find( e => e.gid === targetGid ) : undefined;
+	const exp = experiencePercent( c );
+	const lines = [
+		`${name} — Lv ${p?.level ?? "?"} | EXP ${
+			exp !== undefined ? `${exp.toFixed( 1 )}%` : p?.experience ?? "?"
+		} | SP ${p?.skillPoints ?? 0} | Stat points ${p?.statPoints ?? 0} | Gold ${p?.gold ?? "?"}`,
+		`HP ${me?.hp ?? "?"}/${me?.maxHp ?? "?"} (${pct( me?.hp, me?.maxHp )})  MP ${me?.mp ?? "?"}/${
+			me?.maxMp ?? "?"
+		}${c.isDead() ? "  ** DEAD: use sro_revive **" : ""}`,
+		here ?
+			`Position ${fmtPoint( here.point )} ${zoneName( here.regionId ) ?? ""} [region ${here.regionId}]${
+				g?.moving ? " (moving)" : ""
+			}` :
+			"Position unknown",
+		`Target: ${
+			target ?
+				`${target.name} (gid ${target.gid}${target.maxHp ? `, HP ${pct( target.hp, target.maxHp )}` : ""})` :
+				"none"
+		}`,
+		`Behaviour: ${rt.huntSummary()} | Rules: ${rt.rules.filter( r => r.enabled !== false ).length} | Auto-potion: ${
+			rt.potion.enabled ? `on (HP<${rt.potion.hpBelow}%, MP<${rt.potion.mpBelow}%)` : "off"
+		} `,
+		`Potions: HP ${potionCount( c, "hp" )} (next: ${potionName( c, potionSlot( c, "hp" ) )}) | MP ${
+			potionCount( c, "mp" )
+		} (next: ${potionName( c, potionSlot( c, "mp" ) )})`
+	];
+	if ( statLine ) lines.splice( 2, 0, `Stats: ${statLine}` );
+	if ( rt.goals.length ) {
+		lines.push(
+			`Goals: ${
+				rt.goals.map( goal => `${describeGoal( goal )} (${rt.goalProgress( goal )}/${goal.target})` ).join(
+					"; "
+				)
+			}`
+		);
+	}
+	return lines.join( "\n" );
+}

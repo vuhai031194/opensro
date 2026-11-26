@@ -1,0 +1,679 @@
+/*
+===========================================================================
+
+client.ts - a headless OpenSRO player: the real client simulation, no screen
+
+The browser client runs its whole game session (Agent sign-in, transport,
+native packet decoding, entities, inventory, combat, quests) inside the
+simulation worker. This module hosts that same worker code under Node and
+plays the part of the page: it sends session and gameplay commands,
+acknowledges world batches, says when the "scene" is ready, and folds
+what comes back into one AI-readable world model.
+
+Nothing here talks to the server directly, so the AI plays by exactly
+the rules and the visibility a human player has.
+
+===========================================================================
+*/
+import "./shims";
+import { createSimulation } from "@/engine/runtime/simulation/worker/simulation";
+import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
+import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay";
+import type { EntityState, WorldEvent } from "@/engine/contracts/world";
+import type {
+	CharacterDraft,
+	CharacterRecord,
+	ServerRecord,
+	SessionCommand,
+	SessionState
+} from "@/engine/contracts/session";
+import type { HostMessage, WorkerMessage } from "@/engine/contracts/simulation";
+import { codenameForRef, nameForCodename, nameForRef, searchKey } from "./names";
+import { toWorld, type WirePose, type WorldPoint } from "./geo";
+
+const JOURNAL_LIMIT = 400;
+// The chargen answer for a name the server's filter or roster refuses.
+const NAME_REFUSED_CODE = 12;
+const CHAT_HISTORY_SLACK_MS = 2000;
+const LOW_HP_RATIO = 0.3;
+const SNAPSHOT_TIME_OFFSET = 8;
+
+export interface ClientConfig {
+	readonly origin: string;
+	readonly account: string;
+	readonly password: string;
+	readonly serverId?: string;
+}
+
+export interface AiEvent {
+	readonly seq: number;
+	readonly at: number;
+	readonly kind: string;
+	readonly text: string;
+}
+
+export interface TrackedEntity {
+	readonly gid: number;
+	readonly kind: string;
+	readonly name: string;
+	readonly codename?: string;
+	// Lower-case display, English and codename text for name searches.
+	readonly search: string;
+	readonly level?: number;
+	readonly hp?: number;
+	readonly maxHp?: number;
+	readonly rank?: string;
+	readonly pos: WorldPoint;
+	readonly regionId: number;
+	readonly raw: EntityState;
+}
+
+/*
+================
+HeadlessClient
+================
+*/
+export class HeadlessClient {
+	session: SessionState | null = null;
+	gameplay: GameplayState | null = null;
+	readonly entities = new Map<number, EntityState>();
+	readonly hp = new Map<number, number>();
+	readonly dead = new Set<number>();
+	simTimeMs = 0;
+	// Monsters that died while they were this character's selected target.
+	kills = 0;
+	private readonly sim: ReturnType<typeof createSimulation>;
+	private readonly waiters = new Set<() => void>();
+	private readonly journal: AiEvent[] = [];
+	private eventSeq = 0;
+	private inputSeq = 0;
+	private travelRevision = -1;
+	private readyRevision = -1;
+	private lowHpRaised = false;
+	private chatSeen = 0;
+	private noticeSeen = 0;
+	private lastPhase = "";
+	// Inventory deltas count as loot only after entry: the first snapshots
+	// fill the bags and the worn set, which nobody picked up.
+	private lootArmed = false;
+	// When this world entry began (epoch ms): older chat lines are history.
+	private enteredAt = Infinity;
+	private wasDead = false;
+
+	constructor( readonly config: ClientConfig ) {
+		this.sim = createSimulation( ( message: WorkerMessage ) => this.receive( message ) );
+		this.post( { kind: "start", version: 3 } );
+	}
+
+	// ============================================================================
+	// worker port
+
+	private post( message: HostMessage ) {
+		this.sim.receive( message );
+	}
+
+	private sessionCommand( command: SessionCommand ) {
+		this.post( { kind: "session", command } );
+	}
+
+	/*
+	================
+	receive
+
+	Everything the worker hands its page. World batches are acknowledged
+	at once: this host never falls behind on purpose.
+	================
+	*/
+	private receive( message: WorkerMessage ) {
+		switch ( message.kind ) {
+			case "session":
+				this.applySession( message.state );
+				break;
+			case "world":
+				for ( const event of message.batch.events ) this.applyWorldEvent( event );
+				this.post( { kind: "world-ack", sequence: message.batch.sequence } );
+				break;
+			case "snapshot":
+				this.simTimeMs = new DataView( message.buffer ).getFloat64( SNAPSHOT_TIME_OFFSET, true );
+				this.post( { kind: "recycle", buffer: message.buffer } );
+				break;
+			case "failure":
+				this.note( "failure", `Client simulation failed: ${message.message}` );
+				break;
+			default:
+				break;
+		}
+		this.maybeWorldReady();
+		this.noteRevival();
+		for ( const wake of [ ...this.waiters ] ) wake();
+	}
+
+	/*
+	================
+	maybeWorldReady
+
+	The page tells the worker its scene is loaded once per travel; the
+	worker then sends 0x3012 and the server starts publishing the world.
+	A headless host has no scene to load, so it answers at once.
+	================
+	*/
+	private maybeWorldReady() {
+		if ( this.session?.phase !== "world" ) return;
+		if ( this.travelRevision < 0 || this.travelRevision === this.readyRevision ) return;
+		this.readyRevision = this.travelRevision;
+		this.sessionCommand( { kind: "world-ready", travelRevision: this.travelRevision } );
+	}
+
+	private applySession( state: SessionState ) {
+		this.session = state;
+		if ( state.phase !== this.lastPhase ) {
+			if ( [ "disconnected", "reconnecting", "failed" ].includes( state.phase ) ) {
+				this.note( "connection", `Connection ${state.phase}${state.error ? `: ${state.error}` : ""}` );
+			}
+			this.lastPhase = state.phase;
+		}
+	}
+
+	// ============================================================================
+	// world model
+
+	private applyWorldEvent( event: WorldEvent ) {
+		switch ( event.kind ) {
+			case "reset":
+				if ( !event.resync ) {
+					this.entities.clear();
+					this.hp.clear();
+					this.dead.clear();
+				}
+				break;
+			case "spawn":
+				this.entities.set( event.entity.gid, event.entity );
+				this.dead.delete( event.entity.gid );
+				this.noteSpawn( event.entity );
+				break;
+			case "state":
+				this.entities.set( event.entity.gid, event.entity );
+				break;
+			case "despawn":
+				this.entities.delete( event.gid );
+				this.hp.delete( event.gid );
+				this.dead.delete( event.gid );
+				break;
+			case "travel":
+				this.travelRevision = event.travel.revision ?? 0;
+				break;
+			case "gameplay":
+				this.applyGameplay( event.state, event.delta === true );
+				break;
+			case "hp-seed":
+			case "hp-refresh":
+				this.hp.set( event.gid, event.hp );
+				break;
+			case "hp-revive":
+				this.dead.delete( event.gid );
+				break;
+			case "hp-result":
+				if ( event.fatal ) this.noteDeath( event.gid );
+				break;
+			default:
+				break;
+		}
+	}
+
+	private applyGameplay( next: GameplayState, delta: boolean ) {
+		const previous = this.gameplay;
+		this.gameplay = mergeGameplaySnapshots( previous, next, delta );
+		this.detectGameplayEvents( previous, this.gameplay );
+	}
+
+	/*
+	================
+	detectGameplayEvents
+
+	Edges the AI should hear about without polling: loot, level, chat,
+	notices, low health and refusals.
+	================
+	*/
+	private detectGameplayEvents( before: GameplayState | null, after: GameplayState ) {
+		const levelBefore = before?.progression?.level, levelAfter = after.progression?.level;
+		if ( levelBefore !== undefined && levelAfter !== undefined && levelAfter > levelBefore ) {
+			this.note( "level-up", `Reached level ${levelAfter}` );
+		}
+		const goldBefore = Number( before?.progression?.gold ?? NaN ),
+			goldAfter = Number( after.progression?.gold ?? NaN );
+		if ( this.lootArmed && goldAfter > goldBefore ) {
+			this.note( "loot", `Picked up ${goldAfter - goldBefore} gold (now ${goldAfter})` );
+		}
+		if ( this.lootArmed && before?.inventory && after.inventory !== before.inventory ) {
+			const old = new Map( before.inventory.map( item => [ item.slot, item ] ) );
+			for ( const item of after.inventory ) {
+				const prior = old.get( item.slot );
+				const gained = !prior || prior.codename !== item.codename ?
+					item.quantity :
+					item.quantity - prior.quantity;
+				if ( gained > 0 && item.codename ) {
+					this.note( "loot", `Obtained ${nameForCodename( item.codename )} x${gained} (slot ${item.slot})` );
+				}
+			}
+		}
+		const lines = after.chat?.lines ?? [];
+		if ( lines.length < this.chatSeen ) this.chatSeen = 0;
+		for ( const line of lines.slice( this.chatSeen ) ) {
+			// History the server replays at login is not news.
+			if (
+				line.outgoing || (line.sentAt !== undefined && line.sentAt < this.enteredAt - CHAT_HISTORY_SLACK_MS)
+			) continue;
+			this.note( "chat", `[${chatChannelName( line.channel )}] ${line.name}: ${line.text}` );
+		}
+		this.chatSeen = lines.length;
+		const notices = (after as { notices?: readonly unknown[]; }).notices ?? [];
+		if ( notices.length < this.noticeSeen ) this.noticeSeen = 0;
+		for ( const notice of notices.slice( this.noticeSeen ) ) {
+			const words = noticeText( notice );
+			if ( words ) this.note( "notice", words );
+		}
+		this.noticeSeen = notices.length;
+		const me = this.localVitals();
+		if ( me?.hp !== undefined && me.maxHp ) {
+			const low = me.hp / me.maxHp < LOW_HP_RATIO;
+			if ( low && !this.lowHpRaised ) this.note( "low-hp", `HP low: ${me.hp}/${me.maxHp}` );
+			this.lowHpRaised = low;
+		}
+		if ( after.skillDenied && after.skillDenied !== before?.skillDenied ) {
+			this.note( "refused", `Skill refused: ${JSON.stringify( after.skillDenied )}` );
+		}
+		if ( after.error && after.error !== before?.error ) {
+			this.note( "refused", `Game refused an action: ${String( after.error )}` );
+		}
+	}
+
+	/*
+	================
+	noteRevival
+
+	Back on its feet after a death: a playbook can resume work on this.
+	================
+	*/
+	private noteRevival() {
+		if ( this.session?.phase !== "world" || !this.localGid() ) return;
+		const dead = this.isDead();
+		if ( this.wasDead && !dead ) this.note( "revived", "Revived and standing again" );
+		this.wasDead = dead;
+	}
+
+	private noteSpawn( entity: EntityState ) {
+		if ( entity.kind === "player" ) {
+			this.note( "player-near", `Player ${entity.name || "?"} appeared nearby` );
+		} else if ( entity.kind === "monster" ) {
+			const rank = monsterRank( entity.rarity );
+			if ( rank === "unique" ) this.note( "unique-near", `Unique ${this.displayName( entity )} appeared nearby` );
+			else if ( rank && rank !== "champion" ) {
+				this.note(
+					"strong-near",
+					`${rank} ${this.displayName( entity )} (Lv${entity.level ?? "?"}) appeared nearby`
+				);
+			}
+		}
+	}
+
+	private noteDeath( gid: number ) {
+		this.dead.add( gid );
+		if ( gid === this.localGid() ) {
+			this.note( "death", "You died." );
+			return;
+		}
+		const entity = this.entities.get( gid );
+		// Only this character's own fights count; other players' kills in
+		// view are not news.
+		if ( entity?.kind === "monster" && gid === this.gameplay?.target ) {
+			this.kills++;
+			this.note( "kill", `${this.displayName( entity )} was killed` );
+		}
+	}
+
+	// ============================================================================
+	// journal
+
+	note( kind: string, words: string ) {
+		this.journal.push( { seq: ++this.eventSeq, at: Date.now(), kind, text: words } );
+		if ( this.journal.length > JOURNAL_LIMIT ) this.journal.splice( 0, this.journal.length - JOURNAL_LIMIT );
+	}
+
+	eventsSince( seq: number ): AiEvent[] {
+		return this.journal.filter( event => event.seq > seq );
+	}
+
+	lastEventSeq(): number {
+		return this.eventSeq;
+	}
+
+	// ============================================================================
+	// waiting
+
+	/*
+	================
+	waitFor
+
+	Resolves with the predicate's first truthy answer, checked after every
+	worker message, or rejects with label after timeoutMs.
+	================
+	*/
+	waitFor<T>( predicate: () => T | undefined | null | false, timeoutMs: number, label: string ): Promise<T> {
+		return new Promise( ( resolve, reject ) => {
+			const check = () => {
+				let value: T | undefined | null | false;
+				try {
+					value = predicate();
+				} catch ( error ) {
+					done();
+					reject( error );
+					return;
+				}
+				if ( value ) {
+					done();
+					resolve( value );
+				}
+			};
+			const timer = setTimeout( () => {
+				done();
+				reject( new Error( `Timed out waiting for ${label}` ) );
+			}, timeoutMs );
+			const done = () => {
+				clearTimeout( timer );
+				this.waiters.delete( check );
+			};
+			this.waiters.add( check );
+			check();
+		} );
+	}
+
+	/*
+	================
+	sleepUntil
+
+	Resolves when the predicate holds or the time runs out, whichever is
+	first; never rejects.
+	================
+	*/
+	async sleepUntil( predicate: () => boolean, timeoutMs: number ): Promise<boolean> {
+		try {
+			await this.waitFor( () => predicate() || undefined, timeoutMs, "condition" );
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	private failureText(): string | undefined {
+		const s = this.session;
+		if ( !s ) return undefined;
+		if ( s.phase === "failed" || s.error ) return s.error ?? s.code ?? s.phase;
+		return undefined;
+	}
+
+	// ============================================================================
+	// title: servers, login, roster, character creation, entry
+
+	async signIn(): Promise<readonly CharacterRecord[]> {
+		const apiBase = `${this.config.origin.replace( /\/$/, "" )}/api`;
+		this.sessionCommand( { kind: "servers", apiBase } );
+		const servers = await this.waitFor(
+			() => this.session?.servers?.length ? this.session.servers : this.failIfFailed(),
+			20000,
+			"the server list"
+		);
+		const server = pickServer( servers, this.config.serverId );
+		this.sessionCommand( {
+			kind: "login",
+			apiBase,
+			id: this.config.account,
+			password: this.config.password,
+			serverId: server.id
+		} );
+		await this.waitFor( () => this.session?.phase === "character-select" || this.failIfFailed(), 30000, "sign-in" );
+		return this.roster();
+	}
+
+	async roster(): Promise<readonly CharacterRecord[]> {
+		const before = this.session?.revision ?? 0;
+		this.sessionCommand( { kind: "roster" } );
+		return this.waitFor(
+			() => (this.session?.characters && (this.session.revision ?? 0) > before ?
+				this.session.characters :
+				this.failIfFailed()),
+			20000,
+			"the character list"
+		);
+	}
+
+	async createCharacter( draft: CharacterDraft ): Promise<void> {
+		const operationId = Date.now() % 1000000;
+		this.sessionCommand( { kind: "create-character", operationId, draft } );
+		const result = await this.waitFor(
+			() => {
+				const op = this.session?.characterOperation;
+				return op && op.operationId === operationId && op.status !== "pending" ? op : undefined;
+			},
+			20000,
+			"character creation"
+		);
+		if ( result.status !== "succeeded" ) {
+			if ( result.nativeErrorCode === NAME_REFUSED_CODE ) {
+				throw new Error(
+					`The server refused the name "${draft.characterName}": it contains a reserved or filtered word (such as GM or Helper), a character outside A-Z, 0-9 and _, or it is taken. Pick another name.`
+				);
+			}
+			throw new Error(
+				`Character creation refused${
+					result.nativeErrorCode !== undefined ? ` (native code ${result.nativeErrorCode})` : ""
+				}${result.error ? `: ${result.error}` : ""}`
+			);
+		}
+	}
+
+	async enterWorld( characterName: string ): Promise<void> {
+		this.enteredAt = Date.now();
+		this.sessionCommand( { kind: "enter-world", character: characterName } );
+		await this.waitFor( () => this.session?.phase === "world" || this.failIfFailed(), 90000, "world entry" );
+		await this.waitFor(
+			() => this.readyRevision >= 0 && this.localGid() ? true : undefined,
+			30000,
+			"the world to load"
+		);
+		await this.sleepUntil( () => false, 1500 );
+		this.lootArmed = true;
+		this.note( "connection", `Entered the world as ${characterName}` );
+	}
+
+	/*
+	================
+	leaveWorld
+
+	Logout runs a countdown in the world; a process that exits before it
+	ends leaves the character standing there, detached and defenceless,
+	until the server's resume grace runs out. Wait for the title phase.
+	================
+	*/
+	async leaveWorld(): Promise<boolean> {
+		this.sessionCommand( { kind: "logout" } );
+		return this.sleepUntil(
+			() => [ "signed-out", "character-select", "disconnected" ].includes( this.session?.phase ?? "" ),
+			25000
+		);
+	}
+
+	dispose() {
+		this.post( { kind: "stop" } );
+	}
+
+	private failIfFailed(): undefined {
+		const failure = this.failureText();
+		if ( failure && this.session?.phase === "failed" ) throw new Error( failure );
+		return undefined;
+	}
+
+	// ============================================================================
+	// commands
+
+	/*
+	================
+	command
+
+	One gameplay command, exactly as the UI would issue it. Returns the
+	input sequence the worker acknowledges it under.
+	================
+	*/
+	command( command: GameplayCommand ): number {
+		if ( this.session?.phase !== "world" ) throw new Error( "Not in the world. Call sro_connect first." );
+		const inputSeq = ++this.inputSeq;
+		this.sessionCommand( { kind: "gameplay", command, inputSeq } );
+		return inputSeq;
+	}
+
+	// ============================================================================
+	// readers
+
+	inWorld(): boolean {
+		return this.session?.phase === "world";
+	}
+
+	localGid(): number {
+		return this.gameplay?.localGid ?? 0;
+	}
+
+	localEntity(): EntityState | undefined {
+		return this.entities.get( this.localGid() );
+	}
+
+	/*
+	================
+	isDead
+
+	The local body state (appearanceState[0] == 2) or an empty HP bar.
+	================
+	*/
+	isDead(): boolean {
+		const me = this.localEntity(), v = this.localVitals();
+		return me?.appearanceState?.[0] === 2 || v?.deathState === true || (v?.hp === 0 && !!v.maxHp);
+	}
+
+	localVitals() {
+		const gid = this.localGid();
+		return this.gameplay?.vitals?.find( v => v.gid === gid );
+	}
+
+	/*
+	================
+	localPosition
+
+	The mover's own pose while walking, else the entity's last state.
+	================
+	*/
+	localPosition(): { point: WorldPoint; regionId: number; height: number; wire: WirePose; } | undefined {
+		const pose = (this.gameplay as { pose?: { regionId: number; x: number; y: number; z: number; }; } | null)?.pose;
+		const source = pose && Number.isFinite( pose.x ) ? pose : this.localEntity();
+		if ( !source ) return undefined;
+		return {
+			point: toWorld( source.regionId, source.x, source.z ),
+			regionId: source.regionId,
+			height: source.y,
+			wire: { regionId: source.regionId, x: source.x, y: source.y, z: source.z, angle: 0 }
+		};
+	}
+
+	displayName( entity: EntityState ): string {
+		if ( entity.kind === "player" || entity.kind === "local-player" ) return entity.name || "?";
+		const named = nameForRef( entity.refObjId, entity.name );
+		return named.startsWith( "#" ) && entity.name ? entity.name : named;
+	}
+
+	/*
+	================
+	tracked
+
+	Every entity but the player, in world coordinates, with what is known
+	of its health.
+	================
+	*/
+	tracked(): TrackedEntity[] {
+		const own = this.localGid();
+		const out: TrackedEntity[] = [];
+		for ( const entity of this.entities.values() ) {
+			if ( entity.gid === own ) continue;
+			const vitals = this.gameplay?.vitals?.find( v => v.gid === entity.gid );
+			const hp = this.dead.has( entity.gid ) ? 0 : this.hp.get( entity.gid ) ?? vitals?.hp;
+			const maxHp = entity.maxHp ?? vitals?.maxHp;
+			out.push( {
+				gid: entity.gid,
+				kind: entity.kind,
+				name: this.displayName( entity ),
+				codename: codenameForRef( entity.refObjId ),
+				search: searchKey( this.displayName( entity ), codenameForRef( entity.refObjId ) ),
+				level: entity.level,
+				hp,
+				// The reference row's max is the base; a live monster can carry more.
+				maxHp: maxHp !== undefined && hp !== undefined ? Math.max( maxHp, hp ) : maxHp,
+				rank: entity.kind === "monster" ? monsterRank( entity.rarity ) : undefined,
+				pos: toWorld( entity.regionId, entity.x, entity.z ),
+				regionId: entity.regionId,
+				raw: entity
+			} );
+		}
+		return out;
+	}
+}
+
+// ============================================================================
+// helpers
+
+function pickServer( servers: readonly ServerRecord[], wanted?: string ): ServerRecord {
+	const usable = servers.filter( s => s.operating );
+	const match = wanted ? servers.find( s => s.id === wanted || s.name === wanted ) : usable[0] ?? servers[0];
+	if ( !match ) throw new Error( `No game server${wanted ? ` named ${wanted}` : ""} is listed` );
+	return match;
+}
+
+const CHAT_CHANNELS: Record<number, string> = {
+	1: "all",
+	2: "whisper",
+	3: "all",
+	4: "party",
+	5: "guild",
+	// Ordinary chat from others arrives on 6 here, as does item-bought global chat.
+	6: "all",
+	7: "notice",
+	11: "union"
+};
+
+export function chatChannelName( channel: number ): string {
+	return CHAT_CHANNELS[channel] ?? `ch${channel}`;
+}
+
+// The spawn's rarity byte (CICMonster): 0 is an ordinary monster.
+const MONSTER_RANKS: Record<number, string> = {
+	1: "champion",
+	3: "unique",
+	4: "giant",
+	5: "titan",
+	6: "elite",
+	7: "strong elite",
+	8: "unique",
+	16: "party",
+	17: "party champion",
+	20: "party giant"
+};
+
+export function monsterRank( rarity: number | undefined ): string | undefined {
+	return rarity ? MONSTER_RANKS[rarity] ?? `rank ${rarity}` : undefined;
+}
+
+function noticeText( notice: unknown ): string {
+	if ( !notice || typeof notice !== "object" ) return "";
+	const n = notice as Record<string, unknown>;
+	for ( const key of [ "text", "message", "line" ] ) {
+		if ( typeof n[key] === "string" && n[key] ) return n[key] as string;
+	}
+	const dialog = n.dialog as { title?: string; lines?: string[]; } | undefined;
+	if ( dialog?.lines?.length ) return `${dialog.title ?? ""} ${dialog.lines.join( " " )}`.trim();
+	return "";
+}

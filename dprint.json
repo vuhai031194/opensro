@@ -32,6 +32,9 @@
 		"apps/client-next/src/**/*.{ts,mts,cts,js,mjs,cjs}",
 		"apps/client-next/tests/**/*.{ts,mts,cts,js,mjs,cjs}",
 		"apps/client-next/tools/**/*.{ts,mts,cts,js,mjs,cjs}",
+		"apps/mcp/src/**/*.{ts,mts,cts,js,mjs,cjs}",
+		"apps/mcp/test/**/*.{ts,mts,cts,js,mjs,cjs}",
+		"apps/mcp/tools/**/*.{ts,mts,cts,js,mjs,cjs}",
 		"scripts/**/*.{ts,mts,cts,js,mjs,cjs}",
 		"*.{mjs,cjs}"
 	],

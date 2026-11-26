@@ -1,0 +1,141 @@
+# Silkroad MCP (`apps/mcp`)
+
+An MCP server that lets any MCP-capable AI model (Claude Code, Claude Desktop, ...) play OpenSRO as a real
+player. Instead of a built-in auto-hunt system, players customise play by talking to their model, which writes
+a playbook ("when this holds, do that") that a runtime carries out at game speed.
+
+Local addition on the `vsro-local` branch; not part of the game client or server.
+
+## How it works
+
+```
+AI model (any MCP client)
+   |  MCP over stdio, 35 tools; one process plays one character
+apps/mcp (Node)
+   ├─ tools-*.ts   the tools, in four groups: core, act, town, plan
+   ├─ runtime.ts   every 300 ms: rules -> goals -> potions -> follow -> hunt (patrols when nothing is in sight)
+   ├─ rules.ts     the playbook engine (pure, unit tested)
+   ├─ actions.ts   errands: NPCs, shops, buying/selling, repairs, supply trips
+   ├─ nav.ts       walking on routes from sro-navquery; clicks of at most 22 units; steps off NPCs
+   ├─ policy.ts    house rules: blocked raw commands, chat limits, character name prefix
+   ├─ store.ts     per-character playbooks and the goal scoreboard
+   ├─ watch.ts     a live page for the player at http://127.0.0.1:7788/
+   ├─ names.ts     English/Vietnamese display names (tcvn3.ts), NPC directory, EXP and SP tables
+   └─ client.ts    the client simulation of apps/client-next, unchanged, hosted headless
+apps/server/cmd/tools/sro-navquery   the GameWorld's own route planner and player clip, as a helper process
+OpenSRO Agent (HTTP /api) + GameWorld (WebSocket): unchanged
+```
+
+The MCP never decodes packets itself. It bundles `apps/client-next/src/engine/runtime/simulation` (transport,
+native packet decoding, entities, inventory, combat, quests, about 120 gameplay commands) through the client's
+`@/` alias and plays the part of the page. The AI therefore plays by the same rules, and sees what a player
+sees.
+
+Routes come from `sro-navquery`: it loads the same world-authority movement data a GameWorld loads, plans with
+`PlanMonsterGlobalRoute` and smooths the route with the player's own click clip (`ClipMovementPathFrom`, heights
+from the surface the walker stands on), so every leg is a click the server accepts.
+
+## Build and check
+
+```bash
+pnpm --filter @sro/mcp build       # dist/sro-mcp.mjs and dist/sro-navquery(.exe); needs Go
+pnpm --filter @sro/mcp typecheck
+pnpm --filter @sro/mcp test        # unit tests: TCVN3, policy, rules, coordinates
+```
+
+The build asks the repository's owners where things live: the server game-data projection
+(`scripts/build/world/paths.mjs`, honouring `SRO_SERVER_GAME_DATA_ROOT`) and the local world
+(`scripts/local/worldRoot.mjs`), whose `mcp/` folder keeps the playbooks beside the characters they belong to.
+Rebuild after the client changes its release protocol (the Agent answers 426 otherwise).
+
+Live checks need a running stack (`pnpm local`) and a dedicated account in `SRO_ACCOUNT` / `SRO_PASSWORD`:
+
+| Script (`tools/live/`) | What it proves |
+| --- | --- |
+| `smoke.mjs` | connect, status, look, inventory, skills, a walk, events |
+| `combat.mjs [seconds]` | one fight, then a hunt |
+| `scenario.mjs [minutes]` | playbook, goal, walk to a field, hunt, watch page, logout |
+| `restock-check.mjs` | a rule sends the character to town for potions; it walks back and resumes |
+| `grind.mjs [level] [minutes]` | unattended levelling, then learning and using a skill |
+| `social-check.mjs`, `party-check.mjs` | two characters (`SRO_ACCOUNT_B` / `SRO_PASSWORD_B`): LAN, party, follow, chat |
+
+## Configuration
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `SRO_ORIGIN` | the client edge (`/api`, `/shards`) | `http://127.0.0.1:5180` |
+| `SRO_ACCOUNT`, `SRO_PASSWORD` | the AI's account; never shown to the model | required |
+| `SRO_CHARACTER`, `SRO_SERVER` | character and server | the first |
+| `SRO_LANG` | `en` or `vi` (names in Vietnamese; searches still match English) | `en` |
+| `SRO_MCP_DATA` | playbooks and scoreboard | the local world's `mcp/` |
+| `SRO_WATCH_PORT` | live page port, `0` turns it off | `7788` |
+| `SRO_AI_NAME_PREFIX` | prefix for characters the AI creates | none |
+| `SRO_MCP_ALLOW_RAW` | raw command kinds to unblock (comma list, or `all`) | none |
+| `SRO_TLS_INSECURE` | `1` accepts a self-signed LAN certificate | off |
+| `SRO_MCP_DEBUG`, `SRO_MCP_NAV_DEBUG` | simulation log, per-leg walk log, on stderr | off |
+
+Give the AI its own account: signing in with the browser's account logs the browser out.
+
+To play on someone's LAN host, point `SRO_ORIGIN` at it (e.g. `https://192.168.0.2:5181`). Its certificate is
+self-signed: prefer `NODE_EXTRA_CA_CERTS=<certificate file>`; `SRO_TLS_INSECURE=1` turns certificate checks off for
+the whole MCP process and is for trusted networks only.
+
+For a party of AIs, register one MCP server per account (each with its own `SRO_WATCH_PORT`), then use `sro_party`
+and `sro_follow`. Forming a party needs level 5 (the game's rule).
+
+## Using it from Claude Code
+
+```bash
+claude mcp add silkroad -e SRO_ACCOUNT=<id> -e SRO_PASSWORD=<password> -e SRO_LANG=vi \
+  -- node <checkout>/apps/mcp/dist/sro-mcp.mjs
+```
+
+Then, for example: "Enter the game, hunt Mangyang outside Jangan's west gate up to level 5. Drink a potion below
+40% HP; when fewer than 3 potions are left, buy 20 Vigor Recovery Herbs at the Herbalist and come back. Tell me if
+a player comes close."
+
+## Tools
+
+| Group | Tools |
+| --- | --- |
+| Session | `sro_connect`, `sro_disconnect` (waits for the logout countdown) |
+| Looking | `sro_status`, `sro_look`, `sro_inventory`, `sro_skills`, `sro_quests`, `sro_places`, `sro_wait` |
+| Acting | `sro_move`, `sro_attack`, `sro_cast`, `sro_pickup`, `sro_use_item`, `sro_revive` |
+| Growing | `sro_train` (masteries, skills, next unlocks), `sro_raise_stat` |
+| Town | `sro_npc`, `sro_npc_talk`, `sro_shop_open`, `sro_shop_buy`, `sro_shop_sell`, `sro_npc_close`, `sro_repair`, `sro_restock` |
+| Plans | `sro_hunt_start` (level/rank limits, buffs, no contested monsters, `resume`), `sro_hunt_stop`, `sro_autopotion` |
+| Playbook | `sro_rules`, `sro_rules_set` |
+| Goals | `sro_goal` (stopwatch and scoreboard) |
+| Social | `sro_chat` (rate limited), `sro_party`, `sro_follow` |
+| Raw | `sro_command`: any client gameplay command except the blocked kinds |
+
+### Playbook vocabulary
+
+Conditions (all must hold): `hp_below`, `hp_above`, `mp_below` (percent); `hp_potions_below`, `mp_potions_below`,
+`item_below {name,count}`, `free_slots_below`; `level_at_least`, `gold_at_least`; `players_within`,
+`strong_within` (units); `monsters_at_least {count,radius}`; `dead`, `hunting`; `event` (an event kind such as
+`death`, `revived`, `level-up`, `chat`).
+
+Actions: `stop_hunt`, `resume_hunt`, `restock {npc,item,quantity}`, `repair {npc}`, `use_item {name}`,
+`cast {skill}`, `move {x,y}`, `revive {where}`, `chat {text}`, `notify {text}`, `logout`.
+
+Each rule fires at most once per `cooldown_s` (default 15, chat at least 60). A rule without a condition is
+refused.
+
+### House rules (client side only)
+
+- `sro_command` refuses GM/debug paths, dropping gold or items, real-money mall purchases, leaving or kicking from
+  a guild, fortress taxes and dismantling.
+- Chat: at least 4 s between lines, at most 120 characters, no verbatim repeat within 60 s.
+- Hunts skip monsters another player is fighting, monsters more than 3 levels above the character, and giant,
+  unique and elite ranks unless allowed.
+- HTTP requests carry the user agent `sro-mcp (AI player; Silkroad MCP)`.
+- Server-side marking or limits for AI characters are the shard owner's decision and are not implemented.
+
+## Known limits
+
+- Walking is as slow as a player's (about 5 units a second); long trips run in the background.
+- The server shows a character only its neighbouring interest blocks (60 to 100 units); hunts patrol.
+- Shops list the open page only; on the VSRO data the Blacksmith and Protector Trader shops are empty.
+- Items dropped for other players are refused on pickup; the hunt skips them after two tries.
+- A process killed outright can leave the character standing in the field; end sessions with `sro_disconnect`.

@@ -1,0 +1,379 @@
+/*
+===========================================================================
+
+tools-plan.ts - the commander's tools: hunts, playbook rules, goals, party
+
+Everything here sets something the runtime then carries out on its own:
+a hunt plan, the potion rule, the playbook, a goal with a stopwatch, a
+player to follow. Playbook and plan are saved per character.
+
+===========================================================================
+*/
+import { z } from "zod";
+import { fail, fmtPoint, guard, ok, requireWorld, type Ctx } from "./context";
+import { describeRule, validateRules, type Rule } from "./rules";
+import { describeGoal, formatDuration, type HuntPlan } from "./runtime";
+
+// Ranks a hunt may take on besides ordinary monsters.
+const RANKS = [
+	"champion",
+	"giant",
+	"elite",
+	"strong elite",
+	"unique",
+	"titan",
+	"party",
+	"party champion",
+	"party giant"
+] as const;
+const SCOREBOARD_ROWS = 10;
+// The server's party formation check: a proposer below this level cannot form.
+const PARTY_FORM_LEVEL = 5;
+
+const condition = z.object( {
+	hp_below: z.number().min( 0 ).max( 100 ).optional().describe( "HP percent below" ),
+	hp_above: z.number().min( 0 ).max( 100 ).optional(),
+	mp_below: z.number().min( 0 ).max( 100 ).optional(),
+	hp_potions_below: z.number().int().min( 0 ).optional().describe( "HP-recovering items in the bag below" ),
+	mp_potions_below: z.number().int().min( 0 ).optional(),
+	item_below: z.object( { name: z.string(), count: z.number().int().min( 0 ) } ).optional(),
+	free_slots_below: z.number().int().min( 0 ).optional(),
+	level_at_least: z.number().int().optional(),
+	gold_at_least: z.number().int().optional(),
+	players_within: z.number().positive().max( 60 ).optional().describe( "Another player within this many units" ),
+	strong_within: z.number().positive().max( 60 ).optional().describe(
+		"A giant/elite/unique/titan monster within this many units"
+	),
+	monsters_at_least: z.object( { count: z.number().int().positive(), radius: z.number().positive().max( 60 ) } )
+		.optional(),
+	dead: z.boolean().optional(),
+	hunting: z.boolean().optional(),
+	event: z.string().optional().describe(
+		"An event of this kind happened since the last check (e.g. death, revived, level-up, chat)"
+	)
+} ).strict();
+
+const action = z.discriminatedUnion( "action", [
+	z.object( { action: z.literal( "stop_hunt" ) } ),
+	z.object( { action: z.literal( "resume_hunt" ) } ),
+	z.object( {
+		action: z.literal( "restock" ),
+		npc: z.string().default( "Herbalist" ),
+		item: z.string(),
+		quantity: z.number().int().positive().max( 500 )
+	} ),
+	z.object( { action: z.literal( "repair" ), npc: z.string().optional() } ),
+	z.object( { action: z.literal( "use_item" ), name: z.string() } ),
+	z.object( { action: z.literal( "cast" ), skill: z.union( [ z.number().int(), z.string() ] ) } ),
+	z.object( { action: z.literal( "move" ), x: z.number(), y: z.number() } ),
+	z.object( { action: z.literal( "revive" ), where: z.enum( [ "town", "here" ] ).optional() } ),
+	z.object( { action: z.literal( "chat" ), text: z.string().min( 1 ).max( 120 ) } ),
+	z.object( { action: z.literal( "notify" ), text: z.string().min( 1 ).max( 200 ) } ),
+	z.object( { action: z.literal( "logout" ) } )
+] );
+
+const rule = z.object( {
+	name: z.string().min( 1 ).max( 40 ),
+	when: condition,
+	do: action,
+	cooldown_s: z.number().min( 3 ).max( 86400 ).optional(),
+	enabled: z.boolean().optional()
+} );
+
+export function registerPlanTools( ctx: Ctx ) {
+	const { server } = ctx;
+
+	server.registerTool(
+		"sro_hunt_start",
+		{
+			title: "Start hunting",
+			description:
+				"Hand grinding to the runtime: it picks monsters inside the area (skipping ones too strong, of excluded ranks, or already fought by another player), keeps buffs up, fights with the skill rotation (falling back to normal attacks), loots and drinks potions at game speed. Use resume=true to restart the last plan. Follow it with sro_wait.",
+			inputSchema: {
+				resume: z.boolean().default( false ).describe(
+					"Reuse the last (saved) hunt plan; other fields are ignored"
+				),
+				radius: z.number().positive().max( 300 ).default( 50 ).describe(
+					"Hunting area radius around the centre"
+				),
+				center_x: z.number().optional().describe( "Default: current position" ),
+				center_y: z.number().optional(),
+				targets: z.array( z.string() ).default( [] ).describe(
+					"Only monsters whose name contains one of these (empty: any)"
+				),
+				avoid: z.array( z.string() ).default( [] ).describe(
+					"Never attack monsters whose name contains one of these"
+				),
+				skills: z.array( z.union( [ z.number().int(), z.string() ] ) ).default( [] ).describe(
+					"Attack skills in priority order, by id or name"
+				),
+				buffs: z.array( z.union( [ z.number().int(), z.string() ] ) ).default( [] ).describe(
+					"Self buffs to keep active between fights"
+				),
+				loot: z.boolean().default( true ),
+				loot_radius: z.number().positive().max( 100 ).default( 25 ),
+				max_level_above: z.number().int().min( 0 ).max( 20 ).default( 3 ).describe(
+					"Skip monsters more than this many levels above you"
+				),
+				ranks: z.array( z.enum( RANKS ) ).default( [ "champion" ] ).describe(
+					"Monster ranks allowed besides ordinary ones"
+				),
+				avoid_contested: z.boolean().default( true ).describe( "Leave monsters another player is fighting" ),
+				stop_at_level: z.number().int().optional(),
+				max_minutes: z.number().positive().optional()
+			}
+		},
+		guard( ( a: {
+			resume: boolean;
+			radius: number;
+			center_x?: number;
+			center_y?: number;
+			targets: string[];
+			avoid: string[];
+			skills: (number | string)[];
+			buffs: (number | string)[];
+			loot: boolean;
+			loot_radius: number;
+			max_level_above: number;
+			ranks: string[];
+			avoid_contested: boolean;
+			stop_at_level?: number;
+			max_minutes?: number;
+		} ) => {
+			const { c, rt } = requireWorld( ctx );
+			if ( rt.task ) return fail( `Busy with ${rt.task.name}; the hunt resumes after it.` );
+			if ( a.resume ) {
+				if ( !rt.lastPlan ) return fail( "There is no saved hunt plan yet." );
+				rt.startHunt( rt.lastPlan );
+				return ok(
+					`Resumed the last hunt around ${fmtPoint( rt.lastPlan.center )}, radius ${rt.lastPlan.radius}.`
+				);
+			}
+			const here = c.localPosition();
+			if ( !here ) return fail( "Own position is not known yet." );
+			const unknown: string[] = [];
+			const resolve = ( list: (number | string)[] ) =>
+				list.flatMap( s => {
+					const id = rt.resolveSkill( s );
+					if ( id === undefined ) unknown.push( String( s ) );
+					return id === undefined ? [] : [ id ];
+				} );
+			const skills = resolve( a.skills ), buffs = resolve( a.buffs );
+			const center = a.center_x !== undefined && a.center_y !== undefined ?
+				{ x: a.center_x, y: a.center_y, dungeon: false } :
+				here.point;
+			const plan: HuntPlan = {
+				targets: a.targets,
+				avoid: a.avoid,
+				radius: a.radius,
+				center,
+				skills,
+				buffs,
+				loot: a.loot,
+				lootRadius: a.loot_radius,
+				stopAtLevel: a.stop_at_level,
+				maxMinutes: a.max_minutes,
+				maxLevelAbove: a.max_level_above,
+				ranks: a.ranks,
+				avoidContested: a.avoid_contested
+			};
+			rt.startHunt( plan );
+			return ok(
+				`Hunting within ${a.radius} of ${fmtPoint( center )} with ${
+					skills.length ? `skills [${skills.join( ", " )}]` : "normal attacks"
+				}${
+					buffs.length ?
+						`, buffs [${buffs.join( ", " )}]` :
+						""
+				}; up to ${a.max_level_above} levels above you; ranks: ordinary${
+					a.ranks.length ? `, ${a.ranks.join( ", " )}` : ""
+				}${unknown.length ? `. Unknown skills ignored: ${unknown.join( ", " )}` : ""}.`
+			);
+		} )
+	);
+
+	server.registerTool(
+		"sro_hunt_stop",
+		{
+			title: "Stop hunting",
+			description:
+				"Stop the hunting (or following) behaviour. The plan stays saved for sro_hunt_start resume=true.",
+			inputSchema: {}
+		},
+		guard( () => {
+			const { rt } = requireWorld( ctx );
+			rt.stopHunt( "asked to stop" );
+			rt.follow = null;
+			return ok( "Stopped." );
+		} )
+	);
+
+	server.registerTool(
+		"sro_autopotion",
+		{
+			title: "Auto-potion rule",
+			description:
+				"Set when the runtime drinks HP/MP potions on its own (percent thresholds). Saved with the playbook.",
+			inputSchema: {
+				enabled: z.boolean().default( true ),
+				hp_below: z.number().min( 0 ).max( 100 ).default( 50 ),
+				mp_below: z.number().min( 0 ).max( 100 ).default( 30 )
+			}
+		},
+		guard( ( a: { enabled: boolean; hp_below: number; mp_below: number; } ) => {
+			const { rt } = requireWorld( ctx );
+			rt.setPotion( { enabled: a.enabled, hpBelow: a.hp_below, mpBelow: a.mp_below } );
+			return ok( `Auto-potion ${a.enabled ? `on: HP<${a.hp_below}%, MP<${a.mp_below}%` : "off"}.` );
+		} )
+	);
+
+	server.registerTool(
+		"sro_rules",
+		{
+			title: "Read the playbook",
+			description:
+				"Show the character's playbook rules in plain words, plus the action and condition vocabulary.",
+			inputSchema: {},
+			annotations: { readOnlyHint: true }
+		},
+		guard( () => {
+			const { rt } = requireWorld( ctx );
+			const lines = rt.rules.length ? rt.rules.map( r => `- ${describeRule( r )}` ) : [ "(no rules)" ];
+			return ok( [
+				...lines,
+				"",
+				"Conditions (all must hold): hp_below, hp_above, mp_below (percent); hp_potions_below, mp_potions_below, item_below {name,count}, free_slots_below; level_at_least, gold_at_least; players_within, strong_within (units); monsters_at_least {count,radius}; dead, hunting (true/false); event (kind).",
+				"Actions: stop_hunt, resume_hunt, restock {npc,item,quantity}, repair {npc}, use_item {name}, cast {skill}, move {x,y}, revive {where}, chat {text}, notify {text}, logout."
+			].join( "\n" ) );
+		} )
+	);
+
+	server.registerTool(
+		"sro_rules_set",
+		{
+			title: "Write the playbook",
+			description:
+				'Replace the character\'s playbook with these rules (saved, reloaded on the next connect). The runtime checks them several times a second; each rule fires at most once per cooldown_s (default 15, chat at least 60). Example: {"name":"restock","when":{"hp_potions_below":3},"do":{"action":"restock","npc":"Herbalist","item":"Vigor Recovery Herb","quantity":20}}.',
+			inputSchema: { rules: z.array( rule ).max( 32 ) }
+		},
+		guard( ( { rules }: { rules: Rule[]; } ) => {
+			const { rt } = requireWorld( ctx );
+			const problems = validateRules( rules );
+			if ( problems.length ) return fail( `Playbook not saved:\n${problems.map( p => `- ${p}` ).join( "\n" )}` );
+			rt.setRules( rules );
+			return ok(
+				`Playbook saved with ${rules.length} rules:\n${rules.map( r => `- ${describeRule( r )}` ).join( "\n" )}`
+			);
+		} )
+	);
+
+	server.registerTool(
+		"sro_goal",
+		{
+			title: "Goals and scoreboard",
+			description:
+				'Set a goal with a stopwatch (reach a level, kill N monsters, earn N gold); a "goal" event fires when it is met and the time goes on the scoreboard. Without arguments: current goals and the best times.',
+			inputSchema: {
+				kind: z.enum( [ "level", "kills", "gold" ] ).optional(),
+				target: z.number().int().positive().optional()
+			}
+		},
+		guard( ( a: { kind?: "level" | "kills" | "gold"; target?: number; } ) => {
+			const { rt } = requireWorld( ctx );
+			if ( a.kind && a.target ) {
+				const goal = rt.addGoal( a.kind, a.target );
+				return ok( `Goal set: ${describeGoal( goal )} (now ${rt.goalProgress( goal )}).` );
+			}
+			const current = rt.goals.map( g =>
+				`- ${describeGoal( g )}: ${rt.goalProgress( g )}/${g.target}, ${
+					formatDuration( Math.round( (Date.now() - g.startedAt) / 1000 ) )
+				} so far`
+			);
+			const best = ctx.store.scoreboard().sort( ( x, y ) => x.seconds - y.seconds ).slice( 0, SCOREBOARD_ROWS )
+				.map( s =>
+					`- ${s.goal}: ${formatDuration( s.seconds )} by ${s.character} (${s.finishedAt.slice( 0, 10 )})`
+				);
+			return ok( `Goals:\n${current.join( "\n" ) || "(none)"}\nScoreboard:\n${best.join( "\n" ) || "(empty)"}` );
+		} )
+	);
+
+	server.registerTool(
+		"sro_follow",
+		{
+			title: "Follow a player",
+			description:
+				"Stay within `distance` units of a player (e.g. your party leader or another AI character). Stops any hunt; sro_hunt_stop ends following.",
+			inputSchema: { name: z.string(), distance: z.number().min( 1 ).max( 30 ).default( 4 ) }
+		},
+		guard( ( a: { name: string; distance: number; } ) => {
+			const { rt } = requireWorld( ctx );
+			rt.setFollow( a.name, a.distance );
+			return ok( `Following ${a.name} at ${a.distance} units.` );
+		} )
+	);
+
+	server.registerTool(
+		"sro_party",
+		{
+			title: "Party",
+			description:
+				"status: members and any pending invitation. invite {name}: invite a player in sight (the game only lets a character of level 5 or more form a party). accept / decline: answer an invitation. leave: leave the party.",
+			inputSchema: {
+				action: z.enum( [ "status", "invite", "accept", "decline", "leave" ] ).default( "status" ),
+				name: z.string().optional()
+			}
+		},
+		guard( async ( a: { action: "status" | "invite" | "accept" | "decline" | "leave"; name?: string; } ) => {
+			const { c } = requireWorld( ctx );
+			const social = c.gameplay?.social;
+			switch ( a.action ) {
+				case "invite": {
+					if ( !a.name ) return fail( "invite needs a name." );
+					const level = c.gameplay?.progression?.level ?? 0;
+					if ( !social?.members.length && level < PARTY_FORM_LEVEL ) {
+						return fail(
+							`Forming a party needs level ${PARTY_FORM_LEVEL} (you are ${level}). Ask a higher-level player to invite you instead.`
+						);
+					}
+					const noticesBefore = (c.gameplay as { notices?: readonly unknown[]; } | null)?.notices?.length ??
+						0;
+					c.command( {
+						kind: "party-invite-named",
+						name: a.name,
+						options: social?.members.length ? social.options : 0
+					} );
+					await c.sleepUntil(
+						() =>
+							!!c.gameplay?.social?.error ||
+							((c.gameplay as { notices?: readonly unknown[]; } | null)?.notices?.length ?? 0) >
+								noticesBefore,
+						2000
+					);
+					const refusal = c.gameplay?.social?.error;
+					return refusal ?
+						fail( `The invitation was refused: ${refusal}` ) :
+						ok( `Invited ${a.name}; they must accept (sro_party accept on their side).` );
+				}
+				case "accept":
+				case "decline":
+					if ( !social?.invitation ) return fail( "There is no pending invitation." );
+					c.command( { kind: "social-consent", accept: a.action === "accept" } );
+					await c.sleepUntil( () => !c.gameplay?.social?.invitation, 3000 );
+					return ok( a.action === "accept" ? "Accepted." : "Declined." );
+				case "leave":
+					c.command( { kind: "party-leave" } );
+					return ok( "Left the party." );
+				default: {
+					const members = social?.members ?? [];
+					const invite = social?.invitation ?
+						`Pending invitation (type ${social.invitation.type}) from gid ${social.invitation.gid}; answer with accept or decline.` :
+						"No pending invitation.";
+					const list = members.map( m =>
+						`- ${m.name} Lv${m.level}${m.id === social?.leader ? " (leader)" : ""}`
+					).join( "\n" );
+					return ok( `${members.length ? `Party:\n${list}` : "Not in a party."}\n${invite}` );
+				}
+			}
+		} )
+	);
+}

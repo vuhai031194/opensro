@@ -1,0 +1,375 @@
+/*
+===========================================================================
+
+tools-act.ts - single actions: fight, use, grow, speak
+
+What a player does with one click or key: attack, cast, pick up, use an
+item, spend points, revive, learn skills, chat, and the raw command
+escape hatch (behind the policy's blocklist).
+
+===========================================================================
+*/
+import { z } from "zod";
+import {
+	createSkillTrainingContext,
+	masteryTrainingReason,
+	skillTrainingReason
+} from "@/engine/foundation/gameplay/skill-catalog";
+import { BAG_FIRST_SLOT } from "./actions";
+import { chatChannelName, type HeadlessClient } from "./client";
+import { fail, guard, ok, requireWorld, statusText, type Ctx } from "./context";
+import {
+	itemSearch,
+	masteryCost,
+	masteryName,
+	masterySearch,
+	nameForCodename,
+	nameForSkill,
+	skillSearch
+} from "./names";
+import { rawCommandRefusal } from "./policy";
+
+const CHANNEL_IDS = { all: 1, whisper: 2, party: 4, guild: 5 } as const;
+const STAT_PRESS_GAP_MS = 150;
+const REVIVE_SETTLE_MS = 3500;
+const TRAINING_LIST = 25;
+
+/*
+================
+trainingView
+
+Masteries with their next price, the skills learnable now and the ones
+that only lack skill points, judged by the client's own training rules;
+with nothing learnable, the first unlock of each mastery.
+================
+*/
+function trainingView( c: HeadlessClient ): string {
+	const g = c.gameplay, p = g?.progression;
+	if ( !g || !p ) return "Progression is not known yet.";
+	const learned = g.skills ?? [];
+	const catalog = g.skillCatalog ?? [];
+	const lines = [ `SP ${p.skillPoints ?? 0} | character level ${p.level ?? "?"}`, "Masteries:" ];
+	for ( const m of p.masteries ) {
+		const reason = masteryTrainingReason( m.id, p, masteryCost );
+		const price = m.level === 0 ? "free" : `${masteryCost[m.level] ?? "?"} SP`;
+		lines.push(
+			`  ${m.id} ${masteryName( m.id )}: level ${m.level} -> next ${price}${
+				reason ? ` (${reason})` : " (can train)"
+			}`
+		);
+	}
+	// One context for the whole catalogue: the per-row helper rebuilds it
+	// every call, which costs seconds over ~28,000 rows.
+	const context = createSkillTrainingContext( learned, catalog );
+	const judged = catalog.filter( row => row.trainable && !learned.includes( row.id ) ).map( row => ({
+		row,
+		reason: context.reason( row, p )
+	}) );
+	const rows = judged
+		.filter( r => r.reason === null || r.reason === "Insufficient skill points" )
+		.sort( ( a, b ) => a.row.spCost - b.row.spCost )
+		.slice( 0, TRAINING_LIST );
+	if ( rows.length ) {
+		lines.push( "Skills you can learn (id: name, SP):" );
+		for ( const { row, reason } of rows ) {
+			const kind = row.passive ? "passive" : row.targetRequired ? "attack" : row.targetSelf ? "self" : "skill";
+			lines.push(
+				`  ${row.id}: ${nameForSkill( row.name )} lv${row.level} [${kind}] ${row.spCost} SP${
+					reason ? " (needs more SP)" : ""
+				}`
+			);
+		}
+		return lines.join( "\n" );
+	}
+	lines.push( "No skill is learnable yet." );
+	const unlocks = new Map<number, { level: number; name: string; id: number; }>();
+	for ( const { row, reason } of judged ) {
+		if ( reason !== "Mastery level is too low" || row.level !== 1 ) continue;
+		for ( const need of row.masteries ) {
+			if ( !need.ID ) continue;
+			const best = unlocks.get( need.ID );
+			if ( !best || need.Level < best.level ) {
+				unlocks.set( need.ID, { level: need.Level, name: nameForSkill( row.name ), id: row.id } );
+			}
+		}
+	}
+	const owned = new Set( p.masteries.map( m => m.id ) );
+	for (
+		const [id, u] of [ ...unlocks ].filter( ( [id] ) => owned.has( id ) ).sort( ( a, b ) =>
+			a[1].level - b[1].level
+		)
+	) {
+		lines.push( `  Next unlock: ${masteryName( id )} level ${u.level} -> ${u.name} (id ${u.id})` );
+	}
+	lines.push( "A mastery cannot pass the character level." );
+	return lines.join( "\n" );
+}
+
+function resolveMastery( c: HeadlessClient, value: number | string ): number | undefined {
+	const masteries = c.gameplay?.progression?.masteries ?? [];
+	if ( typeof value === "number" || /^\d+$/.test( value ) ) {
+		const id = Number( value );
+		return masteries.some( m => m.id === id ) ? id : undefined;
+	}
+	const wanted = value.toLowerCase();
+	return masteries.find( m => masterySearch( m.id ).includes( wanted ) )?.id;
+}
+
+function resolveLearnable( c: HeadlessClient, value: number | string ): number | undefined {
+	if ( typeof value === "number" || /^\d+$/.test( value ) ) return Number( value );
+	const wanted = value.toLowerCase();
+	const learned = c.gameplay?.skills ?? [];
+	return (c.gameplay?.skillCatalog ?? []).find( row =>
+		row.trainable && !learned.includes( row.id ) &&
+		skillSearch( row.name ).includes( wanted )
+	)?.id;
+}
+
+export function registerActionTools( ctx: Ctx ) {
+	const { server, env } = ctx;
+
+	server.registerTool(
+		"sro_attack",
+		{
+			title: "Attack",
+			description:
+				"Select a monster by gid and attack it with normal attacks (the character keeps attacking until it dies or you act).",
+			inputSchema: { gid: z.number().int() }
+		},
+		guard( ( { gid }: { gid: number; } ) => {
+			const { c } = requireWorld( ctx );
+			const e = c.tracked().find( t => t.gid === gid );
+			if ( !e ) return fail( `No entity with gid ${gid} in view.` );
+			c.command( { kind: "select", gid } );
+			c.command( { kind: "attack", gid } );
+			return ok( `Attacking ${e.name} (gid ${gid}). Use sro_wait to follow the fight.` );
+		} )
+	);
+
+	server.registerTool(
+		"sro_cast",
+		{
+			title: "Use a skill",
+			description:
+				"Cast a learned skill by id or (part of its) name, on a target gid or on yourself when no gid is given.",
+			inputSchema: { skill: z.union( [ z.number().int(), z.string() ] ), gid: z.number().int().optional() }
+		},
+		guard( async ( { skill, gid }: { skill: number | string; gid?: number; } ) => {
+			const { c, rt } = requireWorld( ctx );
+			const id = rt.resolveSkill( skill );
+			if ( id === undefined ) return fail( `No learned skill matches "${skill}". See sro_skills.` );
+			const denied = c.gameplay?.skillDenied;
+			c.command( gid !== undefined ? { kind: "skill", skillId: id, gid } : { kind: "skill", skillId: id } );
+			await c.sleepUntil( () => c.gameplay?.skillDenied !== denied, 1200 );
+			if ( c.gameplay?.skillDenied && c.gameplay.skillDenied !== denied ) {
+				return fail( `The game refused the skill: ${JSON.stringify( c.gameplay.skillDenied )}` );
+			}
+			const meta = c.gameplay?.skillCatalog?.find( s => s.id === id );
+			return ok( `Casting ${nameForSkill( meta?.name )} (${id})${gid !== undefined ? ` on gid ${gid}` : ""}.` );
+		} )
+	);
+
+	server.registerTool(
+		"sro_pickup",
+		{
+			title: "Pick up",
+			description: "Pick up a ground item by gid, or the nearest one when no gid is given.",
+			inputSchema: { gid: z.number().int().optional() }
+		},
+		guard( ( { gid }: { gid?: number; } ) => {
+			const { c } = requireWorld( ctx );
+			c.command( gid !== undefined ? { kind: "pickup", gid } : { kind: "pickup-nearest" } );
+			return ok( gid !== undefined ? `Picking up gid ${gid}.` : "Picking up the nearest item." );
+		} )
+	);
+
+	server.registerTool(
+		"sro_use_item",
+		{
+			title: "Use an item",
+			description: "Use a bag item by slot or by (part of its) name, e.g. a potion or a return scroll.",
+			inputSchema: { slot: z.number().int().optional(), name: z.string().optional() }
+		},
+		guard( ( { slot, name }: { slot?: number; name?: string; } ) => {
+			const { c } = requireWorld( ctx );
+			const items = c.gameplay?.inventory ?? [];
+			const wanted = (name ?? "").toLowerCase();
+			const item = slot !== undefined ?
+				items.find( i => i.slot === slot ) :
+				items.find( i =>
+					i.slot >= BAG_FIRST_SLOT &&
+					itemSearch( i.codename ).includes( wanted )
+				);
+			if ( !item ) return fail( "No such item in the bag." );
+			c.command( { kind: "item-use", slot: item.slot } );
+			return ok( `Using ${nameForCodename( item.codename )} (slot ${item.slot}).` );
+		} )
+	);
+
+	server.registerTool(
+		"sro_raise_stat",
+		{
+			title: "Spend stat points",
+			description: "Spend stat points on STR (physical attack, HP) or INT (magic attack, MP).",
+			inputSchema: {
+				stat: z.enum( [ "str", "int" ] ),
+				points: z.number().int().positive().max( 50 ).default( 1 )
+			}
+		},
+		guard( async ( { stat, points }: { stat: "str" | "int"; points: number; } ) => {
+			const { c } = requireWorld( ctx );
+			const available = c.gameplay?.progression?.statPoints ?? 0;
+			const n = Math.min( points, available );
+			if ( n <= 0 ) return fail( "No stat points to spend." );
+			for ( let i = 0; i < n; i++ ) {
+				c.command( { kind: "stat-increase", stat } );
+				await c.sleepUntil( () => false, STAT_PRESS_GAP_MS );
+			}
+			await c.sleepUntil( () => (c.gameplay?.progression?.statPoints ?? 0) <= available - n, 3000 );
+			return ok(
+				`Spent ${available - (c.gameplay?.progression?.statPoints ?? 0)} point(s) on ${stat.toUpperCase()}.`
+			);
+		} )
+	);
+
+	server.registerTool(
+		"sro_revive",
+		{
+			title: "Revive after death",
+			description: "Come back to life: in the nearest town (any level), or where you fell (only up to level 10).",
+			inputSchema: { where: z.enum( [ "town", "here" ] ).default( "town" ) }
+		},
+		guard( async ( { where }: { where: "town" | "here"; } ) => {
+			const { c, rt } = requireWorld( ctx );
+			if ( !c.isDead() ) return ok( "You are alive." );
+			c.command( { kind: "rebirth", choice: where === "town" ? 1 : 2 } );
+			const back = await c.sleepUntil( () => !c.isDead(), 20000 );
+			if ( !back ) {
+				return fail(
+					where === "here" ?
+						"Revival refused: reviving in place only works up to level 10. Try where=town." :
+						"No revival yet; try again."
+				);
+			}
+			// The revival animation refuses movement for a moment.
+			await c.sleepUntil( () => false, REVIVE_SETTLE_MS );
+			return ok( `Revived.\n${statusText( c, rt )}` );
+		} )
+	);
+
+	server.registerTool(
+		"sro_train",
+		{
+			title: "Masteries and skills",
+			description:
+				"Without arguments: list masteries (with the SP price of the next level), the skills learnable now, or the next unlocks. With mastery: raise that mastery one level. With skill: learn that skill. Mastery 0->1 is free; a mastery cannot pass the character level.",
+			inputSchema: {
+				mastery: z.union( [ z.number().int(), z.string() ] ).optional(),
+				skill: z.union( [ z.number().int(), z.string() ] ).optional()
+			}
+		},
+		guard( async ( a: { mastery?: number | string; skill?: number | string; } ) => {
+			const { c } = requireWorld( ctx );
+			if ( a.mastery === undefined && a.skill === undefined ) return ok( trainingView( c ) );
+			const p = c.gameplay?.progression;
+			if ( !p ) return fail( "Progression is not known yet." );
+			if ( a.mastery !== undefined ) {
+				const id = resolveMastery( c, a.mastery );
+				if ( id === undefined ) return fail( `No mastery matches "${a.mastery}".` );
+				const reason = masteryTrainingReason( id, p, masteryCost );
+				if ( reason ) return fail( `${masteryName( id )}: ${reason}.` );
+				const before = p.masteries.find( m => m.id === id )?.level ?? 0;
+				c.command( { kind: "mastery-train", id } );
+				const done = await c.sleepUntil(
+					() =>
+						(c.gameplay?.progression?.masteries.find( m => m.id === id )?.level ?? 0) > before ||
+						!!c.gameplay?.trainingError,
+					6000
+				);
+				if ( !done || c.gameplay?.trainingError ) {
+					return fail(
+						`Mastery training refused${
+							c.gameplay?.trainingError ? `: ${String( c.gameplay.trainingError )}` : ""
+						}.`
+					);
+				}
+				return ok(
+					`${masteryName( id )} is now level ${before + 1}. SP left: ${c.gameplay?.progression?.skillPoints}.`
+				);
+			}
+			const id = resolveLearnable( c, a.skill! );
+			const row = c.gameplay?.skillCatalog?.find( r => r.id === id );
+			if ( id === undefined || !row ) {
+				return fail(
+					`No learnable skill matches "${a.skill}". Call sro_train without arguments for the list.`
+				);
+			}
+			const reason = skillTrainingReason( row, c.gameplay?.skills ?? [], c.gameplay?.skillCatalog ?? [], p );
+			if ( reason ) return fail( `${nameForSkill( row.name )}: ${reason}.` );
+			c.command( { kind: "skill-train", id } );
+			const done = await c.sleepUntil(
+				() => (c.gameplay?.skills ?? []).includes( id ) || !!c.gameplay?.trainingError,
+				6000
+			);
+			if ( !done || c.gameplay?.trainingError ) {
+				return fail(
+					`Skill training refused${
+						c.gameplay?.trainingError ? `: ${String( c.gameplay.trainingError )}` : ""
+					}.`
+				);
+			}
+			return ok(
+				`Learned ${nameForSkill( row.name )} (id ${id}). SP left: ${c.gameplay?.progression?.skillPoints}.`
+			);
+		} )
+	);
+
+	server.registerTool(
+		"sro_chat",
+		{
+			title: "Chat",
+			description:
+				"Say something in public chat, whisper a player, or talk to party/guild. Limited to one line every few seconds, 120 characters, no repeats.",
+			inputSchema: {
+				text: z.string().min( 1 ).max( 200 ),
+				channel: z.enum( [ "all", "whisper", "party", "guild" ] ).default( "all" ),
+				to: z.string().optional().describe( "Whisper recipient" )
+			}
+		},
+		guard( ( a: { text: string; channel: keyof typeof CHANNEL_IDS; to?: string; } ) => {
+			const { c } = requireWorld( ctx );
+			if ( a.channel === "whisper" && !a.to ) return fail( "A whisper needs `to`." );
+			const refusal = ctx.chat.check( a.text, Date.now() );
+			if ( refusal ) return fail( refusal );
+			c.command( {
+				kind: "chat",
+				channel: CHANNEL_IDS[a.channel],
+				text: a.text,
+				...(a.to ? { target: a.to } : {})
+			} );
+			ctx.chat.record( a.text, Date.now() );
+			return ok( `Said in ${chatChannelName( CHANNEL_IDS[a.channel] )}: ${a.text}` );
+		} )
+	);
+
+	server.registerTool(
+		"sro_command",
+		{
+			title: "Raw gameplay command (advanced)",
+			description:
+				"Send any client gameplay command as JSON, exactly as the game UI would (about 120 kinds: inventory-move, quest-reward {refId}, quickslot-set, ...). Commands that destroy items, spend real money, leave a guild or touch GM/debug paths are blocked unless the owner allows them.",
+			inputSchema: {
+				command: z.record( z.string(), z.unknown() ).describe( 'e.g. {"kind":"quest-reward","refId":2}' )
+			}
+		},
+		guard( ( { command }: { command: Record<string, unknown>; } ) => {
+			const { c } = requireWorld( ctx );
+			if ( typeof command.kind !== "string" ) return fail( "command.kind is required." );
+			const refusal = rawCommandRefusal( command.kind, env.SRO_MCP_ALLOW_RAW );
+			if ( refusal ) return fail( refusal );
+			if ( command.kind === "chat" ) return fail( "Use sro_chat for chat." );
+			c.command( command as never );
+			return ok( `Sent ${command.kind}.` );
+		} )
+	);
+}
