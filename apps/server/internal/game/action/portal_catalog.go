@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"opensro.online/server/internal/data/texttable"
+	"os"
 	"path/filepath"
 	"strconv"
 
@@ -90,6 +91,9 @@ parsePortalCatalog
 ================
 */
 func parsePortalCatalog(dir string) (*portalCatalog, error) {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO base names worlds and
+	// links the v1.150 port does not model; those rows are hidden or skipped.
+	vsroBase := os.Getenv("SRO_VSRO_BASE") == "1"
 	c := &portalCatalog{destinations: map[uint32]portalDestination{}, sources: map[uint32]uint32{}, links: map[[2]uint32]portalLink{},
 		buildings: map[string]uint32{}}
 	number := func(s string) (uint32, error) { v, e := strconv.ParseUint(s, 10, 32); return uint32(v), e }
@@ -208,6 +212,9 @@ func parsePortalCatalog(dir string) (*portalCatalog, error) {
 			}
 			xyz[j] = v
 		}
+		if _, exists := c.destinations[id]; exists && vsroBase {
+			continue
+		}
 		if _, exists := c.destinations[id]; exists {
 			return nil, fmt.Errorf("duplicate teleport id %d", id)
 		}
@@ -233,6 +240,11 @@ func parsePortalCatalog(dir string) (*portalCatalog, error) {
 			hiddenCodes[r[2]] = true
 			continue
 		}
+		if _, known := instance.Lookup(instance.DefinitionID(world)); !known && vsroBase {
+			hiddenIDs[id] = true
+			hiddenCodes[r[2]] = true
+			continue
+		}
 		if _, known := instance.Lookup(instance.DefinitionID(world)); !known {
 			return nil, fmt.Errorf("teleportdata row %d names unknown world %d", i+1, world)
 		}
@@ -240,6 +252,9 @@ func parsePortalCatalog(dir string) (*portalCatalog, error) {
 			fortressGate: fortressGates[ref], gateKind: gateKinds[ref], recall: recall == 1, returnPoint: returnPoint == 1, world: instance.DefinitionID(world),
 			spawn: simulation.Spawn{RegionID: uint16(region), X: xyz[0], Y: xyz[1], Z: xyz[2]}}
 		if ref != 0 {
+			if _, exists := c.sources[ref]; exists && vsroBase {
+				continue
+			}
 			if _, exists := c.sources[ref]; exists {
 				return nil, fmt.Errorf("ambiguous teleport source ref %d", ref)
 			}
@@ -268,22 +283,32 @@ func parsePortalCatalog(dir string) (*portalCatalog, error) {
 		// Port-only, not native: the direct town-to-town gate links.
 		rows = append(rows, monster.SplitTabbedText(crossCityTeleportLinkTSV)...)
 	}
+links:
 	for i, r := range rows {
 		if r[0] != "1" {
 			continue
 		}
 		if len(r) != 21 {
+			if vsroBase {
+				continue links
+			}
 			return nil, fmt.Errorf("teleportlink row %d shape", i+1)
 		}
 		values := make([]uint32, 20)
 		for j := range values {
 			v, e := number(r[j+1])
 			if e != nil {
+				if vsroBase {
+					continue links
+				}
 				return nil, fmt.Errorf("teleportlink row %d: %w", i+1, e)
 			}
 			values[j] = v
 		}
 		if values[3] != 1 || values[4] != 0 {
+			if vsroBase {
+				continue links
+			}
 			return nil, fmt.Errorf("teleportlink row %d unsupported scheduling/combination", i+1)
 		}
 		link := portalLink{source: values[0], target: values[1], fee: int64(values[2])}
@@ -291,9 +316,15 @@ func parsePortalCatalog(dir string) (*portalCatalog, error) {
 			continue
 		}
 		if _, ok := c.destinations[link.source]; !ok {
+			if vsroBase {
+				continue links
+			}
 			return nil, fmt.Errorf("missing source teleport %d", link.source)
 		}
 		if _, ok := c.destinations[link.target]; !ok {
+			if vsroBase {
+				continue links
+			}
 			return nil, fmt.Errorf("missing destination teleport %d", link.target)
 		}
 		clientTransport := false
@@ -301,6 +332,9 @@ func parsePortalCatalog(dir string) (*portalCatalog, error) {
 			k, a, b := values[j], values[j+1], values[j+2]
 			if k == 0 {
 				if a != 0 || b != 0 {
+					if vsroBase {
+						continue links
+					}
 					return nil, fmt.Errorf("orphan teleport condition")
 				}
 				continue
@@ -310,10 +344,16 @@ func parsePortalCatalog(dir string) (*portalCatalog, error) {
 			switch k {
 			case 1:
 				if a > b {
+					if vsroBase {
+						continue links
+					}
 					return nil, fmt.Errorf("teleportlink row %d unsupported condition %d", i+1, k)
 				}
 			case portalConditionTransport:
 				if a != 0 || b != 0 {
+					if vsroBase {
+						continue links
+					}
 					return nil, fmt.Errorf("teleportlink row %d unsupported condition %d", i+1, k)
 				}
 				clientTransport = true
@@ -322,13 +362,22 @@ func parsePortalCatalog(dir string) (*portalCatalog, error) {
 				// The native check never reads the operands.
 			case portalConditionHeldItem, portalConditionSpentItem:
 				if !portalItemConditionValid(a, b) {
+					if vsroBase {
+						continue links
+					}
 					return nil, fmt.Errorf("teleportlink row %d unsupported condition %d", i+1, k)
 				}
 			case portalConditionNoJob:
 				if !portalNoJobConditionValid(a, b) {
+					if vsroBase {
+						continue links
+					}
 					return nil, fmt.Errorf("teleportlink row %d unsupported condition %d", i+1, k)
 				}
 			default:
+				if vsroBase {
+					continue links
+				}
 				return nil, fmt.Errorf("teleportlink row %d unsupported condition %d", i+1, k)
 			}
 			link.conditions = append(link.conditions, portalCondition{k, a, b})
@@ -338,6 +387,9 @@ func parsePortalCatalog(dir string) (*portalCatalog, error) {
 		}
 		key := [2]uint32{link.source, link.target}
 		if _, ok := c.links[key]; ok {
+			if vsroBase {
+				continue links
+			}
 			return nil, fmt.Errorf("duplicate teleport link %v", key)
 		}
 		c.links[key] = link

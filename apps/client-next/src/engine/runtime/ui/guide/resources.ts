@@ -138,7 +138,9 @@ export function createGuideResources(
 						}
 					}
 				} else if ( needed && s.kind === "idle" && assets.available() > 0 ) {
-					states[i] = { kind: "loading", id: assets.request( new URL( paths[i]!, base ).href, 4 << 20 ) };
+					// LOCAL VSRO PATCH (vsro-local): the VSRO quest table publishes a 5+ MiB
+					// questData.json; the v1.150 budget of 4 MiB refuses it.
+					states[i] = { kind: "loading", id: assets.request( new URL( paths[i]!, base ).href, 16 << 20 ) };
 				}
 			}
 			if ( !data && !error && states.every( s => s.kind === "ready" ) ) {

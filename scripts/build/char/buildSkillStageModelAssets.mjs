@@ -141,7 +141,9 @@ export async function buildSkillStageModelAssets() {
 		const entry = { bsr: resourcePath, glb: publicPath };
 		if ( !fs.existsSync( source ) ) {
 			entry.error = "not present in Data_extracted";
-			models[resourcePath] = entry;
+			// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the client refuses an error
+			// row (effects.ts); a model the modded archive lacks is simply not listed.
+			if ( process.env.SRO_VSRO_BASE !== "1" ) models[resourcePath] = entry;
 			absent += 1;
 			console.warn( `[skill-stage-models] SKIP ${resourcePath} (${entry.error})` );
 			continue;

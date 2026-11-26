@@ -7,7 +7,7 @@ import { publishFileFromTemp } from "./atomicPublish.mjs";
 import { uniqueStrings } from "./collections.mjs";
 import { listFiles, pathExists } from "./fsUtils.mjs";
 import { writeJsonIfChanged } from "./jsonOut.mjs";
-import { stripFullLineComment } from "./textDataIo.mjs";
+import { readVsroIndexedText, stripFullLineComment } from "./textDataIo.mjs";
 import {
 	extractedRoot,
 	gameRoot,
@@ -30,6 +30,9 @@ const resinfoDir = path.join( extractedRoot, "Media_extracted", "resinfo" );
 const textDataDir = path.join( extractedRoot, "Media_extracted", "server_dep", "silkroad", "textdata" );
 const eventDataDir = path.join( extractedRoot, "Media_extracted", "server_dep", "silkroad", "event" );
 async function readText( sourcePath ) {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO shard indexes (textDataIo.mjs).
+	const indexed = readVsroIndexedText( sourcePath );
+	if ( indexed !== null ) return indexed;
 	const bytes = await readFile( sourcePath );
 
 	if ( bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe ) {

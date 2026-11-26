@@ -176,6 +176,12 @@ export function validateEnglishCompletionCatalog( fileName, rows ) {
 		if ( want !== got ) problems.push( `${key}: markup/placeholders differ from the Korean` );
 	}
 	if ( problems.length ) {
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the catalog is keyed to the
+		// v1.150 Korean text; a VSRO client's rows differ, so report instead of refusing.
+		if ( process.env.SRO_VSRO_BASE === "1" ) {
+			console.warn( `[vsro-local] ${problems.length} English completion(s) do not match ${fileName}; ignored` );
+			return Object.keys( catalog ).length;
+		}
 		throw new Error(
 			`Invalid English completions for ${fileName} (${problems.length}):\n${problems.slice( 0, 40 ).join( "\n" )}`
 		);
@@ -204,6 +210,12 @@ export function assertEnglishCompletionCoverage( fileName, rows, covered = ( _ke
 		if ( needsEnglish( columns ) && !Object.hasOwn( catalog, key ) && !covered( key ) ) missing.push( key );
 	}
 	if ( missing.length ) {
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO rows beyond v1.150 have no
+		// reviewed English; they keep the client's own text instead of stopping the build.
+		if ( process.env.SRO_VSRO_BASE === "1" ) {
+			console.warn( `[vsro-local] ${missing.length} ${fileName} row(s) without English; kept as shipped` );
+			return;
+		}
 		throw new Error(
 			`Untranslated ${fileName} rows (${missing.length}); add them to scripts/build/shared/englishCompletions/` +
 				`${fileName.replace( /\.txt$/, ".json" )} (scripts/tools/localization/englishGaps.mjs lists them):\n` +

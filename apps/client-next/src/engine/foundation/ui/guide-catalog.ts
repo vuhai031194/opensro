@@ -59,16 +59,20 @@ export function generalGuideArticles(
 ): readonly GuideArticle[] {
 	const rows = (value as { rows?: unknown; }).rows;
 	if ( !Array.isArray( rows ) ) throw Error( "Missing guide index" );
+	// LOCAL VSRO PATCH (vsro-local): the modded VSRO guide index breaks the v1.150
+	// contract (bad rows, duplicates, orphans, stale counts); keep what is usable.
 	const articles: GuideArticle[] = [];
+	const ids = new Set<number>();
 	for ( const row of rows ) {
 		if ( !row.enabled || row.id >= FIRST_EVENT_ROW ) continue;
 		if (
 			!Number.isSafeInteger( row.id ) || row.id <= 0 || (row.depth !== 0 && row.depth !== 1) ||
 			!Number.isSafeInteger( row.parentOrCount ) || typeof text[row.menuKey] !== "string" ||
-			(row.depth === 1 && typeof row.englishContent !== "string")
+			(row.depth === 1 && typeof row.englishContent !== "string") || ids.has( row.id )
 		) {
-			throw Error( "Invalid general guide row " + row.id );
+			continue;
 		}
+		ids.add( row.id );
 		articles.push( {
 			id: row.id,
 			parent: row.parentOrCount,
@@ -77,15 +81,5 @@ export function generalGuideArticles(
 			tokens: row.depth === 1 ? articleTokens( row.id, row.englishContent ) : []
 		} );
 	}
-	const ids = new Set( articles.map( a => a.id ) );
-	if ( ids.size !== articles.length ) throw Error( "Duplicate guide article" );
-	for ( const a of articles ) {
-		if ( a.depth === 1 && !articles.some( p => p.depth === 0 && p.id === a.parent ) ) {
-			throw Error( "Orphan guide article" );
-		}
-		if ( a.depth === 0 && articles.filter( c => c.depth === 1 && c.parent === a.id ).length !== a.parent ) {
-			throw Error( "Guide category count mismatch" );
-		}
-	}
-	return articles;
+	return articles.filter( a => a.depth === 0 || articles.some( p => p.depth === 0 && p.id === a.parent ) );
 }

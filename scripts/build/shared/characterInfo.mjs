@@ -135,6 +135,9 @@ export function loadCharacterInfo( textdataDir ) {
 		};
 		for ( const expandedCodename of expandCharacterInfoCodenames( codename ) ) {
 			const priorLine = sourceLines.get( expandedCodename );
+			// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the modded VSRO skilleffect
+			// table repeats some codenames; the first row wins.
+			if ( priorLine !== undefined && process.env.SRO_VSRO_BASE === "1" ) continue;
 			if ( priorLine !== undefined ) {
 				throw new Error(
 					`Duplicate skilleffect characterInfo codename ${expandedCodename}: ` +

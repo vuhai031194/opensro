@@ -14,6 +14,7 @@ package enterworld
 
 import (
 	"fmt"
+	"os"
 	"sort"
 
 	"opensro.online/server/internal/game/world/monster"
@@ -67,6 +68,9 @@ func MonsterSummonClosure(template monster.Template, skills SkillDataSource, see
 	if len(pending) > 0 && skills == nil {
 		return nil, fmt.Errorf("unique encounter roster requires skill data")
 	}
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the modded VSRO tables name
+	// skills and summoned monsters they do not define; those links are dropped.
+	vsroBase := os.Getenv("SRO_VSRO_BASE") == "1"
 	for i := 0; i < len(pending); i++ {
 		ref := template.Refs[pending[i]]
 		for _, id := range ref.DefaultSkillIDs {
@@ -74,6 +78,9 @@ func MonsterSummonClosure(template monster.Template, skills SkillDataSource, see
 				continue
 			}
 			skill, ok := skills.SkillByID(id)
+			if !ok && vsroBase {
+				continue
+			}
 			if !ok {
 				return nil, fmt.Errorf("monster %s has missing default skill %d", ref.Codename, id)
 			}
@@ -82,6 +89,9 @@ func MonsterSummonClosure(template monster.Template, skills SkillDataSource, see
 			}
 			for _, entry := range skill.Summon.Entries {
 				if entry.RefObjID == 0 {
+					continue
+				}
+				if _, ok := template.Refs[entry.RefObjID]; !ok && vsroBase {
 					continue
 				}
 				if _, ok := template.Refs[entry.RefObjID]; !ok {

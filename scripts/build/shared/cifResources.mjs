@@ -950,6 +950,12 @@ async function copyRequiredImageReference( ddjPath, copiedImages ) {
 	const relativePublic = publicPath.replace( /^\/assets\/images\//, "" );
 	const source = path.join( imageSourceRoot, relativePublic );
 	if ( !(await exists( source )) ) {
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the modded client lacks some
+		// guide art the v1.150 interface names; leave that image out.
+		if ( process.env.SRO_VSRO_BASE === "1" ) {
+			console.warn( `[vsro-local] UI image missing, skipped: ${ddjPath}` );
+			return;
+		}
 		throw new Error( `Required UI image was not converted: ${ddjPath} (expected ${source}).` );
 	}
 	if ( copiedImages.has( publicPath ) ) return;

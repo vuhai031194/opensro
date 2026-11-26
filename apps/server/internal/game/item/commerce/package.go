@@ -15,6 +15,7 @@ import (
 	"math"
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/item/wire"
+	"os"
 	"strconv"
 )
 
@@ -134,6 +135,17 @@ turn one authored package into a different, partially delivered package.
 ================
 */
 func (catalog *MallCatalog) Hydrate(refs enterworld.ItemRefSource) error {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO mall packages holding item
+	// kinds the v1.150 port does not sell are withheld, as withhold.go withholds others.
+	if os.Getenv("SRO_VSRO_BASE") == "1" {
+		kept := catalog.Offers[:0]
+		for _, offer := range catalog.Offers {
+			if _, err := packageContents(offer.Scraps, refs, catalog.rents); err == nil {
+				kept = append(kept, offer)
+			}
+		}
+		catalog.Offers = kept
+	}
 	for index := range catalog.Offers {
 		offer := &catalog.Offers[index]
 		contents, err := packageContents(offer.Scraps, refs, catalog.rents)

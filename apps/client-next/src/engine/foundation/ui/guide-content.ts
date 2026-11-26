@@ -97,12 +97,33 @@ guideTokens
 ================
 */
 export function guideTokens( source: string ): readonly GuideToken[] {
+	// LOCAL VSRO PATCH (vsro-local): the modded VSRO help text breaks the v1.150 markup
+	// rules in places (unbalanced or unknown tags); such a document shows as plain text.
+	try {
+		return strictGuideTokens( source );
+	} catch {
+		const plain = source.replace( /<[^>]*>/g, " " ).replace( /\s+/g, " " ).trim();
+		return plain ? [ { kind: "text", value: plain, color: null, strong: false } ] : [];
+	}
+}
+
+/*
+================
+strictGuideTokens
+
+The v1.150 markup parse guideTokens wraps (vsro-local).
+================
+*/
+function strictGuideTokens( source: string ): readonly GuideToken[] {
 	const out: GuideToken[] = [], colors: (UiQuad["color"] | null)[] = [ null ];
 	let strong = 0;
 	const fontBold: boolean[] = [];
 	const margins = [ PML_LINE_MARGIN ];
 	const aligns: GuideAlign[] = [ "left" ];
-	for ( const token of source.split( /(<[^>]*>)/ ).filter( Boolean ) ) {
+	for ( const rawToken of source.split( /(<[^>]*>)/ ).filter( Boolean ) ) {
+		// LOCAL VSRO PATCH (vsro-local): the modded VSRO help text writes tags with stray
+		// spaces ("< br>"); fold them before matching.
+		const token = rawToken.startsWith( "<" ) ? rawToken.replace( /^<\s+/, "<" ) : rawToken;
 		if ( /^<sml2>$/i.test( token ) ) continue;
 		if ( /^<\/sml2>$/i.test( token ) ) {
 			// The document's end closes any font scope still open: the shipped
@@ -189,7 +210,8 @@ export function guideTokens( source: string ): readonly GuideToken[] {
 			} );
 			continue;
 		}
-		if ( token.startsWith( "<" ) ) throw Error( "Unsupported guide markup: " + token );
+		// LOCAL VSRO PATCH (vsro-local): any other tag the modded text carries is dropped.
+		if ( token.startsWith( "<" ) ) continue;
 		out.push( {
 			kind: "text",
 			value: token.replace( /\r?\n/g, " " ),

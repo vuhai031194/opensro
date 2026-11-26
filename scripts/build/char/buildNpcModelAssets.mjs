@@ -134,11 +134,18 @@ export function resolveNpcModel( codename, rows ) {
 	const bsrIndex = bsrCols.findIndex( ( v ) => /\.(?:bsr|cpd)$/i.test( v ) );
 	if ( bsrIndex < 0 ) return null;
 	const scalePercent = Number( cols[48] );
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO characterdata lays its columns
+	// out differently; a non-byte material kind is left unset (the client refuses null).
+	const rawMaterialKind = Number( cols[109] );
+	const materialKind = process.env.SRO_VSRO_BASE === "1" &&
+			!(Number.isInteger( rawMaterialKind ) && rawMaterialKind >= 0 && rawMaterialKind <= 255) ?
+		undefined :
+		rawMaterialKind;
 	return {
 		codename,
 		refObjId: Number( cols[1] ),
 		baseCodename,
-		materialKind: Number( cols[109] ),
+		materialKind,
 		scalePercent: Number.isFinite( scalePercent ) && scalePercent > 0 ? scalePercent : 100,
 		bsrPath: `res/${firstModel( bsrCols[bsrIndex] ).replaceAll( "\\", "/" ).toLowerCase()}`
 	};
@@ -493,6 +500,17 @@ async function publishNpcModels( options, store ) {
 	models.push( publishCrowEgg( publicAssets ) );
 	builtResources++;
 	coveredModels++;
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a model that failed to bake keeps
+	// no manifest row; a row without its resource is a broken publication to the client.
+	if ( process.env.SRO_VSRO_BASE === "1" && models.some( ( model ) => model.error ) ) {
+		const failed = models.filter( ( model ) => model.error );
+		console.warn(
+			`[vsro-local] ${failed.length} NPC model row(s) dropped: ${
+				failed.map( ( model ) => model.codename ).join( ", " )
+			}`
+		);
+		models.splice( 0, models.length, ...models.filter( ( model ) => !model.error ) );
+	}
 	const preservedVat = preserveFreshNpcVatReferences( models, previousManifest, { publicRoot } );
 	const { models: referenceRows, resources, boothModels } = splitNpcManifestModels( models );
 	const manifest = {
@@ -510,7 +528,15 @@ async function publishNpcModels( options, store ) {
 		...(preservedVat.contract ? { vat: preservedVat.contract } : {})
 	};
 	const failures = models.filter( ( model ) => model.error );
-	if ( failures.length > 0 ) {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO-only monsters whose models
+	// lack a stand state are left unbuilt (warned) instead of withholding every manifest.
+	if ( failures.length > 0 && process.env.SRO_VSRO_BASE === "1" ) {
+		console.warn(
+			`[vsro-local] ${failures.length} NPC model(s) incomplete, left out: ${
+				failures.map( ( model ) => model.codename ).join( ", " )
+			}`
+		);
+	} else if ( failures.length > 0 ) {
 		throw new Error(
 			`[npc] required model coverage incomplete; valid manifests were not replaced: ${
 				failures

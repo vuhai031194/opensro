@@ -23,6 +23,7 @@ package quest
 
 import (
 	"fmt"
+	"os"
 
 	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/game/enterworld"
@@ -562,6 +563,9 @@ quests; a partially resolved catalog is an error, never a shortened rule set.
 ================
 */
 func LoadDefinitions(catalog *Catalog, items enterworld.ItemRefSource) (*Definitions, error) {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO base ships quests the
+	// v1.150 rules refuse; those are dropped and the rest load without them.
+	vsroBase := os.Getenv("SRO_VSRO_BASE") == "1"
 	defs := &Definitions{
 		byCodename:            map[string]*Definition{},
 		byRefID:               map[uint32]*Definition{},
@@ -574,30 +578,52 @@ func LoadDefinitions(catalog *Catalog, items enterworld.ItemRefSource) (*Definit
 	if err != nil {
 		return nil, err
 	}
+specs:
 	for _, spec := range specs {
 		if spec.DayOrNight > 2 || spec.PeriodStartLimit > 0 && spec.DayOrNight == 0 || spec.DayOrNight > 0 && len(spec.Stages) > 0 {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest %s has unsupported calendar conditions", spec.Codename)
 		}
 		if spec.TimeLimitMinutes > 0 && (spec.TimeoutSymbol == "" || len(spec.Stages) > 0) {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest %s timed lifecycle lacks an authored abort contract", spec.Codename)
 		}
 		if spec.MaxCompletions > 15 {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest %s repeat limit exceeds native title capacity", spec.Codename)
 		}
 		// A new enum value needs an objective owner and lifecycle acceptance;
 		// it must never inherit the no-counter talk fallback by accident.
 		if spec.Objective != ObjectiveTalk && spec.Objective != ObjectiveCollect && spec.Objective != ObjectiveKill && spec.Objective != ObjectiveParallel && spec.Objective != ObjectiveDelivery {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest %s unsupported objective kind %d", spec.Codename, spec.Objective)
 		}
 		row, ok := catalog.QuestByCodename(spec.Codename)
 		if !ok {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest definitions: codename %s does not resolve in the shipped questdata (missing or renamed row - refusing to load a short table)", spec.Codename)
 		}
 		contents, ok := catalog.ContentsByCodename(spec.Codename)
 		if !ok {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest definitions: codename %s has no shipped questcontentsdata row - the wire contents symbol would be invented", spec.Codename)
 		}
 		if len(contents.ContentsSymbols) == 0 {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest definitions: codename %s ships no SN_CON_* contents symbol - the wire contents node would be invented", spec.Codename)
 		}
 		def := &Definition{
@@ -611,20 +637,35 @@ func LoadDefinitions(catalog *Catalog, items enterworld.ItemRefSource) (*Definit
 			TitleSymbol:    row.TitleSymbol,
 		}
 		if spec.RewardExp < 0 || spec.RewardGold < 0 || spec.RewardSkillExp < 0 {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest %s negative reward", spec.Codename)
 		}
 		if spec.RewardHwanLevel > domain.HwanLevelMax {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest %s Blue Berserk level %d exceeds the level table", spec.Codename, spec.RewardHwanLevel)
 		}
 		if spec.DeliveryNpcCodename != "" && (spec.Objective != ObjectiveCollect || spec.DeliveryPromptSymbol == "" || spec.InventoryFullSymbol == "") {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest %s incomplete delivery contract", spec.Codename)
 		}
 		rewards := append([]RewardItemLead(nil), spec.RewardItems...)
 		if err := validateOfferBranches(spec); err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 		choices, err := resolveRewardChoices(spec, items)
 		if err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 		def.RewardChoices = choices
@@ -633,86 +674,153 @@ func LoadDefinitions(catalog *Catalog, items enterworld.ItemRefSource) (*Definit
 		}
 		for _, reward := range rewards {
 			if reward.Count == 0 || reward.Count > 65535 || items == nil {
+				if vsroBase {
+					continue specs
+				}
 				return nil, fmt.Errorf("quest %s invalid reward item contract", spec.Codename)
 			}
 			if ref, ok := items.ItemRefByCodename(reward.ItemCodename); !ok || ref == nil {
+				if vsroBase {
+					continue specs
+				}
 				return nil, fmt.Errorf("quest %s unresolved reward %s", spec.Codename, reward.ItemCodename)
 			}
 		}
 		if spec.Objective == ObjectiveCollect {
 			if spec.CollectItemCodename == "" || spec.CollectCount == 0 {
+				if vsroBase {
+					continue specs
+				}
 				return nil, fmt.Errorf("quest definitions: codename %s declares a collect objective without an item codename and count", spec.Codename)
 			}
 			if items == nil {
+				if vsroBase {
+					continue specs
+				}
 				return nil, fmt.Errorf("quest definitions: codename %s needs the shipped itemdata to resolve %s, but no ItemRefSource is wired", spec.Codename, spec.CollectItemCodename)
 			}
 			ref, ok := items.ItemRefByCodename(spec.CollectItemCodename)
 			if !ok || ref == nil {
+				if vsroBase {
+					continue specs
+				}
 				return nil, fmt.Errorf("quest definitions: codename %s collect item %s does not resolve in the shipped itemdata", spec.Codename, spec.CollectItemCodename)
 			}
 			def.CollectItemRefID = ref.RefObjID
 		}
 		if spec.StartNpcCodename != "" {
 			if def.TitleSymbol == "" || spec.OfferPromptSymbol == "" || spec.EndNpcCodename == "" || spec.CompletePromptSymbol == "" {
+				if vsroBase {
+					continue specs
+				}
 				return nil, fmt.Errorf("quest definitions: codename %s has an incomplete NPC-dialog contract", spec.Codename)
 			}
 		}
 		if spec.TravelBlockMask & ^uint32(0x60000) != 0 {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest %s unknown travel block bits", spec.Codename)
 		}
 		if err := validateKillRanks(spec); err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 		if spec.Objective == ObjectiveKill && (spec.KillCount == 0 || len(spec.KillMonsterCodenames) == 0) {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest definitions: %s has no kill target/count", spec.Codename)
 		}
 		if err := validateMonsterDrop(spec); err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 		if spec.MonsterDrop != nil && spec.MonsterDrop.ItemCodename != "" {
 			if items == nil {
+				if vsroBase {
+					continue specs
+				}
 				return nil, fmt.Errorf("quest %s requires a drop item catalog", spec.Codename)
 			}
 			if ref, exists := items.ItemRefByCodename(spec.MonsterDrop.ItemCodename); !exists || ref == nil {
+				if vsroBase {
+					continue specs
+				}
 				return nil, fmt.Errorf("quest %s has an unresolved tool drop", spec.Codename)
 			}
 		}
 		if err := loadMissions(def, contents.ContentsSymbols, catalog.ContentsTextShipped, items); err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 		if err := loadDelivery(def, items); err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 		if err := validateDeliveryExtras(spec, items); err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 		if err := validateChainItems(spec, items); err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 		if err := validateHeldItemSpec(spec, items); err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 		if err := loadStages(def, items); err != nil {
+			if vsroBase {
+				continue specs
+			}
 			return nil, err
 		}
 
 		if _, dup := defs.byCodename[spec.Codename]; dup {
+			if vsroBase {
+				continue specs
+			}
 			return nil, fmt.Errorf("quest definitions: codename %s is curated twice", spec.Codename)
 		}
 		defs.byCodename[spec.Codename] = def
 		defs.byRefID[def.RefID] = def
 		defs.ordered = append(defs.ordered, def)
 	}
+defsLoop:
 	for _, def := range defs.byCodename {
 		if def.TurnInGold < 0 || def.TurnInGold > 0 && def.TurnInGoldShortSymbol == "" {
+			if vsroBase {
+				continue defsLoop
+			}
 			return nil, fmt.Errorf("quest %s: a turn-in fee needs a positive amount and its shortage line", def.Codename)
 		}
 		if int(def.RewardInventorySlots) > int(domain.MaxInventorySize-domain.DefaultInventorySize) {
+			if vsroBase {
+				continue defsLoop
+			}
 			return nil, fmt.Errorf("quest %s: %d inventory slots exceed any bag", def.Codename, def.RewardInventorySlots)
 		}
 		for _, code := range def.RequiredActiveQuests {
 			parent, ok := defs.byCodename[code]
 			if !ok {
+				if vsroBase {
+					continue
+				}
 				return nil, fmt.Errorf("quest %s requires unavailable active quest %s", def.Codename, code)
 			}
 			def.RequiredActiveQuestIDs = append(def.RequiredActiveQuestIDs, parent.RefID)
@@ -720,6 +828,9 @@ func LoadDefinitions(catalog *Catalog, items enterworld.ItemRefSource) (*Definit
 		for _, code := range def.CompletedBy {
 			predecessor, ok := defs.byCodename[code]
 			if !ok {
+				if vsroBase {
+					continue
+				}
 				return nil, fmt.Errorf("quest %s is completed by unavailable quest %s", def.Codename, code)
 			}
 			def.CompletedByIDs = append(def.CompletedByIDs, predecessor.RefID)
@@ -727,6 +838,9 @@ func LoadDefinitions(catalog *Catalog, items enterworld.ItemRefSource) (*Definit
 		for _, code := range def.RequiredQuests {
 			parent, ok := catalog.QuestByCodename(code)
 			if !ok {
+				if vsroBase {
+					continue
+				}
 				return nil, fmt.Errorf("quest %s requires unavailable predecessor %s", def.Codename, code)
 			}
 			def.RequiredQuestIDs = append(def.RequiredQuestIDs, parent.ID)
@@ -737,6 +851,9 @@ func LoadDefinitions(catalog *Catalog, items enterworld.ItemRefSource) (*Definit
 		for _, code := range def.RequiredAnyQuests {
 			parent, ok := catalog.QuestByCodename(code)
 			if !ok {
+				if vsroBase {
+					continue
+				}
 				return nil, fmt.Errorf("quest %s requires unavailable predecessor %s", def.Codename, code)
 			}
 			def.RequiredAnyQuestIDs = append(def.RequiredAnyQuestIDs, parent.ID)
@@ -745,10 +862,13 @@ func LoadDefinitions(catalog *Catalog, items enterworld.ItemRefSource) (*Definit
 			}
 		}
 		if err := loadEndedQuests(def, defs); err != nil {
+			if vsroBase {
+				continue defsLoop
+			}
 			return nil, err
 		}
 	}
-	if err := validateQuestChains(defs); err != nil {
+	if err := validateQuestChains(defs); err != nil && !vsroBase {
 		return nil, err
 	}
 	return defs, nil

@@ -152,6 +152,25 @@ export function buildTeleportDataAsset() {
 			fee: Number( columns[3] ) | 0,
 			minLevel: linkMinLevel( columns )
 		}) );
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the VSRO tables repeat teleport
+	// ids and links and link to rows they do not define; the client (portal.ts)
+	// refuses such a catalogue, so keep the first of each and drop the dangling.
+	if ( process.env.SRO_VSRO_BASE === "1" ) {
+		const ids = new Set();
+		const uniqueRows = teleportRows.filter( ( row ) => !ids.has( row.id ) && ids.add( row.id ) );
+		teleportRows.splice( 0, teleportRows.length, ...uniqueRows );
+		const seen = new Set();
+		const resolved = linkRows.filter( ( row ) => {
+			const key = row.sourceId + ":" + row.destinationId;
+			if ( !ids.has( row.sourceId ) || !ids.has( row.destinationId ) || seen.has( key ) ) return false;
+			seen.add( key );
+			return true;
+		} );
+		if ( resolved.length !== linkRows.length ) {
+			console.warn( `[vsro-local] ${linkRows.length - resolved.length} teleport link(s) dropped` );
+		}
+		linkRows.splice( 0, linkRows.length, ...resolved );
+	}
 	const catalog = {
 		sourcePaths: [
 			path.relative( gameRoot, teleportDataPath ).replaceAll( "\\", "/" ),

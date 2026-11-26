@@ -62,7 +62,10 @@ export function loadEquipmentRecords( root ) {
 			}
 			const id = Number( c[1] );
 			if ( !Number.isSafeInteger( id ) || id <= 0 ) throw Error( "Invalid item reference" );
-			const raw = c[52]?.trim(),
+			// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO degree-11 set items list
+			// "set.bsr,set_fullset.bsr" in one cell; v1.150 always names one resource.
+			const cell = c[52]?.trim(),
+				raw = process.env.SRO_VSRO_BASE === "1" ? cell?.split( "," )[0].trim() : cell,
 				model = !raw || raw.toLowerCase() === "xxx" ? null : "res/" + raw.replaceAll( "\\", "/" ).toLowerCase();
 			if ( model && !model.endsWith( ".bsr" ) ) throw Error( `Invalid model ${id}: ${model}` );
 			rows.set( id, {

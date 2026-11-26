@@ -64,6 +64,19 @@ export async function buildAudioResources() {
 	const skillEffectSoundCatalog = await buildSkillEffectSoundCatalog( copiedSfxAssets );
 	await writeJson( path.join( audioPublicRoot, "skilleffectsound.json" ), skillEffectSoundCatalog );
 
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the client's own sound catalog
+	// names UI cues (gatein.wav, ...) that v1.150 tables publish but VSRO's do not;
+	// publish every one the VSRO archive carries.
+	if ( process.env.SRO_VSRO_BASE === "1" ) {
+		const clientSoundCatalog = await readFile(
+			new URL( "../../../apps/client-next/src/engine/foundation/ui/sound-catalog.ts", import.meta.url ),
+			"utf8"
+		);
+		for ( const match of clientSoundCatalog.matchAll( /"\/assets\/audio\/sfx\/(prim\/snd\/[^"]+\.wav)"/g ) ) {
+			await copySfxReference( match[1], copiedSfxAssets );
+		}
+	}
+
 	const regionInfoCatalog = await buildRegionInfoCatalog();
 	await writeJson( path.join( audioPublicRoot, "regioninfo.json" ), regionInfoCatalog );
 

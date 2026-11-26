@@ -12,6 +12,7 @@ down from the store instead of starting Python.
 
 ===========================================================================
 */
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { defineAction } from "./graph/action.mjs";
 import { pythonToolchain, runPublicActions } from "./shared/publicActions.mjs";
@@ -86,6 +87,12 @@ The lane. options: store, toolchain and extract, for tests.
 ================
 */
 export async function extractRetailCursors( options = {} ) {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the VSRO executable is left out
+	// (Defender flags it), so there are no embedded cursors; the browser keeps its own.
+	if ( process.env.SRO_VSRO_BASE === "1" && !existsSync( path.join( gameRoot, CLIENT_EXE ) ) ) {
+		console.warn( "[vsro-local] no SRO_Client.exe: retail cursors skipped" );
+		return { count: 0 };
+	}
 	const toolchain = options.toolchain ?? (await pythonToolchain( [ "pefile" ] ));
 	const roots = options.roots ?? { game: gameRoot, cursors: path.join( publicRoot, "assets", "cursors" ) };
 	await runPublicActions( "cursor", [ cursorAction( toolchain, roots, options.extract ) ], { store: options.store } );

@@ -177,6 +177,8 @@ retail program instead of a hand-maintained list that could drift.
 */
 export function collectNativeExecutableEffectReferences( binaryPath = clientBinaryPath ) {
 	if ( !fs.existsSync( binaryPath ) ) {
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): no executable, no direct literals.
+		if ( process.env.SRO_VSRO_BASE === "1" ) return [];
 		throw new Error( `[effect-programs] native client binary missing: ${binaryPath}` );
 	}
 	const bytes = fs.readFileSync( binaryPath );
@@ -344,6 +346,16 @@ export function readEntityModel(
 	exists = gamePath => fs.existsSync( dataAssetPath( gamePath ) )
 ) {
 	if ( !/\.cpd$/i.test( resourcePath ) ) {
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a model the modded archive
+		// lacks, or a later BSR layout, carries no particle modifiers.
+		if ( process.env.SRO_VSRO_BASE === "1" ) {
+			if ( !exists( resourcePath ) ) return { particleModifiers: [] };
+			try {
+				return parseCharacterBsr( readFile( resourcePath ), resourcePath );
+			} catch {
+				return { particleModifiers: [] };
+			}
+		}
 		return parseCharacterBsr( readFile( resourcePath ), resourcePath );
 	}
 	const particleModifiers = [];
@@ -639,7 +651,11 @@ export async function buildEffectProgramsAsset() {
 	if ( archiveEvidence.format !== "sro-particle-archive-v1" ) {
 		throw Error( "Particle archive evidence has an unknown format" );
 	}
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the VSRO Particles.pk2 is not the
+	// v1.150 archive; build from it anyway, with every unresolved effect handled below.
+	const vsroBase = process.env.SRO_VSRO_BASE === "1";
 	if (
+		!vsroBase &&
 		createHash( "sha256" ).update( fs.readFileSync( path.join( gameRoot, "Particles.pk2" ) ) ).digest( "hex" ) !==
 			archiveEvidence.sha256
 	) {
@@ -678,7 +694,17 @@ export async function buildEffectProgramsAsset() {
 				continue;
 			}
 			const bytes = fs.readFileSync( source );
-			const parsed = parseJmxVisualEffect( bytes, source );
+			let parsed;
+			try {
+				parsed = parseJmxVisualEffect( bytes, source );
+			} catch ( error ) {
+				// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a later EFP layout the
+				// v1.150 parser does not know is treated as an unavailable effect.
+				if ( !vsroBase ) throw error;
+				console.warn( `[vsro-local] effect ${resolvedName} unreadable (${error.message}); left out` );
+				nativeUnavailableEffects.push( resolved.length === 1 ? effectName : resolvedName );
+				continue;
+			}
 			// A unique basename keeps its authored lookup key. Ambiguous basenames
 			// remain explicit full-path entries and are published in the alias
 			// diagnostics table; choosing one silently would invent archive order.
@@ -693,6 +719,12 @@ export async function buildEffectProgramsAsset() {
 		}
 	}
 
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): effects the VSRO archive lacks
+	// behave as archive-proven absences (no effect drawn) instead of stopping the build.
+	if ( missingEffects.length > 0 && vsroBase ) {
+		console.warn( `[vsro-local] ${missingEffects.length} effect(s) missing from the archive; left out` );
+		nativeUnavailableEffects.push( ...missingEffects.splice( 0 ) );
+	}
 	if ( missingEffects.length > 0 ) {
 		throw new Error(
 			"[effect-programs] runtime-reachable EFP source closure is incomplete:\n" +
@@ -703,17 +735,33 @@ export async function buildEffectProgramsAsset() {
 	const meshes = {};
 	for ( const meshName of [ ...meshNames ].sort() ) {
 		const source = resolveIndexedFile( bmsIndex, meshName, "BMS" );
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a mesh the modded archive
+		// lacks, or cannot parse, is left out of its effect.
+		if ( !source && vsroBase ) {
+			console.warn( `[vsro-local] effect mesh missing: ${meshName}` );
+			continue;
+		}
 		if ( !source ) throw new Error( `[effect-programs] missing BMS ${meshName}` );
-		meshes[meshName] = compactMesh(
-			parseJmxBmsStaticMesh( fs.readFileSync( source ), source ),
-			meshName
-		);
+		try {
+			meshes[meshName] = compactMesh(
+				parseJmxBmsStaticMesh( fs.readFileSync( source ), source ),
+				meshName
+			);
+		} catch ( error ) {
+			if ( !vsroBase ) throw error;
+			console.warn( `[vsro-local] effect mesh unreadable: ${meshName}` );
+		}
 	}
 
 	let copiedTextures = 0;
 	const textures = {};
 	for ( const textureName of [ ...textureNames ].sort() ) {
 		const source = pngIndex.get( textureName );
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): textures the archive lacks.
+		if ( !source && vsroBase ) {
+			console.warn( `[vsro-local] effect texture missing: ${textureName}` );
+			continue;
+		}
 		if ( !source ) throw new Error( `[effect-programs] missing converted texture ${textureName}` );
 		const target = path.join( publicParticleImageRoot, ...textureName.split( "/" ) );
 		if ( copyIfDifferent( source, target ) ) copiedTextures += 1;

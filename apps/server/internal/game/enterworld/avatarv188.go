@@ -19,6 +19,7 @@ package enterworld
 
 import (
 	"fmt"
+	"os"
 	"slices"
 )
 
@@ -107,6 +108,11 @@ shared slices.
 ================
 */
 func AvatarV188MagicOptions() []MagicOptionRow {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO base magicoption.txt
+	// already ships rows 370..376; appending them again would collide.
+	if os.Getenv("SRO_VSRO_BASE") == "1" {
+		return nil
+	}
 	rows := make([]MagicOptionRow, 0, len(avatarV188Specs))
 	for _, spec := range avatarV188Specs {
 		words := [3]uint32{avatarV188RangeWord, avatarV188RangeWord, avatarV188RangeWord}
@@ -148,6 +154,11 @@ option.
 ================
 */
 func AvatarV188DressRow(v150 []string) ([]string, error) {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO base already loads the
+	// full later dress row; keep it as loaded.
+	if os.Getenv("SRO_VSRO_BASE") == "1" {
+		return slices.Clone(v150), nil
+	}
 	want := make([]string, 0, len(avatarV188DressRow))
 	for _, name := range avatarV188DressRow {
 		if !slices.Contains(avatarV188DressOptions[:], name) {

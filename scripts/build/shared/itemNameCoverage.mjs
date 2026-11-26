@@ -22,7 +22,13 @@ export function assertItemNameCoverage( textdataRoot, entries ) {
 			missing.push( symbol );
 		}
 	}
-	if ( missing.length ) throw Error( `Missing item English titles (${missing.length}):\n${missing.join( "\n" )}` );
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO-only items (events, test rows)
+	// carry no title; they show their code name instead of stopping the build.
+	if ( missing.length && process.env.SRO_VSRO_BASE === "1" ) {
+		console.warn( `[vsro-local] ${missing.length} item(s) without an English title; kept untitled` );
+	} else if ( missing.length ) {
+		throw Error( `Missing item English titles (${missing.length}):\n${missing.join( "\n" )}` );
+	}
 	return {
 		activeItems,
 		itemTitles:

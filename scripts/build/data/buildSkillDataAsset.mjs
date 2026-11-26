@@ -177,12 +177,22 @@ export function loadCharacterActionEffectRows( sourcePath = skillEffectPath ) {
 
 	const rows = new Map();
 	let inCharacterInfo = false;
+	let inBlockComment = false;
 	for ( const line of readSkillEffectSourceText( sourcePath ).split( /\r?\n/ ) ) {
 		if ( line.startsWith( "#section" ) ) {
 			inCharacterInfo = /^#section\s+characterInfo\b/i.test( line );
 			continue;
 		}
 		if ( !inCharacterInfo || !line || line.startsWith( "//" ) ) continue;
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO also writes "/* ... */"
+		// block comments (zone headings such as the Jupiter temple) inside this section.
+		if ( process.env.SRO_VSRO_BASE === "1" ) {
+			const framed = line.trim();
+			if ( inBlockComment || framed.startsWith( "/*" ) ) {
+				inBlockComment = !framed.includes( "*/" );
+				continue;
+			}
+		}
 
 		const cols = splitTextDataRow( line );
 		const codename = String( cols[0] ?? "" ).trim();
@@ -277,6 +287,22 @@ export async function buildSkillDataAsset() {
 			sourceRows.push( cols );
 		}
 	}
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the modded VSRO shards (and the
+	// tomb overlay over VSRO's own tomb skills) repeat skill ids; the published table,
+	// which the client also requires unique, keeps the first row of each id.
+	if ( process.env.SRO_VSRO_BASE === "1" ) {
+		const seenSkillIds = new Set();
+		const unique = sourceRows.filter( ( cols ) => {
+			const skillId = cols[1].trim();
+			if ( seenSkillIds.has( skillId ) ) return false;
+			seenSkillIds.add( skillId );
+			return true;
+		} );
+		if ( unique.length !== sourceRows.length ) {
+			console.warn( `[vsro-local] ${sourceRows.length - unique.length} duplicate skill row(s) dropped` );
+		}
+		sourceRows.splice( 0, sourceRows.length, ...unique );
+	}
 
 	// Every folded skill-driven sound profile resolves the active CIDecoSkill
 	// id through CSkillData. CSkillData_ParseTextRow writes source columns 1/3/5/6 to the
@@ -290,6 +316,9 @@ export async function buildSkillDataAsset() {
 		const row = [ skillId, cols[6], cols[3], cols[5] ].join( "\t" );
 		const previous = audioRowsBySkillId.get( skillId );
 
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the modded VSRO skill shards
+		// repeat some ids with different rows; the first row wins.
+		if ( previous !== undefined && previous !== row && process.env.SRO_VSRO_BASE === "1" ) continue;
 		if ( previous !== undefined && previous !== row ) {
 			throw new Error( `[skilldata] conflicting audio identity rows for skill id ${skillId}` );
 		}

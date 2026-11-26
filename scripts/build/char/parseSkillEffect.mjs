@@ -437,6 +437,16 @@ export function adaptSkillEffectSetsToClientNative( effectSets, clientEffectSets
 					SKILL_EFFECT_MOVE_TYPE_ID_BY_NAME.has( candidate.move.kind )
 				);
 				const clientKinds = [ ...new Set( homologs.map( ( candidate ) => candidate.move.kind ) ) ];
+				// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a later move kind with no
+				// unique v1.150 homolog takes the family's most common kind, else MOV_STRAIGHT.
+				if ( clientKinds.length !== 1 && process.env.SRO_VSRO_BASE === "1" ) {
+					const counts = new Map();
+					for ( const candidate of homologs ) {
+						counts.set( candidate.move.kind, (counts.get( candidate.move.kind ) ?? 0) + 1 );
+					}
+					const fallback = [ ...counts ].sort( ( a, b ) => b[1] - a[1] )[0]?.[0] ?? "MOV_STRAIGHT";
+					return { ...row, move: { ...row.move, kind: fallback } };
+				}
 				if ( clientKinds.length !== 1 ) {
 					throw new Error(
 						`skill effect ${row.skillEffectId}: newer move kind ${row.move.kind} has no unique v1.150 family homolog`

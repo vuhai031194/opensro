@@ -31,6 +31,9 @@ export function correctedEnglish( fileName, key, english ) {
 	const correction = CORRECTIONS[fileName.toLowerCase()]?.[key];
 	if ( !correction ) return english;
 	if ( english === correction.after ) return english;
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO wording differs from the
+	// reviewed v1.150 text; keep the client's own line instead of refusing.
+	if ( english !== correction.before && process.env.SRO_VSRO_BASE === "1" ) return english;
 	if ( english !== correction.before ) throw new Error( `Stale English correction ${fileName}:${key}` );
 	return correction.after;
 }

@@ -44,6 +44,9 @@ import { publishBytesAtomically } from "../shared/atomicPublish.mjs";
 import { MOONLIT_MESHES, moonlitGlb, moonlitModelPath } from "./moonlitThiefSuit.mjs";
 import { sha256Hex } from "../shared/hash.mjs";
 
+// LOCAL VSRO PATCH (vsro-local): item codes skipped for a missing worn model.
+const vsroMissingModels = new Set();
+
 // The equipment slots equipmentGlowModelIds reads glows for.
 const GLOW_SLOT_WEAPON = 6;
 const GLOW_SLOT_SHIELD = 7;
@@ -343,6 +346,19 @@ export async function buildEquipmentVisuals( dress, options = {} ) {
 							model.replace( /\.bsr$/, "_f.bsr" ) :
 							model
 					];
+				// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a modded VSRO itemdata names
+				// worn models its Data.pk2 does not carry; such an item is drawn as bare body.
+				if (
+					process.env.SRO_VSRO_BASE === "1" &&
+					paths.some( ( p ) => !existsSync( path.join( dataRoot, ...p.split( "/" ) ) ) )
+				) {
+					if ( vsroMissingModels.size < 5 ) {
+						console.warn( `[vsro-local] item ${row.code}: model missing, skipped` );
+					}
+					vsroMissingModels.add( row.code );
+					record.bodies[body] = null;
+					continue;
+				}
 				const animated = await animatedEquipmentEntry( row, paths, cache );
 				if ( animated ) {
 					record.bodies[body] = animated;

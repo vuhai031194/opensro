@@ -256,11 +256,21 @@ func newGameplayPlane(
 	if err := items.ConfigureAlchemy(devPaths.TextdataDir); err != nil {
 		return nil, fmt.Errorf("alchemy catalogue: %w", err)
 	}
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the VSRO gacha and stall tables
+	// differ from the v1.150 ones these loaders verify; a refusal turns the feature
+	// off instead of stopping the GameWorld.
+	vsroBase := os.Getenv("SRO_VSRO_BASE") == "1"
 	if err := items.ConfigureGacha(devPaths.TextdataDir); err != nil {
-		return nil, fmt.Errorf("gacha catalogue: %w", err)
+		if !vsroBase {
+			return nil, fmt.Errorf("gacha catalogue: %w", err)
+		}
+		log.Warnf("vsro-local: gacha disabled: %v", err)
 	}
 	if err := items.ConfigureStallNetwork(devPaths.TextdataDir); err != nil {
-		return nil, err
+		if !vsroBase {
+			return nil, err
+		}
+		log.Warnf("vsro-local: stall network disabled: %v", err)
 	}
 	items.NameFilter = textdata.NameFilter
 	// SRO_SHOP_EXTRA_GOODS (port-only, not native): operator NPC shop goods;

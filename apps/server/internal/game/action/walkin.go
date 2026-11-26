@@ -48,6 +48,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -130,7 +131,13 @@ func loadWalkIns(dir string, catalog *portalCatalog, hiddenCodes map[string]bool
 			// Temple's switch off): its zone is as absent as the gate.
 			continue
 		}
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO zone whose gate the
+		// catalogue skipped, or whose gate has other than one link, stays inert.
+		vsroBase := os.Getenv("SRO_VSRO_BASE") == "1"
 		source, ok := byCode[teleport]
+		if !ok && vsroBase {
+			continue
+		}
 		if !ok {
 			return nil, fmt.Errorf("event zone %s names missing teleport %s", zone, teleport)
 		}
@@ -139,6 +146,9 @@ func loadWalkIns(dir string, catalog *portalCatalog, hiddenCodes map[string]bool
 			if key[0] == source {
 				links = append(links, link)
 			}
+		}
+		if len(links) != 1 && vsroBase {
+			continue
 		}
 		if len(links) != 1 {
 			return nil, fmt.Errorf("event zone %s teleport %s has %d links, want 1", zone, teleport, len(links))

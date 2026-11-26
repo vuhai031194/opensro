@@ -1,5 +1,47 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { readdir } from "node:fs/promises";
+import path from "node:path";
+
+/*
+================
+readTextDataSourceSync
+
+LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO client turns textdataname.txt
+and textquest.txt into an index of shard files (TextData_Object.txt, ...), where
+v1.150 keeps the rows in the file itself. Read the shards in index order.
+================
+*/
+// Only these tables hold rows in v1.150 but become shard indexes in VSRO; the
+// characterdata/itemdata/skilldata indexes exist in both and keep their own readers.
+const VSRO_INDEXED_TABLES = new Set( [ "textdataname.txt", "textquest.txt" ] );
+
+/*
+================
+readVsroIndexedText
+
+The joined shard text when sourcePath is one of VSRO_INDEXED_TABLES written as an
+index of shard files, else null. Shared by the sync readers here and readText.
+================
+*/
+export function readVsroIndexedText( sourcePath ) {
+	if ( process.env.SRO_VSRO_BASE !== "1" || !VSRO_INDEXED_TABLES.has( path.basename( sourcePath ).toLowerCase() ) ) {
+		return null;
+	}
+	const text = readFileSync( sourcePath, "utf16le" ).replace( /^\ufeff/, "" );
+	const lines = text.split( /\r?\n/ ).map( ( line ) => line.trim() ).filter( Boolean );
+	if ( !lines.length || !lines.every( ( line ) => !line.includes( "\t" ) && /\.txt$/i.test( line ) ) ) return null;
+	const directory = path.dirname( sourcePath );
+	const names = new Map( readdirSync( directory ).map( ( name ) => [ name.toLowerCase(), name ] ) );
+	return lines.map( ( line ) => {
+		const name = names.get( line.toLowerCase() );
+		if ( !name ) throw new Error( `[vsro-local] ${path.basename( sourcePath )} lists a missing shard: ${line}` );
+		return readFileSync( path.join( directory, name ), "utf16le" ).replace( /^\ufeff/, "" );
+	} ).join( "\r\n" );
+}
+
+function readTextDataSourceSync( sourcePath ) {
+	return readVsroIndexedText( sourcePath ) ?? readFileSync( sourcePath, "utf16le" ).replace( /^\ufeff/, "" );
+}
 
 /**
  * Iterate decoded textdata framing without imposing a cell policy. Whole-line
@@ -28,7 +70,7 @@ export function stripFullLineComment( rawLine ) {
  * only the BOM, blank rows, and whole-line comments are removed.
  */
 export function readTextDataLinesSync( sourcePath ) {
-	const text = readFileSync( sourcePath, "utf16le" ).replace( /^\ufeff/, "" );
+	const text = readTextDataSourceSync( sourcePath );
 	return [ ...iterateTextDataLines( text ) ];
 }
 
@@ -45,7 +87,7 @@ export function readTextDataRowsSync( sourcePath ) {
 /** 797240 localized-text framing: CR ends records; bare LF belongs to a
  * language cell. Splitting on every LF truncates multiline quest articles. */
 export function readLocalizedTextDataRowsSync( sourcePath ) {
-	const text = readFileSync( sourcePath, "utf16le" ).replace( /^\ufeff/, "" );
+	const text = readTextDataSourceSync( sourcePath );
 	return text.split( /\r\n?/ ).filter( line => line.trim() && !line.trimStart().startsWith( "//" ) ).map(
 		splitTextDataRow
 	);

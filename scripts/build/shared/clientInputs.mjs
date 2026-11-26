@@ -66,6 +66,9 @@ root is usable.
 export function missingClientInputs() {
 	const problems = [];
 	for ( const name of BUILD_CLIENT_FILES ) {
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the flagged VSRO executable is
+		// left out; its two readers (cursors, effect literals) skip without it.
+		if ( name === "SRO_Client.exe" && process.env.SRO_VSRO_BASE === "1" ) continue;
 		if ( !existsSync( path.join( gameRoot, name ) ) ) {
 			problems.push( `${name} is not in the game root ${gameRoot}` );
 		}

@@ -138,6 +138,9 @@ export function loadCharacterDataRows(
 	if ( qinshiTombOverlay && qinshiTombCombatEnabled() ) {
 		const { sourcePath, rows: overlayRows } = loadQinShiTombCharacterRows();
 		for ( const [index, cols] of overlayRows.entries() ) {
+			// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO base already ships the
+			// tomb's monsters; its own rows win over the remapped overlay.
+			if ( process.env.SRO_VSRO_BASE === "1" && sources.has( cols[CODENAME_COL] ) ) continue;
 			admit( cols, `${path.basename( sourcePath )}:${index + 1}` );
 		}
 	}

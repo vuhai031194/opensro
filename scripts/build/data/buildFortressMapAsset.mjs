@@ -102,7 +102,14 @@ export function fortressMapPages( rows ) {
 		const world = cols[MAP_COLUMN_WORLD].trim();
 		if ( !world || world === UPGRADE_NONE ) continue;
 		const numbers = [];
-		for ( let i = 4; i < 18; i++ ) numbers.push( integer( cols[i], `map page ${id} column ${i}` ) );
+		try {
+			for ( let i = 4; i < 18; i++ ) numbers.push( integer( cols[i], `map page ${id} column ${i}` ) );
+		} catch ( error ) {
+			// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO map pages (dungeon maps)
+			// use another column layout; such a page is not a fortress page here.
+			if ( process.env.SRO_VSRO_BASE !== "1" ) throw error;
+			continue;
+		}
 		pages.push( {
 			id,
 			world,

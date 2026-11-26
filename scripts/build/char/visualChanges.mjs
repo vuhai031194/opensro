@@ -93,6 +93,9 @@ Empty without the table.
 export function loadVisualChanges( root ) {
 	const table = path.join( root, VISUAL_CHANGE_TABLE );
 	if ( !existsSync( table ) ) return [];
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO base ships its own table
+	// for skills this port-only (Nasrun) pass cannot resolve; treat it as absent.
+	if ( process.env.SRO_VSRO_BASE === "1" ) return [];
 	const skillIds = new Map();
 	for ( const file of listTextDataShardNamesSync( root, /^skilldata_.*\.txt$/i ) ) {
 		for ( const c of readTextDataRowsSync( path.join( root, file ) ) ) {

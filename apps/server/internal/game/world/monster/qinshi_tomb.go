@@ -201,7 +201,17 @@ func (t Template) WithQinShiTomb(textdataDir string) (Template, error) {
 		refs[id] = ref
 		byCode[ref.Codename] = ref
 	}
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO base already ships the
+	// tomb's monsters under its own IDs; keep those rows instead of the remapped ones.
+	vsroBase := os.Getenv("SRO_VSRO_BASE") == "1"
 	for id, ref := range tombRefs {
+		if vsroBase {
+			_, idTaken := refs[id]
+			_, codeTaken := byCode[ref.Codename]
+			if idTaken || codeTaken {
+				continue
+			}
+		}
 		if existing, exists := refs[id]; exists {
 			return Template{}, fmt.Errorf("qinshi tomb monster ID %d (%s) collides with %s", id, ref.Codename, existing.Codename)
 		}
