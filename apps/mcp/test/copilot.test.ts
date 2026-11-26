@@ -581,6 +581,23 @@ test("After the proof, a message that is not sealed in sequence ends the link", 
 	} );
 });
 
+test("A new pairing code also ends a handshake begun under the old one", async () => {
+	const { ctx, calls, client } = scriptedCharacter();
+	signedInElsewhere( client );
+	await withCopilot( ctx, 60000, async ( port, copilot ) => {
+		// Welcomed under the old code, but not yet proven back.
+		const midway = await RawPeer.open( port, { Origin: GAME } );
+		midway.send( { t: "hello", v: 2, character: "AIHunter01", nonce: PAGE_NONCE } );
+		await until( () => midway.messages().some( m => m.t === "welcome" ) );
+		const welcome = midway.messages().find( m => m.t === "welcome" )!;
+		copilot.renewCode( "AIHunter01" );
+		await until( () => midway.closed );
+		// Its old-code proof finishes nothing.
+		assert.ok( !calls.some( call => call.startsWith( "attach" ) ) );
+		assert.equal( typeof welcome.nonce, "string" );
+	} );
+});
+
 test("A headless session another login replaced waits instead of signing in again", async () => {
 	const { ctx, client, holds, calls } = scriptedCharacter();
 	await withCopilot( ctx, 1, async ( _port, copilot ) => {

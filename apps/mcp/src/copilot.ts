@@ -599,12 +599,15 @@ export class Copilot {
 	renewCode
 
 	A new pairing code for the character: every browser paired with the
-	old one must be paired again, and the window attached now lets go.
+	old one must be paired again, and any window connected now lets go.
 	================
 	*/
 	renewCode( character: string ): string {
 		const code = this.ctx.store.copilotCode( character, true );
-		if ( this.attached ) this.dropPeer( "the pairing code changed" );
+		// Any window, attached or still in its handshake, holds the old code:
+		// none of it may finish or stay.
+		if ( this.peer ) this.dropPeer( "the pairing code changed" );
+		this.challenge = null;
 		return code;
 	}
 
