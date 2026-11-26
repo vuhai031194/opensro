@@ -455,13 +455,18 @@ export class HeadlessClient {
 	================
 	*/
 	attachWindow( send: ( message: Record<string, unknown> ) => void, snapshot: WindowSnapshot ) {
+		// The window leaves the skill catalogue out (reference data, megabytes):
+		// the one this client loaded for the same character stays.
+		const skillCatalog = this.gameplay?.skillCatalog;
 		this.stopLocal();
 		this.resetModel();
 		this.link = "window";
 		this.windowSend = send;
 		this.session = snapshot.session;
 		this.lastPhase = snapshot.session?.phase ?? "";
-		this.gameplay = snapshot.gameplay;
+		this.gameplay = snapshot.gameplay && !snapshot.gameplay.skillCatalog && skillCatalog ?
+			{ ...snapshot.gameplay, skillCatalog } :
+			snapshot.gameplay;
 		for ( const entity of snapshot.entities ) this.entities.set( entity.gid, entity );
 		for ( const [gid, hp] of snapshot.hp ) this.hp.set( gid, hp );
 		for ( const gid of snapshot.dead ) this.dead.add( gid );

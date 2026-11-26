@@ -1108,14 +1108,14 @@ export function createPlatform(
 		},
 		/*
 		================
-		presentCopilot / takeCopilotToggle
+		presentCopilot / takeCopilotAction
 		================
 		*/
 		presentCopilot( view ) {
 			copilotBadge.present( view );
 		},
-		takeCopilotToggle() {
-			return copilotBadge.takeToggle();
+		takeCopilotAction() {
+			return copilotBadge.takeAction();
 		},
 		/*
 		================

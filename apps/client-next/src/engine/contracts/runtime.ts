@@ -99,15 +99,30 @@ CopilotView
 
 What the AI co-pilot badge shows (runtime/copilot/copilot.ts). "off": the
 Experimental row is off or the character is not in the world, nothing is
-drawn. "searching": no Silkroad MCP process answers yet. "ai": the AI plays
-the character. "player": the player took control; the AI waits.
+drawn. "unpaired": this browser holds no pairing code for the character;
+the badge asks for one. "searching": no paired Silkroad MCP process
+answers yet. "ai": the AI plays the character. "player": the player took
+control; the AI waits.
 ================
 */
 export interface CopilotView {
-	readonly mode: "off" | "searching" | "ai" | "player";
-	// What the AI says it is doing, one short line.
+	readonly mode: "off" | "unpaired" | "searching" | "ai" | "player";
+	// What the AI says it is doing, or what went wrong, one short line.
 	readonly line: string;
 }
+
+/*
+================
+CopilotAction
+
+The player's one-shot action on the badge: hand the controls over, paste
+a pairing code, or forget the code (the AI made a new one).
+================
+*/
+export type CopilotAction =
+	| { readonly kind: "toggle"; }
+	| { readonly kind: "pair"; readonly code: string; }
+	| { readonly kind: "unpair"; };
 
 /*
 ================
@@ -264,10 +279,10 @@ export interface Platform extends Disposable {
 	/** Consumes a browser online event independently of tab visibility. */
 	connectionReturned(): boolean;
 	presentUpdate( notice: ReleaseNotice ): void;
-	// The AI co-pilot badge (CopilotView) and its one-shot button press:
-	// true once after the player pressed Take control / Let AI play.
+	// The AI co-pilot badge (CopilotView) and the player's last action on
+	// it, taken once (null when there was none).
 	presentCopilot( view: CopilotView ): void;
-	takeCopilotToggle(): boolean;
+	takeCopilotAction(): CopilotAction | null;
 	presentTelemetry( sample: FrameTelemetry ): void;
 	diagnosticsActive(): boolean;
 	/** Holds the tab awake (no background freeze) while a world session is live. */

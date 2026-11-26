@@ -1507,7 +1507,10 @@ export function startRuntime(
 				const releaseRefused = sessionState?.releaseOutdated === true;
 				releaseWatch.step( now, phaseTrigger || visibleAgain, releaseRefused );
 				platform.presentUpdate( releaseNotice( releaseWatch.newerAvailable(), releaseRefused ) );
-				if ( platform.takeCopilotToggle() ) copilot.toggleControl();
+				const copilotAction = platform.takeCopilotAction();
+				if ( copilotAction?.kind === "toggle" ) copilot.toggleControl();
+				else if ( copilotAction?.kind === "pair" ) copilot.pair( copilotAction.code );
+				else if ( copilotAction?.kind === "unpair" ) copilot.unpair();
 				for ( const command of copilot.frame( now ) ) simulation.session( { kind: "gameplay", command } );
 				platform.presentCopilot( copilot.view() );
 				markStage( "ui" );

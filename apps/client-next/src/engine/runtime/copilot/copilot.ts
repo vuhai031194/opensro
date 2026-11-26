@@ -15,6 +15,15 @@ control (the AI's commands are then refused here) and give it back.
 When this window closes, the MCP signs the character back in itself;
 turning the row off instead parks the AI (setEnabled).
 
+Only a paired MCP is trusted. The player pastes the MCP's pairing code
+here once per character (pair; kept in this browser's storage). On each
+connection the MCP proves it holds the code first, then this window
+proves it in turn (copilot-pairing.ts); no game state leaves and no
+command is taken before that, so a process that merely squats a port
+learns nothing and drives nothing. From then on every message both ways
+is sealed with a sequence number and an HMAC under a key of its
+direction; a message that fails its seal ends the connection.
+
 The runtime hands it what it already polled from the simulation (the
 world batches, session states and simulation time, observe*), and issues
 the gameplay commands frame() returns at its own call site, so the frame
@@ -31,8 +40,22 @@ import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay
 import type { SessionState } from "@/engine/contracts/session";
 import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
 import { copilotCommand } from "./copilot-commands";
+import {
+	channelKeys,
+	openSealed,
+	pairingCode,
+	pairingProof,
+	sameProof,
+	sealText,
+	toHex,
+	type ChannelKeys
+} from "./copilot-pairing";
 
-export const COPILOT_PROTOCOL = 1;
+// 2: the pairing proof (hello carries a nonce; welcome and auth carry proofs).
+export const COPILOT_PROTOCOL = 2;
+// The pairing codes this browser holds, by character name in lower case.
+export const COPILOT_PAIRING_KEY = "sro:v1150:copilot-pairing:1";
+const NONCE_BYTES = 16;
 export const COPILOT_FIRST_PORT = 7788;
 const COPILOT_PORT_COUNT = 10;
 const COPILOT_PATH = "/copilot";
@@ -63,8 +86,10 @@ const FORWARDED_EVENTS: ReadonlySet<string> = new Set( [
 	"level-up"
 ] );
 
-// Catalogues the AI never reads, left out of what is sent.
-const UNSENT_FIELDS: ReadonlySet<string> = new Set( [ "gmCatalog" ] );
+// Catalogues left out of what is sent: the GM catalogue the AI never reads,
+// and the skill catalogue (about 16 MB of reference rows on a VSRO base),
+// which the MCP already holds from its own session of the same data.
+const UNSENT_FIELDS: ReadonlySet<string> = new Set( [ "gmCatalog", "skillCatalog" ] );
 
 export interface Copilot {
 	observeWorld( batch: WorldBatch ): void;
@@ -72,6 +97,10 @@ export interface Copilot {
 	observeTime( simulationTimeMs: number ): void;
 	setEnabled( enabled: boolean ): void;
 	toggleControl(): void;
+	// The player pasted a pairing code for the character in the world, or
+	// asked to forget it (the MCP made a new one).
+	pair( text: string ): void;
+	unpair(): void;
 	// The AI's gameplay commands to issue this frame (none while the player plays).
 	frame( now: number ): readonly GameplayCommand[];
 	view(): CopilotView;
@@ -79,6 +108,19 @@ export interface Copilot {
 }
 
 type Inbound = { readonly socket: number; readonly message: Record<string, unknown> | "open" | "close"; };
+
+export type CopilotStorage = Pick<Storage, "getItem" | "setItem">;
+
+/*
+================
+randomNonce
+
+A fresh nonce for one connection, from the platform's CSPRNG.
+================
+*/
+function randomNonce(): string {
+	return toHex( crypto.getRandomValues( new Uint8Array( NONCE_BYTES ) ) );
+}
 
 /*
 ================
@@ -100,13 +142,20 @@ export function copilotJson( value: unknown ): string {
 ================
 createCopilot
 
-openSocket is the browser's WebSocket by default; a test passes a fake.
+openSocket is the browser's WebSocket and storage its localStorage by
+default; a test passes fakes, and its own nonces.
 ================
 */
 export function createCopilot(
-	openSocket: ( url: string ) => WebSocket = url => new WebSocket( url )
+	openSocket: ( url: string ) => WebSocket = url => new WebSocket( url ),
+	storage: CopilotStorage | null = globalThis.localStorage ?? null,
+	nonce: () => string = randomNonce
 ): Copilot {
 	let enabled = false, aiPlays = true;
+	// This connection's nonce; refused: an MCP answered without proving the code.
+	let pageNonce = "", refused = false, pairError = "";
+	// The proven connection's sealed messages: keys and the last sequence each way.
+	let keys: ChannelKeys | null = null, sentSeq = 0, receivedSeq = 0;
 	let commands: GameplayCommand[] = [];
 	let socket: WebSocket | null = null, socketId = 0, welcomed = false;
 	let port = COPILOT_FIRST_PORT, roundStartPort = COPILOT_FIRST_PORT, nextAttemptAt = 0;
@@ -164,7 +213,83 @@ export function createCopilot(
 	}
 
 	function send( message: Record<string, unknown> ) {
-		socket?.send( copilotJson( message ) );
+		const text = copilotJson( message );
+		socket?.send( keys ? sealText( keys.page, ++sentSeq, text ) : text );
+	}
+
+	/*
+	================
+	pairings
+
+	The stored codes; a damaged record reads as none.
+	================
+	*/
+	function pairings(): Record<string, string> {
+		try {
+			const value: unknown = JSON.parse( storage?.getItem( COPILOT_PAIRING_KEY ) ?? "{}" );
+			return value && typeof value === "object" && !Array.isArray( value ) ? value as Record<string, string> : {};
+		} catch {
+			return {};
+		}
+	}
+
+	function characterKey(): string {
+		return (session?.character ?? "").toLowerCase();
+	}
+
+	function codeFor(): string | null {
+		const code = pairings()[characterKey()];
+		return typeof code === "string" ? pairingCode( code ) : null;
+	}
+
+	function storeCode( code: string | null ) {
+		const all = pairings();
+		if ( code ) all[characterKey()] = code;
+		else delete all[characterKey()];
+		storage?.setItem( COPILOT_PAIRING_KEY, JSON.stringify( all ) );
+	}
+
+	/*
+	================
+	restartSearch
+
+	From the first port again, at once: the code just changed.
+	================
+	*/
+	function restartSearch() {
+		close();
+		refused = false;
+		port = roundStartPort = COPILOT_FIRST_PORT;
+		nextAttemptAt = 0;
+	}
+
+	/*
+	================
+	welcome
+
+	The MCP's answer to hello must prove the code before anything is
+	sent; then this window proves it too, and the snapshot follows.
+	================
+	*/
+	function welcome( message: Record<string, unknown>, now: number ) {
+		const code = codeFor(), character = session?.character ?? "";
+		const mcpNonce = typeof message.nonce === "string" ? message.nonce : "";
+		if (
+			!code || !mcpNonce ||
+			!sameProof( message.proof, pairingProof( code, "mcp", pageNonce, mcpNonce, character ) )
+		) {
+			refused = true;
+			close();
+			nextPort( now );
+			return;
+		}
+		welcomed = true;
+		refused = false;
+		roundStartPort = port;
+		send( { t: "auth", proof: pairingProof( code, "page", pageNonce, mcpNonce, character ) } );
+		keys = channelKeys( code, pageNonce, mcpNonce, character );
+		sentSeq = receivedSeq = 0;
+		snapshot();
 	}
 
 	function snapshot() {
@@ -201,6 +326,7 @@ export function createCopilot(
 		}
 		socket = null;
 		welcomed = false;
+		keys = null;
 		outbox = [];
 	}
 
@@ -252,7 +378,8 @@ export function createCopilot(
 		if ( entry.socket !== socketId || !socket ) return;
 		const message = entry.message;
 		if ( message === "open" ) {
-			send( { t: "hello", v: COPILOT_PROTOCOL, character: session?.character ?? "" } );
+			pageNonce = nonce();
+			send( { t: "hello", v: COPILOT_PROTOCOL, character: session?.character ?? "", nonce: pageNonce } );
 			return;
 		}
 		if ( message === "close" ) {
@@ -262,23 +389,29 @@ export function createCopilot(
 			else nextPort( now );
 			return;
 		}
-		switch ( message.t ) {
+		const opened = keys ? unseal( message ) : message;
+		if ( !opened ) {
+			// Changed, inserted or replayed on the way: trust nothing more.
+			refused = true;
+			close();
+			nextAttemptAt = now + COPILOT_RETRY_MS;
+			return;
+		}
+		switch ( opened.t ) {
 			case "welcome":
-				welcomed = true;
-				roundStartPort = port;
-				snapshot();
+				if ( !welcomed ) welcome( opened, now );
 				return;
 			case "bye":
 				close();
 				nextPort( now );
 				return;
 			case "status":
-				if ( typeof message.line === "string" ) line = message.line.slice( 0, COPILOT_MAX_LINE );
+				if ( welcomed && typeof opened.line === "string" ) line = opened.line.slice( 0, COPILOT_MAX_LINE );
 				return;
 			case "command": {
 				// Rebuilt field by field (copilot-commands.ts): only what the
 				// kind allows reaches the simulation.
-				const raw = message.command;
+				const raw = opened.command;
 				if ( !aiPlays || !welcomed || !raw || typeof raw !== "object" || Array.isArray( raw ) ) return;
 				const command = copilotCommand( raw as Record<string, unknown>, gameplay );
 				if ( command ) commands.push( command );
@@ -286,6 +419,27 @@ export function createCopilot(
 			}
 			default:
 				return;
+		}
+	}
+
+	/*
+	================
+	unseal
+
+	The MCP's next sealed message, or null when its sequence or HMAC is
+	wrong or what it carries is not a message.
+	================
+	*/
+	function unseal( outer: Record<string, unknown> ): Record<string, unknown> | null {
+		const text = keys ? openSealed( keys.mcp, receivedSeq + 1, outer ) : null;
+		if ( text === null ) return null;
+		try {
+			const inner: unknown = JSON.parse( text );
+			if ( !inner || typeof inner !== "object" || Array.isArray( inner ) ) return null;
+			receivedSeq++;
+			return inner as Record<string, unknown>;
+		} catch {
+			return null;
 		}
 	}
 
@@ -380,6 +534,30 @@ export function createCopilot(
 		},
 		/*
 		================
+		pair
+
+		A pasted code for the character in the world; anything that is not
+		one is refused with a line saying so.
+		================
+		*/
+		pair( text ) {
+			if ( !inWorld() ) return;
+			const code = pairingCode( text );
+			if ( !code ) {
+				pairError = "That is not a pairing code: it has 32 letters and digits (0-9, a-f).";
+				return;
+			}
+			pairError = "";
+			storeCode( code );
+			restartSearch();
+		},
+		unpair() {
+			if ( !inWorld() ) return;
+			storeCode( null );
+			restartSearch();
+		},
+		/*
+		================
 		frame
 		================
 		*/
@@ -394,7 +572,8 @@ export function createCopilot(
 				return [];
 			}
 			for ( const entry of inbox.splice( 0 ) ) apply( entry, now );
-			if ( !socket && now >= nextAttemptAt ) open( now );
+			// Unpaired, nothing is sent anywhere: the badge asks for the code.
+			if ( !socket && now >= nextAttemptAt && codeFor() ) open( now );
 			if ( welcomed ) flush( now );
 			const due = commands;
 			commands = [];
@@ -402,7 +581,15 @@ export function createCopilot(
 		},
 		view() {
 			if ( !enabled || !inWorld() ) return { mode: "off", line: "" };
-			if ( !welcomed ) return { mode: "searching", line: "" };
+			if ( !codeFor() ) return { mode: "unpaired", line: pairError };
+			if ( !welcomed ) {
+				return {
+					mode: "searching",
+					line: refused ?
+						"An AI answered but did not prove this window's pairing code. If your AI has a new code, choose New code." :
+						""
+				};
+			}
 			return { mode: aiPlays ? "ai" : "player", line };
 		},
 		dispose() {

@@ -5,41 +5,49 @@ copilot-badge.ts - the AI co-pilot badge over the game
 
 Port-only, not native (Experimental row "AI co-pilot"). The page shell
 carries the badge hidden (index.html #ai-copilot); this owner shows what
-the local AI is doing and the one button that hands control between the
-AI and the player. The button press is a one-shot the runtime consumes
-(takeToggle), like the platform's other triggers.
+the local AI is doing, the one button that hands control between the AI
+and the player, and, until this browser is paired with the AI, the field
+the player pastes its pairing code into. Each press is a one-shot action
+the runtime takes (takeAction), like the platform's other triggers.
+
+Keys typed into the code field stay in it: the game's window-wide key
+handler would otherwise read them as hotkeys and swallow the letters.
 
 Called every frame: it writes the DOM only on a change, since assigning
 even an unchanged value invalidates style.
 
 ===========================================================================
 */
-import type { CopilotView } from "@/engine/contracts/runtime";
+import type { CopilotAction, CopilotView } from "@/engine/contracts/runtime";
 
 // The badge's words for each mode; the AI's own line follows the title.
 const COPILOT_TITLE = {
 	off: "",
+	unpaired: "Pair this window with your AI",
 	searching: "AI co-pilot: looking for your AI on this computer",
 	ai: "AI is playing",
 	player: "You are playing; the AI waits"
 } as const;
 const COPILOT_BUTTON = {
 	off: "",
-	searching: "",
+	unpaired: "",
+	searching: "New code",
 	ai: "Take control",
 	player: "Let AI play"
 } as const;
+// Shown under the title while unpaired, unless a refusal says more.
+const PAIRING_HINT = "Ask your AI for its co-pilot pairing code (sro_copilot) and paste it here. Once per browser.";
 
 export interface CopilotBadge {
 	present( view: CopilotView ): void;
-	takeToggle(): boolean;
+	takeAction(): CopilotAction | null;
 }
 
 /*
 ================
 createCopilotBadge
 
-The listener lives as long as the platform (signal).
+The listeners live as long as the platform (signal).
 ================
 */
 export function createCopilotBadge( signal: AbortSignal ): CopilotBadge {
@@ -47,11 +55,21 @@ export function createCopilotBadge( signal: AbortSignal ): CopilotBadge {
 	const title = badge?.querySelector( "[data-copilot=title]" );
 	const line = badge?.querySelector( "[data-copilot=line]" );
 	const button = badge?.querySelector<HTMLButtonElement>( "[data-copilot=toggle]" );
-	let pressed = false;
+	const form = badge?.querySelector<HTMLFormElement>( "[data-copilot=pair]" );
+	const field = badge?.querySelector<HTMLInputElement>( "[data-copilot=code]" );
+	let pending: CopilotAction | null = null;
 	let shownMode: CopilotView["mode"] = "off", shownLine = "";
 	button?.addEventListener( "click", () => {
-		pressed = true;
+		pending = shownMode === "searching" ? { kind: "unpair" } : { kind: "toggle" };
 	}, { signal } );
+	form?.addEventListener( "submit", event => {
+		event.preventDefault();
+		pending = { kind: "pair", code: field?.value ?? "" };
+		if ( field ) field.value = "";
+	}, { signal } );
+	for ( const type of [ "keydown", "keyup" ] as const ) {
+		field?.addEventListener( type, event => event.stopPropagation(), { signal } );
+	}
 	return {
 		/*
 		================
@@ -68,22 +86,25 @@ export function createCopilotBadge( signal: AbortSignal ): CopilotBadge {
 					button.hidden = !COPILOT_BUTTON[view.mode];
 					button.textContent = COPILOT_BUTTON[view.mode];
 				}
+				if ( form ) form.hidden = view.mode !== "unpaired";
 				shownMode = view.mode;
+				shownLine = "\0";
 			}
-			if ( view.line !== shownLine ) {
-				if ( line ) line.textContent = view.line;
-				shownLine = view.line;
+			const words = view.mode === "unpaired" && !view.line ? PAIRING_HINT : view.line;
+			if ( words !== shownLine ) {
+				if ( line ) line.textContent = words;
+				shownLine = words;
 			}
 		},
 		/*
 		================
-		takeToggle
+		takeAction
 		================
 		*/
-		takeToggle() {
-			const was = pressed;
-			pressed = false;
-			return was;
+		takeAction() {
+			const action = pending;
+			pending = null;
+			return action;
 		}
 	};
 }

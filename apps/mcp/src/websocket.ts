@@ -254,6 +254,13 @@ export function acceptWebSocket(
 				if ( !open ) return;
 			}
 		} catch ( error ) {
+			// A broken frame is the peer's; anything else is a bug in the
+			// handler, which must not vanish with the socket.
+			if ( !(error instanceof ProtocolClose) ) {
+				console.error( `[sro-mcp] websocket handler failed: ${error instanceof Error ? error.stack : error}` );
+			} else if ( error.code === CLOSE_TOO_BIG ) {
+				console.error( `[sro-mcp] websocket: a message over ${MAX_MESSAGE_BYTES} bytes; closing` );
+			}
 			peer.close( error instanceof ProtocolClose ? error.code : CLOSE_PROTOCOL );
 		}
 	}

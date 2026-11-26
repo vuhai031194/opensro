@@ -98,7 +98,8 @@ const ctx: Ctx = {
 	store: new Store( env.SRO_MCP_DATA ?? SRO_MCP_STATE ),
 	chat: new ChatGuard(),
 	session: { client: null, runtime: null },
-	watchUrl: ""
+	watchUrl: "",
+	copilot: null
 };
 
 const copilot = env.SRO_COPILOT === "0" ? null : new Copilot( ctx, {
@@ -123,7 +124,10 @@ async function main() {
 		Number( env.SRO_WATCH_PORT ?? DEFAULT_WATCH_PORT ),
 		copilot ? ( req, socket, head, port ) => copilot.upgrade( req, socket, head, port ) : undefined
 	);
-	if ( ctx.watchUrl ) copilot?.start();
+	if ( ctx.watchUrl && copilot ) {
+		copilot.start();
+		ctx.copilot = copilot;
+	}
 	await server.connect( new StdioServerTransport() );
 	console.error(
 		`[sro-mcp] Silkroad MCP ${VERSION} ready on stdio (origin ${env.SRO_ORIGIN ?? DEFAULT_ORIGIN})${

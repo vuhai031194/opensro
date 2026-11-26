@@ -13,6 +13,7 @@ one Ctx, and answer in words through ok/fail/guard.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { potionCount, potionSlot } from "./actions";
 import type { HeadlessClient } from "./client";
+import type { Copilot } from "./copilot";
 import type { WorldPoint } from "./geo";
 import { experienceToLevel, zoneName } from "./names";
 import type { NavQuery } from "./nav";
@@ -33,6 +34,8 @@ export interface Ctx {
 	readonly chat: ChatGuard;
 	readonly session: Session;
 	watchUrl: string;
+	// The player's game window link (copilot.ts); null when it is off.
+	copilot: Copilot | null;
 }
 
 export type ToolResult = { content: { type: "text"; text: string; }[]; isError?: boolean; };

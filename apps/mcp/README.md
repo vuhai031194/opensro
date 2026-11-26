@@ -10,7 +10,7 @@ Local addition on the `vsro-local` branch; not part of the game client or server
 
 ```
 AI model (any MCP client)
-   |  MCP over stdio, 35 tools; one process plays one character
+   |  MCP over stdio, 36 tools; one process plays one character
 apps/mcp (Node)
    ├─ tools-*.ts   the tools, in four groups: core, act, town, plan
    ├─ runtime.ts   every 300 ms: rules -> goals -> potions -> follow -> hunt (patrols when nothing is in sight)
@@ -98,18 +98,31 @@ The AI plays headless; the person watches it in the real game window:
    port-only and off by default.
 2. Sign in to the account and the character the AI is playing. The server replaces the AI's session with the
    browser's (one session per character); the AI notices and waits.
-3. The window finds the MCP on this computer (`ws://127.0.0.1:7788/copilot`, then the next nine ports, so a party
-   of AIs works), says which character it plays, and sends its world. The AI plays on in that window: the person
-   sees the real game, and a badge at the top says what the AI is doing.
-4. **Take control** pauses the AI (its commands are refused in the window and in the MCP) so the person plays;
+3. The first time, the badge at the top asks for the **pairing code**. Ask the AI (`sro_copilot`; `sro_connect`
+   also prints it) and paste it there; the browser keeps it for that character.
+4. The window finds the MCP on this computer (`ws://127.0.0.1:7788/copilot`, then the next nine ports, so a party
+   of AIs works). Both sides prove they hold the code, and only then does the window send its world. The AI
+   plays on in that window: the person sees the real game, and the badge says what the AI is doing.
+5. **Take control** pauses the AI (its commands are refused in the window and in the MCP) so the person plays;
    **Let AI play** hands the controls back, and the interrupted hunt resumes, walking back to its area first.
-5. Closing the window hands the character back: after `SRO_COPILOT_RETURN_S` the AI signs in headless again and
+6. Closing the window hands the character back: after `SRO_COPILOT_RETURN_S` the AI signs in headless again and
    carries on. Turning the row off instead keeps the character with the person; `sro_connect` takes it back.
 
 Only the game's own origin may open the socket (`SRO_ORIGIN`, plus its other loopback names), only on a
-loopback Host, and only for the character this MCP plays. The window passes on only gameplay commands from its
-own allowlist (no trades, drops, mall or GM paths). `sro_status` and the watch page say where the character is
-played (`Played:`).
+loopback Host, only for the character this MCP plays, and only once the AI no longer holds that character
+itself. Then the pairing proof: the MCP keeps one random 128-bit code per character (`copilot/<character>.code`
+in the playbook folder); on each connection it proves the code first with an HMAC-SHA-256 over both sides'
+nonces, and the window proves it back. The code never crosses the socket, so a process that squats a port or
+poses as the page gets neither the game state nor the controls. Every later message, both ways, is sealed with a
+sequence number and an HMAC under a key of its direction derived from the code and both nonces; a message that is
+changed, inserted, replayed or reordered closes the link. The window leaves the skill catalogue out of what it
+sends (megabytes of reference rows the MCP already holds). The code is shown only through the MCP's own
+tools (not on the watch page, which any local process can read); `sro_copilot new_code=true` replaces it and
+unpairs every browser.
+
+The window rebuilds every command the AI sends from the fields its kind allows (`copilot-commands.ts`): no trades,
+drops, mall, stall or GM paths, chat only on the AI's channels, and only party invitations may be accepted.
+`sro_status` and the watch page say where the character is played (`Played:`).
 
 ## Using it from Claude Code
 
@@ -126,7 +139,7 @@ a player comes close."
 
 | Group | Tools |
 | --- | --- |
-| Session | `sro_connect`, `sro_disconnect` (waits for the logout countdown) |
+| Session | `sro_connect`, `sro_disconnect` (waits for the logout countdown), `sro_copilot` (pairing code for the game window) |
 | Looking | `sro_status`, `sro_look`, `sro_inventory`, `sro_skills`, `sro_quests`, `sro_places`, `sro_wait` |
 | Acting | `sro_move`, `sro_attack`, `sro_cast`, `sro_pickup`, `sro_use_item`, `sro_revive` |
 | Growing | `sro_train` (masteries, skills, next unlocks), `sro_raise_stat` |
@@ -175,3 +188,5 @@ refused.
 - The co-pilot mirrors the world from when the row was turned on: turn it on before entering the world.
 - A window that logs out to the character screen counts as closed: the AI signs back in after the grace, which
   ends that title session.
+- The co-pilot link is authenticated, not encrypted: a local process that relays a real handshake between the
+  window and the MCP can read the game state passing through (it cannot change or add anything).

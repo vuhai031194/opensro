@@ -16,11 +16,28 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { connect, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
-import { Copilot, copilotLine, copilotOriginAllowed, readSnapshot } from "../src/copilot";
+import {
+	channelKeys,
+	Copilot,
+	copilotLine,
+	copilotOriginAllowed,
+	openSealed,
+	pairingProof,
+	readSnapshot,
+	sealText,
+	showPairingCode
+} from "../src/copilot";
 import type { Ctx } from "../src/context";
+import { Store } from "../src/store";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { encodeFrame, FrameReader, OPCODE_CLOSE, OPCODE_TEXT, ProtocolClose, websocketAccept } from "../src/websocket";
 
 const GAME = "http://127.0.0.1:5180";
+// The character's pairing code, and the window's nonce for a connection.
+const CODE = "00112233445566778899aabbccddeeff";
+const PAGE_NONCE = "a".repeat( 32 );
 
 // ============================================================================
 // helpers
@@ -89,6 +106,8 @@ class RawPeer {
 	private bytes = Buffer.alloc( 0 );
 	private headerEnd = -1;
 	closed = false;
+	// Set by handshake: the connection's keys and each side's last sequence.
+	channel: { page: Buffer; mcp: Buffer; sent: number; } | null = null;
 	constructor( readonly socket: Socket ) {
 		socket.on( "data", ( chunk: Buffer ) => {
 			this.bytes = Buffer.concat( [ this.bytes, chunk ] );
@@ -117,12 +136,25 @@ class RawPeer {
 		return this.bytes.subarray( 0, this.bytes.indexOf( "\r\n" ) ).toString();
 	}
 	send( message: unknown ) {
+		const text = JSON.stringify( message );
+		const wire = this.channel ? sealText( this.channel.page, ++this.channel.sent, text ) : text;
+		this.socket.write( maskedFrame( OPCODE_TEXT, wire ) );
+	}
+	sendPlain( message: unknown ) {
 		this.socket.write( maskedFrame( OPCODE_TEXT, JSON.stringify( message ) ) );
 	}
 	messages(): Record<string, unknown>[] {
 		if ( this.headerEnd < 0 ) return [];
+		let sealed = 0;
 		return serverFrames( this.bytes.subarray( this.headerEnd + 4 ) ).filter( f => f.opcode === OPCODE_TEXT ).map(
-			f => JSON.parse( f.text ) as Record<string, unknown>
+			f => {
+				const outer = JSON.parse( f.text ) as Record<string, unknown>;
+				if ( typeof outer.m !== "string" || !this.channel ) return outer;
+				// Sealed by the MCP: check the seal as the window does.
+				const text = openSealed( this.channel.mcp, ++sealed, outer );
+				assert.ok( text !== null, "the MCP's message carries a valid seal" );
+				return JSON.parse( text ) as Record<string, unknown>;
+			}
 		);
 	}
 	close() {
@@ -210,7 +242,14 @@ function scriptedCharacter() {
 			return "hunting (1.0 min, 2 kills, fighting Mangnyang)";
 		}
 	};
-	const ctx = { session: { client, runtime } } as unknown as Ctx;
+	const store = {
+		renewed: false,
+		copilotCode( _character: string, renew = false ) {
+			if ( renew ) this.renewed = true;
+			return this.renewed ? "f".repeat( 32 ) : CODE;
+		}
+	};
+	const ctx = { session: { client, runtime }, store } as unknown as Ctx;
 	return { calls, holds, client, runtime, ctx };
 }
 
@@ -254,6 +293,26 @@ async function withCopilot(
 		server.closeAllConnections();
 		await new Promise( resolve => server.close( resolve ) );
 	}
+}
+
+/*
+================
+handshake
+
+The window's side of hello: check the MCP's proof, prove the code back.
+Resolves with what the MCP answered ("welcome" or "bye").
+================
+*/
+async function handshake( peer: RawPeer, character = "AIHunter01", code = CODE ): Promise<string> {
+	peer.send( { t: "hello", v: 2, character, nonce: PAGE_NONCE } );
+	await until( () => peer.messages().some( m => m.t === "welcome" || m.t === "bye" ) );
+	const welcome = peer.messages().find( m => m.t === "welcome" );
+	if ( !welcome ) return "bye";
+	const mcpNonce = String( welcome.nonce );
+	assert.equal( welcome.proof, pairingProof( CODE, "mcp", PAGE_NONCE, mcpNonce, character ) );
+	peer.send( { t: "auth", proof: pairingProof( code, "page", PAGE_NONCE, mcpNonce, character ) } );
+	peer.channel = { ...channelKeys( code, PAGE_NONCE, mcpNonce, character ), sent: 0 };
+	return "welcome";
 }
 
 function tick( copilot: Copilot ) {
@@ -348,17 +407,14 @@ test("The player's window plays the character, takes the controls and hands them
 		const other = await RawPeer.open( port, { Origin: GAME } );
 		assert.match( other.status(), /101/ );
 		// While the AI plays the character itself, no window takes it.
-		other.send( { t: "hello", v: 1, character: "AIHunter01" } );
-		await until( () => other.messages().some( m => m.t === "bye" ) );
+		assert.equal( await handshake( other ), "bye" );
 		assert.ok( !calls.includes( "attach 1" ) );
 		signedInElsewhere( client );
 		const third = await RawPeer.open( port, { Origin: GAME } );
-		third.send( { t: "hello", v: 1, character: "AI_Buddy" } );
-		await until( () => third.messages().some( m => m.t === "bye" ) );
+		assert.equal( await handshake( third, "AI_Buddy" ), "bye" );
 
 		const peer = await RawPeer.open( port, { Origin: "http://localhost:5180" } );
-		peer.send( { t: "hello", v: 1, character: "AIHunter01" } );
-		await until( () => peer.messages().some( m => m.t === "welcome" ) );
+		assert.equal( await handshake( peer ), "welcome" );
 		peer.send( SNAPSHOT );
 		peer.send( { t: "control", ai: true } );
 		await until( () => calls.includes( "attach 1" ) );
@@ -387,8 +443,7 @@ test("A closed window hands the character back to the AI after the grace", async
 	signedInElsewhere( client );
 	await withCopilot( ctx, 1, async ( port, copilot ) => {
 		const peer = await RawPeer.open( port, { Origin: GAME } );
-		peer.send( { t: "hello", v: 1, character: "AIHunter01" } );
-		await until( () => peer.messages().some( m => m.t === "welcome" ) );
+		assert.equal( await handshake( peer ), "welcome" );
 		peer.send( SNAPSHOT );
 		await until( () => client.link === "window" );
 		peer.close();
@@ -408,8 +463,7 @@ test("A window replaced by a newer login, or turned off, leaves the AI waiting",
 		signedInElsewhere( client );
 		await withCopilot( ctx, 1, async ( port, copilot ) => {
 			const peer = await RawPeer.open( port, { Origin: GAME } );
-			peer.send( { t: "hello", v: 1, character: "AIHunter01" } );
-			await until( () => peer.messages().some( m => m.t === "welcome" ) );
+			assert.equal( await handshake( peer ), "welcome" );
 			peer.send( SNAPSHOT );
 			await until( () => client.link === "window" );
 			if ( ending === "park" ) peer.send( { t: "park" } );
@@ -431,6 +485,100 @@ test("A window replaced by a newer login, or turned off, leaves the AI waiting",
 			assert.ok( !calls.includes( "sign-in" ), ending );
 		} );
 	}
+});
+
+test("Both sides prove the pairing code; the proofs match the window's own (pinned)", () => {
+	// The same value the window's SHA-256/HMAC computes (client copilot.test.mjs).
+	assert.equal(
+		pairingProof( CODE, "mcp", PAGE_NONCE, "b".repeat( 32 ), "AIHunter01" ),
+		"cd040af1511a4a61f80e1c0734124be855239451383fbbcbf2862fa8398f1e57"
+	);
+	assert.equal( showPairingCode( CODE ), "0011-2233-4455-6677-8899-aabb-ccdd-eeff" );
+});
+
+test("A character's pairing code survives a restart until it is renewed", () => {
+	const dir = mkdtempSync( join( tmpdir(), "sro-mcp-store-" ) );
+	try {
+		const code = new Store( dir ).copilotCode( "AI_Buddy" );
+		assert.match( code, /^[0-9a-f]{32}$/ );
+		const restarted = new Store( dir );
+		assert.equal( restarted.copilotCode( "ai_buddy" ), code );
+		const renewed = restarted.copilotCode( "AI_Buddy", true );
+		assert.notEqual( renewed, code );
+		assert.equal( new Store( dir ).copilotCode( "AI_Buddy" ), renewed );
+	} finally {
+		rmSync( dir, { recursive: true, force: true } );
+	}
+});
+
+test("A window that cannot prove the code is closed before it reaches the character", async () => {
+	const { ctx, calls, client } = scriptedCharacter();
+	signedInElsewhere( client );
+	await withCopilot( ctx, 60000, async port => {
+		const impostor = await RawPeer.open( port, { Origin: GAME } );
+		assert.equal( await handshake( impostor, "AIHunter01", "f".repeat( 32 ) ), "welcome" );
+		impostor.send( SNAPSHOT );
+		await until( () => impostor.closed );
+		assert.ok( !calls.some( call => call.startsWith( "attach" ) ) );
+		// A page from before pairing is told to refresh.
+		const old = await RawPeer.open( port, { Origin: GAME } );
+		old.send( { t: "hello", v: 1, character: "AIHunter01" } );
+		await until( () => old.messages().some( m => m.t === "bye" ) );
+		assert.match( String( old.messages().find( m => m.t === "bye" )!.why ), /refresh/ );
+		// A hello that never proves anything does not hold the place.
+		const idle = await RawPeer.open( port, { Origin: GAME } );
+		idle.send( { t: "hello", v: 2, character: "AIHunter01", nonce: PAGE_NONCE } );
+		await until( () => idle.messages().some( m => m.t === "welcome" ) );
+		const real = await RawPeer.open( port, { Origin: GAME } );
+		assert.equal( await handshake( real ), "welcome" );
+		real.send( SNAPSHOT );
+		await until( () => calls.includes( "attach 1" ) );
+	} );
+});
+
+test("A new pairing code lets go of the window and refuses the old code", async () => {
+	const { ctx, calls, client } = scriptedCharacter();
+	signedInElsewhere( client );
+	await withCopilot( ctx, 60000, async ( port, copilot ) => {
+		const peer = await RawPeer.open( port, { Origin: GAME } );
+		assert.equal( await handshake( peer ), "welcome" );
+		peer.send( SNAPSHOT );
+		await until( () => calls.includes( "attach 1" ) );
+		assert.equal( copilot.renewCode( "AIHunter01" ), "f".repeat( 32 ) );
+		await until( () => peer.closed );
+		assert.ok( peer.messages().some( m => m.t === "bye" ) );
+		// The window still holds the old code: the MCP's proof no longer matches it.
+		const again = await RawPeer.open( port, { Origin: GAME } );
+		again.send( { t: "hello", v: 2, character: "AIHunter01", nonce: PAGE_NONCE } );
+		await until( () => again.messages().some( m => m.t === "welcome" ) );
+		const welcome = again.messages().find( m => m.t === "welcome" )!;
+		assert.notEqual(
+			welcome.proof,
+			pairingProof( CODE, "mcp", PAGE_NONCE, String( welcome.nonce ), "AIHunter01" )
+		);
+	} );
+});
+
+test("After the proof, a message that is not sealed in sequence ends the link", async () => {
+	const { ctx, calls, client } = scriptedCharacter();
+	signedInElsewhere( client );
+	await withCopilot( ctx, 60000, async port => {
+		// A relay that passed the handshake through but then speaks plainly.
+		const relayed = await RawPeer.open( port, { Origin: GAME } );
+		assert.equal( await handshake( relayed ), "welcome" );
+		relayed.sendPlain( SNAPSHOT );
+		await until( () => relayed.closed );
+		assert.ok( !calls.some( call => call.startsWith( "attach" ) ) );
+		// A replayed sealed message (the same sequence twice) is cut off too.
+		const replay = await RawPeer.open( port, { Origin: GAME } );
+		assert.equal( await handshake( replay ), "welcome" );
+		replay.send( SNAPSHOT );
+		await until( () => calls.includes( "attach 1" ) );
+		replay.channel!.sent--;
+		replay.send( { t: "control", ai: false } );
+		await until( () => replay.closed );
+		assert.ok( !client.heldByPlayer );
+	} );
 });
 
 test("A headless session another login replaced waits instead of signing in again", async () => {

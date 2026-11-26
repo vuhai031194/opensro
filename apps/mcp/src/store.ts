@@ -10,9 +10,12 @@ under one data folder; a damaged file is set aside, never trusted.
 
 ===========================================================================
 */
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Rule } from "./rules";
+
+const PAIRING_CODE_BYTES = 16;
 
 export interface SavedHunt {
 	readonly targets: readonly string[];
@@ -47,8 +50,37 @@ Store
 ================
 */
 export class Store {
+	private readonly codes = new Map<string, string>();
+
 	constructor( private readonly dir: string ) {
 		mkdirSync( join( dir, "playbooks" ), { recursive: true } );
+	}
+
+	/*
+	================
+	copilotCode
+
+	The character's co-pilot pairing code: 16 random bytes in hex, made on
+	first use and kept beside the playbooks (copilot/<character>.code), so
+	a paired browser stays paired across restarts. renew replaces it.
+	================
+	*/
+	copilotCode( character: string, renew = false ): string {
+		const name = character.toLowerCase();
+		const cached = this.codes.get( name );
+		if ( cached && !renew ) return cached;
+		const dir = join( this.dir, "copilot" );
+		const path = join( dir, `${name.replace( /[^a-z0-9_-]/g, "_" )}.code` );
+		let code = "";
+		if ( !renew && existsSync( path ) ) code = readFileSync( path, "utf8" ).trim();
+		if ( !/^[0-9a-f]{32}$/.test( code ) ) {
+			code = randomBytes( PAIRING_CODE_BYTES ).toString( "hex" );
+			mkdirSync( dir, { recursive: true } );
+			writeFileSync( `${path}.tmp`, code, { mode: 0o600 } );
+			renameSync( `${path}.tmp`, path );
+		}
+		this.codes.set( name, code );
+		return code;
 	}
 
 	private playbookPath( character: string ): string {

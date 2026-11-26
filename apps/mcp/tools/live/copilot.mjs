@@ -44,7 +44,9 @@ await call( "sro_connect" );
 await call( "sro_hunt_start", { radius: 40, loot: true } );
 const end = Date.now() + minutes * 60000;
 while ( Date.now() < end ) {
-	await call( "sro_wait", { seconds: WAIT_S } );
+	const waited = await call( "sro_wait", { seconds: WAIT_S } );
+	// An answer that came back at once (an error) must not spin the loop.
+	if ( /^Not connected/.test( waited ) ) await new Promise( resolve => setTimeout( resolve, 2000 ) );
 	const status = await client.callTool( { name: "sro_status", arguments: {} }, undefined, { timeout: 70000 } );
 	const text = status.content.map( c => c.text ).join( "\n" );
 	const lines = text.split( "\n" ).filter( l => /^(Played|Behaviour|HP)/.test( l ) || status.isError );

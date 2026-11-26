@@ -20,11 +20,22 @@ off instead parks the AI (the player keeps the character); a newer login
 that replaces the window leaves the AI waiting, as the first one did.
 
 Only the game's own origin may connect, only on the loopback host names,
-and only for the character this process plays. What the window sends is
-the game's state, read as data.
+and only for the character this process plays. Then both sides prove they
+hold the character's pairing code (made here, pasted into the window once,
+shown to the player through sro_copilot): this side first, with an HMAC
+over both sides' nonces, then the window in turn. The code never crosses
+the socket, so a local process that squats a port or poses as the page
+gets neither the game state nor the controls. Every later message, both
+ways, carries a sequence number and an HMAC under a key of its direction
+derived from the code and both nonces (sealed): a process that relays
+the handshake between a real window and a real MCP can still read the
+stream, but cannot change, insert, replay or reorder a message without
+the connection closing. What the window sends is the game's state, read
+as data.
 
 ===========================================================================
 */
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { GameplayState } from "@/engine/contracts/gameplay";
@@ -36,7 +47,10 @@ import type { Runtime } from "./runtime";
 import { acceptWebSocket, CLOSE_PROTOCOL, refuseUpgrade, type WebSocketPeer } from "./websocket";
 import { watchHostAllowed } from "./watch";
 
-export const COPILOT_PROTOCOL = 1;
+// 2: the pairing proof (hello carries a nonce; welcome and auth carry proofs).
+export const COPILOT_PROTOCOL = 2;
+const NONCE_HEX = /^[0-9a-f]{32}$/;
+const NONCE_BYTES = 16;
 export const COPILOT_PATH = "/copilot";
 const COPILOT_TICK_MS = 1000;
 // The window's status line, and how many recent events it looks back on.
@@ -110,6 +124,87 @@ export function copilotOriginAllowed(
 
 /*
 ================
+pairingProof
+
+What a side ("mcp" or "page") sends to prove it holds the code: the
+HMAC-SHA-256 over the role, both nonces and the character in lower case.
+The window computes the same (apps/client-next copilot-pairing.ts).
+================
+*/
+export function pairingProof(
+	code: string,
+	role: "mcp" | "page",
+	pageNonce: string,
+	mcpNonce: string,
+	character: string
+): string {
+	return createHmac( "sha256", Buffer.from( code, "hex" ) ).update(
+		`${role}|${pageNonce}|${mcpNonce}|${character.toLowerCase()}`
+	).digest( "hex" );
+}
+
+/*
+================
+channelKeys
+
+The two keys of one connection's sealed messages, one per direction,
+derived from the code, both nonces and the character (the window derives
+the same, copilot-pairing.ts).
+================
+*/
+export function channelKeys(
+	code: string,
+	pageNonce: string,
+	mcpNonce: string,
+	character: string
+): { page: Buffer; mcp: Buffer; } {
+	const key = ( side: string ) =>
+		createHmac( "sha256", Buffer.from( code, "hex" ) ).update(
+			`key|${side}|${pageNonce}|${mcpNonce}|${character.toLowerCase()}`
+		).digest();
+	return { page: key( "page" ), mcp: key( "mcp" ) };
+}
+
+/*
+================
+sealText / openSealed
+
+A sealed message: { s: sequence, m: the message's JSON text, h: HMAC of
+"s|m" }. openSealed returns the text only for the expected sequence and
+a matching HMAC.
+================
+*/
+export function sealText( key: Buffer, seq: number, text: string ): string {
+	return JSON.stringify( {
+		s: seq,
+		m: text,
+		h: createHmac( "sha256", key ).update( `${seq}|${text}` ).digest( "hex" )
+	} );
+}
+
+export function openSealed( key: Buffer, expectedSeq: number, outer: Record<string, unknown> ): string | null {
+	const { s, m, h } = outer;
+	if ( s !== expectedSeq || typeof m !== "string" ) return null;
+	return sameProof( h, createHmac( "sha256", key ).update( `${s}|${m}` ).digest( "hex" ) ) ? m : null;
+}
+
+function sameProof( a: unknown, b: string ): boolean {
+	return typeof a === "string" && a.length === b.length && timingSafeEqual( Buffer.from( a ), Buffer.from( b ) );
+}
+
+/*
+================
+showPairingCode
+
+The code as the player reads and pastes it: eight groups of four.
+================
+*/
+export function showPairingCode( code: string ): string {
+	return code.match( /.{1,4}/g )?.join( "-" ) ?? code;
+}
+
+/*
+================
 copilotLine
 
 The window's line under its title: what the AI is doing, and the latest
@@ -171,6 +266,11 @@ export class Copilot {
 	private mode: CopilotMode = "headless";
 	private client: HeadlessClient | null = null;
 	private peer: WebSocketPeer | null = null;
+	// The hello this side answered, until the window proves the code back.
+	private challenge: { pageNonce: string; mcpNonce: string; code: string; character: string; } | null = null;
+	private authed = false;
+	// The proven window's sealed messages: keys and the next sequence each way.
+	private channel: { page: Buffer; mcp: Buffer; sent: number; received: number; } | null = null;
 	private attached = false;
 	private parked = false;
 	private returnAt = 0;
@@ -229,20 +329,39 @@ export class Copilot {
 	}
 
 	private message( peer: WebSocketPeer, text: string ) {
-		let m: unknown;
+		let parsed: unknown;
 		try {
-			m = JSON.parse( text );
+			parsed = JSON.parse( text );
 		} catch {
 			return;
 		}
-		if ( !isRecord( m ) ) return;
+		if ( !isRecord( parsed ) ) return;
+		let m: Record<string, unknown> = parsed;
 		this.track();
-		if ( m.t === "hello" ) {
+		if ( peer === this.peer && this.channel ) {
+			// After the proof, only sealed messages in sequence: anything else
+			// was changed, inserted or replayed on the way, and ends the link.
+			const inner = openSealed( this.channel.page, this.channel.received + 1, m );
+			let opened: unknown = null;
+			try {
+				opened = inner === null ? null : JSON.parse( inner );
+			} catch {
+				opened = null;
+			}
+			if ( !isRecord( opened ) ) {
+				console.error( "[sro-mcp] co-pilot: a message failed its seal; closing the window link" );
+				peer.close( CLOSE_PROTOCOL );
+				return;
+			}
+			this.channel.received++;
+			m = opened;
+		} else if ( m.t === "hello" ) {
 			this.hello( peer, m );
 			return;
+		} else {
+			if ( peer === this.peer && m.t === "auth" ) this.auth( peer, m );
+			return;
 		}
-		// Only the welcomed window speaks after hello.
-		if ( peer !== this.peer ) return;
 		const c = this.ctx.session.client;
 		switch ( m.t ) {
 			case "snapshot":
@@ -275,12 +394,13 @@ export class Copilot {
 	hello
 
 	A window says which character it plays. Welcome it only for this
-	process's character, only one window at a time, and only once the AI
-	no longer holds the character itself: a real window signed in to it,
-	which ended the AI's headless session. A local process that merely
-	claims to be the page cannot take a character the AI is playing. Any
-	other window is told goodbye and tries the next port (another MCP
-	process); a real one that came early is welcome on its next round.
+	process's character, only one proven window at a time, and only once
+	the AI no longer holds the character itself: a real window signed in
+	to it, which ended the AI's headless session. Any other window is told
+	goodbye and tries the next port (another MCP process); a real one that
+	came early is welcome on its next round. The welcome proves this side
+	holds the pairing code; the window must prove it back (auth). A window
+	that said hello but never proved anything does not hold the place.
 	================
 	*/
 	private hello( peer: WebSocketPeer, m: Record<string, unknown> ) {
@@ -289,18 +409,67 @@ export class Copilot {
 			peer.send( JSON.stringify( { t: "bye", why } ) );
 			peer.close();
 		};
-		if ( m.v !== COPILOT_PROTOCOL ) return bye( "another protocol version" );
+		if ( m.v !== COPILOT_PROTOCOL ) return bye( "another protocol version: refresh the game page" );
+		const pageNonce = typeof m.nonce === "string" ? m.nonce : "";
+		if ( !NONCE_HEX.test( pageNonce ) ) return bye( "no nonce" );
 		const c = this.ctx.session.client;
 		if ( !c || !rt ) return bye( "no AI is playing" );
 		if ( c.link === "local" && c.inWorld() ) return bye( "the AI is playing this character itself" );
 		if ( String( m.character ?? "" ).toLowerCase() !== rt.character.toLowerCase() ) {
 			return bye( "this AI plays another character" );
 		}
-		if ( this.peer && this.peer !== peer && this.peer.isOpen() ) return bye( "another window is attached" );
+		if ( this.peer && this.peer !== peer && this.peer.isOpen() ) {
+			if ( this.authed ) return bye( "another window is attached" );
+			this.peer.close();
+		}
+		const code = this.ctx.store.copilotCode( rt.character );
+		const mcpNonce = randomBytes( NONCE_BYTES ).toString( "hex" );
 		this.peer = peer;
+		this.challenge = { pageNonce, mcpNonce, code, character: rt.character };
+		this.authed = false;
+		this.channel = null;
 		this.attached = false;
 		this.parked = false;
-		peer.send( JSON.stringify( { t: "welcome", v: COPILOT_PROTOCOL } ) );
+		peer.send( JSON.stringify( {
+			t: "welcome",
+			v: COPILOT_PROTOCOL,
+			nonce: mcpNonce,
+			proof: pairingProof( code, "mcp", pageNonce, mcpNonce, rt.character )
+		} ) );
+	}
+
+	/*
+	================
+	auth
+
+	The window's proof that it holds the pairing code. Wrong, and the
+	socket closes before the window can send or receive anything else.
+	================
+	*/
+	private auth( peer: WebSocketPeer, m: Record<string, unknown> ) {
+		const ch = this.challenge;
+		if ( this.authed || !ch ) return;
+		const expected = pairingProof( ch.code, "page", ch.pageNonce, ch.mcpNonce, ch.character );
+		if ( !sameProof( m.proof, expected ) ) {
+			console.error( "[sro-mcp] co-pilot: a window did not prove the pairing code" );
+			peer.close( CLOSE_PROTOCOL );
+			return;
+		}
+		this.authed = true;
+		this.channel = { ...channelKeys( ch.code, ch.pageNonce, ch.mcpNonce, ch.character ), sent: 0, received: 0 };
+	}
+
+	/*
+	================
+	sendSealed
+
+	One message to the proven window, sealed under this side's key.
+	================
+	*/
+	private sendSealed( message: Record<string, unknown> ) {
+		const channel = this.channel;
+		if ( !channel || !this.peer ) return;
+		this.peer.send( sealText( channel.mcp, ++channel.sent, JSON.stringify( message ) ) );
 	}
 
 	/*
@@ -317,12 +486,15 @@ export class Copilot {
 		if ( !c || !rt ) return;
 		const snapshot = readSnapshot( m, rt.character );
 		if ( !snapshot ) {
+			console.error( `[sro-mcp] co-pilot: the window's snapshot is not ${rt.character} in the world; closing` );
 			peer.close( CLOSE_PROTOCOL );
 			return;
 		}
 		this.generation++;
 		rt.hold( "away" );
-		c.attachWindow( message => peer.send( JSON.stringify( message ) ), snapshot );
+		c.attachWindow( message => {
+			if ( this.peer === peer ) this.sendSealed( message );
+		}, snapshot );
 		this.attached = true;
 		this.mode = "window";
 		this.returnAt = 0;
@@ -369,6 +541,9 @@ export class Copilot {
 	private closed( peer: WebSocketPeer ) {
 		if ( peer !== this.peer ) return;
 		this.peer = null;
+		this.challenge = null;
+		this.authed = false;
+		this.channel = null;
 		const wasAttached = this.attached;
 		this.attached = false;
 		const c = this.ctx.session.client, rt = this.ctx.session.runtime;
@@ -407,12 +582,30 @@ export class Copilot {
 
 	private dropPeer( why: string ) {
 		const peer = this.peer;
-		this.peer = null;
-		this.attached = false;
 		if ( peer?.isOpen() ) {
-			peer.send( JSON.stringify( { t: "bye", why } ) );
-			peer.close();
+			if ( this.channel ) this.sendSealed( { t: "bye", why } );
+			else peer.send( JSON.stringify( { t: "bye", why } ) );
 		}
+		this.peer = null;
+		this.challenge = null;
+		this.authed = false;
+		this.channel = null;
+		this.attached = false;
+		peer?.close();
+	}
+
+	/*
+	================
+	renewCode
+
+	A new pairing code for the character: every browser paired with the
+	old one must be paired again, and the window attached now lets go.
+	================
+	*/
+	renewCode( character: string ): string {
+		const code = this.ctx.store.copilotCode( character, true );
+		if ( this.attached ) this.dropPeer( "the pairing code changed" );
+		return code;
 	}
 
 	// ============================================================================
@@ -516,7 +709,7 @@ export class Copilot {
 			// Paused, the hunt's last news is stale: the line says only why.
 			const news = rt.held() ? [] : c.eventsSince( c.lastEventSeq() - LINE_EVENTS );
 			const line = copilotLine( rt.huntSummary(), news );
-			this.peer.send( JSON.stringify( { t: "status", line } ) );
+			this.sendSealed( { t: "status", line } );
 		}
 	}
 

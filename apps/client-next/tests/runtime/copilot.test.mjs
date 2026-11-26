@@ -14,11 +14,48 @@ import { pathToFileURL as sourceFileUrl } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { createCopilot, copilotJson, COPILOT_FIRST_PORT } = await import(
+const { createCopilot, copilotJson, COPILOT_FIRST_PORT, COPILOT_PAIRING_KEY } = await import(
 	sourceFileUrl( "src/engine/runtime/copilot/copilot.ts" ).href
+);
+const { sha256, hmacSha256, toHex, pairingProof, pairingCode, channelKeys, sealText } = await import(
+	sourceFileUrl( "src/engine/runtime/copilot/copilot-pairing.ts" ).href
 );
 
 const IN_WORLD = { phase: "world", revision: 1, character: "AIHunter01" };
+// The pairing code both sides hold, and the nonces of one connection.
+const CODE = "00112233445566778899aabbccddeeff";
+const PAGE_NONCE = "a".repeat( 32 ), MCP_NONCE = "b".repeat( 32 );
+// What Node's crypto (the MCP's side) makes of that connection.
+const MCP_PROOF = "cd040af1511a4a61f80e1c0734124be855239451383fbbcbf2862fa8398f1e57";
+const PAGE_PROOF = "5b428be781741ab5fcf74861699978176a022821c78e47527ee7d0dff14b8025";
+// The connection's keys, and what Node makes of the MCP's first sealed status.
+const KEYS = channelKeys( CODE, PAGE_NONCE, MCP_NONCE, "AIHunter01" );
+const MCP_KEY = "24e074cfc789096b590dd7cc523ca22bf96727416a019b860de6b41ccde51a05";
+const SEALED_STATUS_HMAC = "332003789f45ea40713355f04600091a8e05815334c0f22746c685a5a15d53b2";
+
+/*
+================
+memoryStorage
+
+The browser's storage, in memory; paired holds the code for AIHunter01.
+================
+*/
+function memoryStorage( paired = true ) {
+	const items = new Map( paired ? [ [ COPILOT_PAIRING_KEY, JSON.stringify( { aihunter01: CODE } ) ] ] : [] );
+	return {
+		items,
+		getItem: key => items.get( key ) ?? null,
+		setItem: ( key, value ) => items.set( key, value )
+	};
+}
+
+function pairedCopilot( sockets, storage = memoryStorage() ) {
+	return createCopilot( sockets.open, storage, () => PAGE_NONCE );
+}
+
+function welcomeMessage( proof = MCP_PROOF ) {
+	return { data: JSON.stringify( { t: "welcome", v: 2, nonce: MCP_NONCE, proof } ) };
+}
 
 /*
 ================
@@ -32,16 +69,30 @@ function scriptedSockets() {
 	const open = url => {
 		/** @type {any[]} */
 		const sent = [];
+		/** @type {any[]} */
+		const envelopes = [];
+		// What the MCP side sends after welcome, sealed in order.
+		let mcpSeq = 0;
 		const socket = {
 			url,
 			sent,
+			envelopes,
+			mcpSays( message ) {
+				this.onmessage( { data: sealText( KEYS.mcp, ++mcpSeq, JSON.stringify( message ) ) } );
+			},
 			closed: false,
+			/** @type {any} */
 			onopen: null,
+			/** @type {any} */
 			onmessage: null,
+			/** @type {any} */
 			onclose: null,
+			/** @type {any} */
 			onerror: null,
 			send( data ) {
-				this.sent.push( JSON.parse( data ) );
+				const outer = JSON.parse( data );
+				envelopes.push( outer );
+				this.sent.push( typeof outer.m === "string" ? JSON.parse( outer.m ) : outer );
 			},
 			close() {
 				this.closed = true;
@@ -61,7 +112,7 @@ A co-pilot already in the world and welcomed by the MCP on the first port.
 ================
 */
 function welcomed( sockets ) {
-	const copilot = createCopilot( sockets.open );
+	const copilot = pairedCopilot( sockets );
 	copilot.setEnabled( true );
 	copilot.observeSession( IN_WORLD );
 	copilot.observeWorld( {
@@ -88,14 +139,14 @@ function welcomed( sockets ) {
 	const socket = sockets.opened[0];
 	socket.onopen();
 	copilot.frame( 1 );
-	socket.onmessage( { data: JSON.stringify( { t: "welcome" } ) } );
+	socket.onmessage( welcomeMessage() );
 	copilot.frame( 2 );
 	return { copilot, socket };
 }
 
 test("off, or out of the world, the co-pilot opens nothing and shows nothing", () => {
 	const sockets = scriptedSockets();
-	const copilot = createCopilot( sockets.open );
+	const copilot = pairedCopilot( sockets );
 	copilot.observeSession( IN_WORLD );
 	assert.deepEqual( copilot.frame( 0 ), [] );
 	assert.equal( copilot.view().mode, "off" );
@@ -108,7 +159,7 @@ test("off, or out of the world, the co-pilot opens nothing and shows nothing", (
 
 test("in the world it looks for the MCP on loopback and says which character it plays", () => {
 	const sockets = scriptedSockets();
-	const copilot = createCopilot( sockets.open );
+	const copilot = pairedCopilot( sockets );
 	copilot.setEnabled( true );
 	copilot.observeSession( IN_WORLD );
 	copilot.frame( 0 );
@@ -116,12 +167,12 @@ test("in the world it looks for the MCP on loopback and says which character it 
 	assert.equal( copilot.view().mode, "searching" );
 	sockets.opened[0].onopen();
 	copilot.frame( 1 );
-	assert.deepEqual( sockets.opened[0].sent[0], { t: "hello", v: 1, character: "AIHunter01" } );
+	assert.deepEqual( sockets.opened[0].sent[0], { t: "hello", v: 2, character: "AIHunter01", nonce: PAGE_NONCE } );
 });
 
 test("a port that refuses the character moves the search to the next port", () => {
 	const sockets = scriptedSockets();
-	const copilot = createCopilot( sockets.open );
+	const copilot = pairedCopilot( sockets );
 	copilot.setEnabled( true );
 	copilot.observeSession( IN_WORLD );
 	copilot.frame( 0 );
@@ -136,6 +187,9 @@ test("a port that refuses the character moves the search to the next port", () =
 test("once welcomed it sends a whole snapshot, then the world as it changes", () => {
 	const sockets = scriptedSockets();
 	const { copilot, socket } = welcomed( sockets );
+	// It proves the code back before the snapshot.
+	assert.deepEqual( socket.sent.slice( 1, 3 ).map( m => m.t ), [ "auth", "snapshot" ] );
+	assert.equal( socket.sent[1].proof, PAGE_PROOF );
 	const snapshot = socket.sent.find( m => m.t === "snapshot" );
 	assert.equal( snapshot.entities.length, 1 );
 	assert.equal( snapshot.gameplay.localGid, 5 );
@@ -155,13 +209,13 @@ test("once welcomed it sends a whole snapshot, then the world as it changes", ()
 test("the AI's commands pass only from the allowlist, and never while the player plays", () => {
 	const sockets = scriptedSockets();
 	const { copilot, socket } = welcomed( sockets );
-	socket.onmessage( { data: JSON.stringify( { t: "command", command: { kind: "attack", gid: 7 } } ) } );
-	socket.onmessage( { data: JSON.stringify( { t: "command", command: { kind: "gold-drop", amount: 5 } } ) } );
+	socket.mcpSays( { t: "command", command: { kind: "attack", gid: 7 } } );
+	socket.mcpSays( { t: "command", command: { kind: "gold-drop", amount: 5 } } );
 	assert.deepEqual( copilot.frame( 600 ), [ { kind: "attack", gid: 7 } ] );
 	copilot.toggleControl();
 	assert.equal( copilot.view().mode, "player" );
 	assert.deepEqual( socket.sent.at( -1 ), { t: "control", ai: false } );
-	socket.onmessage( { data: JSON.stringify( { t: "command", command: { kind: "attack", gid: 7 } } ) } );
+	socket.mcpSays( { t: "command", command: { kind: "attack", gid: 7 } } );
 	assert.deepEqual( copilot.frame( 700 ), [] );
 	copilot.toggleControl();
 	assert.equal( copilot.view().mode, "ai" );
@@ -223,7 +277,89 @@ test("each command is rebuilt from what its kind allows; the rest never reaches 
 	} );
 });
 
-test("what is sent carries no byte arrays and no GM catalogue", () => {
-	const text = copilotJson( { a: new Uint8Array( 4 ), gmCatalog: [ 1, 2 ], b: 1 } );
+test("SHA-256 and HMAC match the published vectors", () => {
+	assert.equal(
+		toHex( sha256( new TextEncoder().encode( "abc" ) ) ),
+		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	);
+	assert.equal(
+		toHex( sha256( new TextEncoder().encode( "a".repeat( 1000 ) ) ) ),
+		"41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+	);
+	// RFC 4231 test case 2.
+	assert.equal(
+		toHex(
+			hmacSha256( new TextEncoder().encode( "Jefe" ), new TextEncoder().encode( "what do ya want for nothing?" ) )
+		),
+		"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+	);
+	assert.equal( pairingProof( CODE, "mcp", PAGE_NONCE, MCP_NONCE, "AIHunter01" ), MCP_PROOF );
+	assert.equal( toHex( KEYS.mcp ), MCP_KEY );
+	assert.equal(
+		JSON.parse( sealText( KEYS.mcp, 1, JSON.stringify( { t: "status", line: "x" } ) ) ).h,
+		SEALED_STATUS_HMAC
+	);
+	assert.equal( pairingCode( "0011-2233-4455-6677-8899-AABB-CCDD-EEFF" ), CODE );
+	assert.equal( pairingCode( "not a code" ), null );
+});
+
+test("unpaired, it asks for the code and opens no socket; a pasted code starts the search", () => {
+	const sockets = scriptedSockets();
+	const storage = memoryStorage( false );
+	const copilot = pairedCopilot( sockets, storage );
+	copilot.setEnabled( true );
+	copilot.observeSession( IN_WORLD );
+	copilot.frame( 0 );
+	assert.equal( copilot.view().mode, "unpaired" );
+	assert.equal( sockets.opened.length, 0 );
+	copilot.pair( "hello" );
+	assert.match( copilot.view().line, /not a pairing code/ );
+	copilot.pair( "0011 2233 4455 6677 8899 aabb ccdd eeff" );
+	assert.deepEqual( JSON.parse( storage.items.get( COPILOT_PAIRING_KEY ) ?? "{}" ), { aihunter01: CODE } );
+	copilot.frame( 10 );
+	assert.equal( copilot.view().mode, "searching" );
+	assert.equal( sockets.opened.length, 1 );
+});
+
+test("an MCP that cannot prove the code gets nothing: no snapshot, no commands", () => {
+	const sockets = scriptedSockets();
+	const copilot = pairedCopilot( sockets );
+	copilot.setEnabled( true );
+	copilot.observeSession( IN_WORLD );
+	copilot.frame( 0 );
+	const squatter = sockets.opened[0];
+	squatter.onopen();
+	copilot.frame( 1 );
+	squatter.onmessage( welcomeMessage( "0".repeat( 64 ) ) );
+	squatter.onmessage( { data: JSON.stringify( { t: "command", command: { kind: "attack", gid: 7 } } ) } );
+	assert.deepEqual( copilot.frame( 2 ), [] );
+	assert.equal( squatter.closed, true );
+	assert.deepEqual( squatter.sent.map( m => m.t ), [ "hello" ] );
+	assert.equal( copilot.view().mode, "searching" );
+	assert.match( copilot.view().line, /did not prove/ );
+	// New code forgets the stored one and asks again.
+	copilot.unpair();
+	assert.equal( copilot.view().mode, "unpaired" );
+});
+
+test("after the proof every message is sealed; one that fails its seal ends the link", () => {
+	const sockets = scriptedSockets();
+	const { copilot, socket } = welcomed( sockets );
+	// What this window sends after auth is sealed under its own key, in sequence.
+	const sealed = socket.envelopes.slice( 2 );
+	assert.deepEqual( sealed.map( e => e.s ), sealed.map( ( _e, i ) => i + 1 ) );
+	assert.ok( sealed.every( e => typeof e.h === "string" && e.h.length === 64 ) );
+	socket.mcpSays( { t: "status", line: "Hunting" } );
+	copilot.frame( 3 );
+	assert.equal( copilot.view().line, "Hunting" );
+	// A relay that inserts a plain command, or replays a sealed one, is cut off.
+	socket.onmessage( { data: JSON.stringify( { t: "command", command: { kind: "attack", gid: 7 } } ) } );
+	assert.deepEqual( copilot.frame( 4 ), [] );
+	assert.equal( socket.closed, true );
+	assert.equal( copilot.view().mode, "searching" );
+});
+
+test("what is sent carries no byte arrays and neither the GM nor the skill catalogue", () => {
+	const text = copilotJson( { a: new Uint8Array( 4 ), gmCatalog: [ 1, 2 ], skillCatalog: [ { id: 1 } ], b: 1 } );
 	assert.deepEqual( JSON.parse( text ), { b: 1 } );
 });
