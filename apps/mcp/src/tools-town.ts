@@ -187,7 +187,9 @@ export function registerTownTools( ctx: Ctx ) {
 			description:
 				"Walk to the nearest NPC called `npc` (e.g. Herbalist), buy `quantity` of `item`, and, if a hunt was running, walk back and resume it. Runs in the background; task-done or task-failed reports the result.",
 			inputSchema: {
-				item: z.string().describe( 'Part of the item name, e.g. "Vigor Recovery Herb"' ),
+				item: z.string().describe(
+					'Part of the item name, e.g. "Vigor Recovery Herb"; or "hp-potion" / "mp-potion" for the cheapest potion of that kind the shop sells'
+				),
 				quantity: z.number().int().positive().max( 500 ).default( 20 ),
 				npc: z.string().default( "Herbalist" )
 			}

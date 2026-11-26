@@ -63,6 +63,12 @@ const FOLLOW_SLACK = 2;
 // A hunt that starts (or drifts) farther than this outside its area walks
 // back along a server route first, as a task.
 const APPROACH_SLACK = 30;
+// Leaving for a hunt with fewer HP potions than this, the character
+// first buys some at the Herbalist: a player stocks up before leaving
+// town, not after walking out (the playbook's restock rule, when it has
+// one, says what and how many).
+const LEAVE_TOWN_MIN_POTIONS = 5;
+const LEAVE_TOWN_DEFAULT = { npc: "Herbalist", item: "hp-potion", quantity: 20 } as const;
 // The server shows a character only the monsters in its neighbouring
 // interest blocks, which can be as little as ~60 units in some
 // directions. A hunt that sees nothing patrols its area to find more.
@@ -161,6 +167,9 @@ export class Runtime {
 	private readonly client: HeadlessClient;
 	private readonly holds = new Set<string>();
 	private resumePlan: HuntPlan | null = null;
+	// The automatic attack rotation and the learned skills it was built from.
+	private autoRotation: readonly number[] = [];
+	private autoRotationKey = "";
 
 	constructor( private readonly deps: RuntimeDeps ) {
 		this.client = deps.client;
@@ -288,9 +297,20 @@ export class Runtime {
 		if ( approach && here && distance( here, plan.center ) > plan.radius + APPROACH_SLACK ) {
 			this.lastPlan = plan;
 			this.save();
+			const stock = this.leaveTownStock();
 			this.runTask(
-				"walk to the hunting area",
+				stock ? "stock up on potions, then walk to the hunting area" : "walk to the hunting area",
 				async () => {
+					if ( stock ) {
+						const bought = await restock(
+							this.client,
+							this.deps.nav,
+							stock.npc,
+							stock.item,
+							stock.quantity
+						);
+						this.client.note( "task", bought );
+					}
 					const r = await walkTo( this.client, this.deps.nav, plan.center, TRIP_TIMEOUT_MS );
 					if ( !r.arrived ) {
 						throw new Error(
@@ -346,6 +366,55 @@ export class Runtime {
 
 	hunting(): boolean {
 		return this.hunt !== null;
+	}
+
+	/*
+	================
+	leaveTownStock
+
+	What to buy before walking out to a hunt: nothing with enough HP
+	potions; otherwise the playbook's own restock (its NPC, item and
+	quantity), or the cheapest HP potion the Herbalist sells.
+	================
+	*/
+	private leaveTownStock(): { npc: string; item: string; quantity: number; } | null {
+		if ( potionCount( this.client, "hp" ) >= LEAVE_TOWN_MIN_POTIONS ) return null;
+		for ( const rule of this.rules ) {
+			const act = rule.do;
+			if ( rule.enabled !== false && act.action === "restock" ) {
+				return { npc: act.npc, item: act.item, quantity: act.quantity };
+			}
+		}
+		return { ...LEAVE_TOWN_DEFAULT };
+	}
+
+	/*
+	================
+	attackSkills
+
+	The hunt's rotation: the plan's own list, or, when it names none,
+	every learned attack skill (an active, trainable skill cast at a
+	target), the highest level first. Reflexes are the runtime's (owner,
+	2026-11-27): a hunt does not fall back to bare normal attacks while the
+	character knows better. Rebuilt only when the learned skills change.
+	================
+	*/
+	attackSkills( plan: HuntPlan ): readonly number[] {
+		if ( plan.skills.length ) return plan.skills;
+		const g = this.client.gameplay;
+		const learned = g?.skills ?? [];
+		const key = learned.join( "," );
+		if ( key === this.autoRotationKey ) return this.autoRotation;
+		const known = new Set( learned );
+		this.autoRotation = (g?.skillCatalog ?? [])
+			.filter( s =>
+				known.has( s.id ) && s.trainable && !s.passive && s.targetRequired && !s.targetSelf &&
+				!s.groundTarget
+			)
+			.sort( ( a, b ) => b.level - a.level )
+			.map( s => s.id );
+		this.autoRotationKey = key;
+		return this.autoRotation;
 	}
 
 	huntSummary(): string {
@@ -748,7 +817,7 @@ export class Runtime {
 		}
 
 		if ( now - h.lastCastAt > CAST_GAP_MS ) {
-			const skill = this.readySkill( h.plan.skills );
+			const skill = this.readySkill( this.attackSkills( h.plan ) );
 			if ( skill !== undefined ) {
 				c.command( { kind: "skill", skillId: skill, gid: target.gid } );
 				h.lastCastAt = now;

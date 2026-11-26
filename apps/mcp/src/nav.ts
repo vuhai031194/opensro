@@ -24,11 +24,37 @@ import { fromWorld, toWorld, type WirePose, type WorldPoint } from "./geo";
 
 const ARRIVE = 2.5;
 const POLL_MS = 250;
+// A click that gets no closer to its end for this long has stalled. The
+// mover's "moving" flag is not trusted on its own: a walker pressed
+// against a wall or a crowd can report moving without going anywhere.
 const STALL_MS = 1500;
+const STUCK_MOVING_MS = 4000;
+// Closer than this by a poll counts as progress (map units).
+const PROGRESS_STEP = 0.3;
 // A walker hit by a monster or brushing a crowd stops for a moment; it
-// replans from where it stands after a short pause.
+// replans from where it stands after a short pause. Only stalls that
+// bring it no nearer the goal count against the walk: a long trip with a
+// few bumps along the way still arrives.
 const MAX_REPLANS = 6;
 const STALL_PAUSE_MS = 1000;
+const REPLAN_PROGRESS = 8;
+// After two stalls in a row, a short step aside before the next plan:
+// what a player does when the character rubs along a wall or a gate post.
+const SIDESTEP = 5;
+// A click often ends a few units short of where it was aimed. Once the
+// walker has started, standing still this long means the click is over;
+// the next one is aimed from wherever it ended.
+const CLICK_END_MS = 500;
+// A click that gained less than this toward the leg end made no headway.
+const CLICK_HEADWAY = 2;
+// The headless mover's pose is published when a click starts and ends,
+// not along the way: a walker that reports moving is trusted for as long
+// as the click should take at its run speed (region units a second; 50 is
+// a player's), and a margin beyond.
+const DEFAULT_RUN_SPEED = 50;
+const REGION_UNITS_PER_MAP_UNIT = 10;
+const CLICK_TIME_MARGIN = 1.5;
+const CLICK_TIME_SLACK_MS = 1500;
 // Where a leg ends on an NPC, the click moves this far aside (map units).
 const NPC_NUDGES = [ 3, 4.5 ];
 // A click carries the mover at most 25 map units (measured on the live
@@ -176,13 +202,20 @@ export async function walkTo(
 		const blind = await walkBlind( c, goal, deadline );
 		return { ...blind, note: "no route service: walked blind" };
 	}
-	let legs = 0;
-	for ( let plan = 0; plan <= MAX_REPLANS; plan++ ) {
+	let legs = 0, stalls = 0, plans = 0;
+	let nearest = Infinity;
+	while ( stalls <= MAX_REPLANS && Date.now() < deadline ) {
 		const here = c.localPosition();
 		if ( !here ) throw new Error( "Own position is not known." );
-		if ( Math.hypot( goal.x - here.point.x, goal.y - here.point.y ) <= ARRIVE ) {
+		const left = Math.hypot( goal.x - here.point.x, goal.y - here.point.y );
+		if ( left <= ARRIVE ) {
 			return { arrived: true, blocked: false, at: here.point, legs };
 		}
+		// Nearer the goal than ever before: the stalls so far were bumps.
+		if ( left < nearest - REPLAN_PROGRESS ) stalls = 0;
+		nearest = Math.min( nearest, left );
+		if ( stalls >= 2 ) await sidestep( c, goal, stalls, deadline );
+		const plan = plans++;
 		const target = fromWorld( goal.x, goal.y, here.height );
 		const ground = await nav.ask( { op: "height", at: navPose( target ) } );
 		const to = { ...navPose( target ), y: ground.ok && ground.height !== undefined ? ground.height : here.height };
@@ -207,7 +240,8 @@ export async function walkTo(
 			const reached = await walkSegments(
 				c,
 				{ regionId: leg.region, x: leg.x, y: leg.y, z: leg.z, angle: 0 },
-				deadline
+				deadline,
+				nav
 			);
 			legs++;
 			trace(
@@ -220,6 +254,7 @@ export async function walkTo(
 			);
 			if ( !reached ) {
 				stalled = true;
+				stalls++;
 				await sleep( STALL_PAUSE_MS );
 				break;
 			}
@@ -229,62 +264,149 @@ export async function walkTo(
 			return { arrived: true, blocked: false, at, legs };
 		}
 	}
-	return {
-		arrived: false,
-		blocked: true,
-		at: c.localPosition()?.point ?? { x: goal.x, y: goal.y, dungeon: false },
-		legs,
-		note: "kept getting stuck"
-	};
+	const at = c.localPosition()?.point ?? { x: goal.x, y: goal.y, dungeon: false };
+	if ( Date.now() >= deadline ) return { arrived: false, blocked: false, at, legs };
+	return { arrived: false, blocked: true, at, legs, note: "kept getting stuck" };
+}
+
+/*
+================
+sidestep
+
+A short click to one side of the line to the goal, alternating sides
+by attempt; the next plan starts from wherever it ends.
+================
+*/
+async function sidestep( c: HeadlessClient, goal: { x: number; y: number; }, attempt: number, deadline: number ) {
+	const here = c.localPosition();
+	if ( !here ) return;
+	const heading = Math.atan2( goal.y - here.point.y, goal.x - here.point.x );
+	const side = heading + (attempt % 2 === 0 ? Math.PI / 2 : -Math.PI / 2);
+	const aside = fromWorld(
+		here.point.x + Math.cos( side ) * SIDESTEP,
+		here.point.y + Math.sin( side ) * SIDESTEP,
+		here.height
+	);
+	trace( "sidestep", attempt, "from", here.wire, "to", aside );
+	await walkLeg( c, aside, Math.min( deadline, Date.now() + STUCK_MOVING_MS ) );
 }
 
 /*
 ================
 walkSegments
 
-One straight leg as clicks of at most MAX_CLICK; points on a chord the
-server's clip passed are reachable, and the height is interpolated.
+One straight leg as clicks of at most MAX_CLICK, each aimed one click
+ahead of where the last one ended, measured along the leg's chord: a
+click that stops a few units short still counts as headway, and only a
+click that gains nothing ends the leg as stalled. Points on a chord the
+server's clip passed are reachable; their height comes from the route
+service where there is one (an interpolated height can be off the ground
+the walker stands on).
 ================
 */
-async function walkSegments( c: HeadlessClient, leg: WirePose, deadline: number ): Promise<boolean> {
-	const start = c.localPosition();
-	if ( !start ) return false;
+async function walkSegments(
+	c: HeadlessClient,
+	leg: WirePose,
+	deadline: number,
+	nav: NavQuery | null = null
+): Promise<boolean> {
 	const end = toWorld( leg.regionId, leg.x, leg.z );
-	const span = Math.hypot( end.x - start.point.x, end.y - start.point.y );
-	const clicks = Math.max( 1, Math.ceil( span / MAX_CLICK ) );
-	for ( let i = 1; i < clicks; i++ ) {
-		const t = i / clicks;
-		const mid = fromWorld(
-			start.point.x + (end.x - start.point.x) * t,
-			start.point.y + (end.y - start.point.y) * t,
-			start.height + (leg.y - start.height) * t
-		);
-		if ( !await walkLeg( c, mid, deadline ) ) return false;
+	const from = c.localPosition();
+	if ( !from ) return false;
+	const start = from.point, startHeight = from.height;
+	const length = Math.hypot( end.x - start.x, end.y - start.y );
+	while ( Date.now() <= deadline ) {
+		const here = c.localPosition();
+		if ( !here ) return false;
+		const before = Math.hypot( end.x - here.point.x, end.y - here.point.y );
+		if ( before <= ARRIVE ) return true;
+		let aim = leg;
+		if ( before > MAX_CLICK && length > 0 ) {
+			// Aim at the chord the route service passed, a click ahead of
+			// where the walker stands along it: a click that ended a little
+			// aside does not lead the next one off the checked line.
+			const along =
+				((here.point.x - start.x) * (end.x - start.x) + (here.point.y - start.y) * (end.y - start.y)) /
+				(length * length);
+			const t = Math.min( 1, Math.max( 0, along ) + MAX_CLICK / length );
+			aim = fromWorld(
+				start.x + (end.x - start.x) * t,
+				start.y + (end.y - start.y) * t,
+				startHeight + (leg.y - startHeight) * t
+			);
+			if ( t < 1 && nav?.available() ) {
+				const ground = await nav.ask( { op: "height", at: navPose( aim ) } );
+				if ( ground.ok && ground.height !== undefined ) aim = { ...aim, y: ground.height };
+			}
+			if ( t >= 1 ) aim = leg;
+		}
+		if ( await walkLeg( c, aim, deadline ) ) continue;
+		const now = c.localPosition();
+		if ( !now ) return false;
+		const after = Math.hypot( end.x - now.point.x, end.y - now.point.y );
+		if ( after <= ARRIVE ) return true;
+		if ( before - after < CLICK_HEADWAY ) return false;
 	}
-	return walkLeg( c, leg, deadline );
+	return false;
 }
 
 /*
 ================
 walkLeg
 
-One click toward a leg end; true on arrival, false on a stall.
+One click toward a point; true on arrival, false when the click is over
+short of it. Progress is distance gained toward the point. Before the
+walker has moved, it gets STALL_MS to start; once it has, standing still
+for CLICK_END_MS ends the click. A walker that reports moving but gets
+no nearer for longer than the click should take is pressed against
+something.
 ================
 */
 async function walkLeg( c: HeadlessClient, aimed: WirePose, deadline: number ): Promise<boolean> {
 	const leg = clickable( c, aimed );
 	const end = toWorld( leg.regionId, leg.x, leg.z );
 	c.command( { kind: "move", destination: leg } );
-	let last = c.localPosition()?.point, lastMoveAt = Date.now();
+	const start = c.localPosition()?.point;
+	let best = start ? Math.hypot( end.x - start.x, end.y - start.y ) : Infinity, bestAt = Date.now();
+	let started = false;
+	const speed = (c.localEntity()?.runSpeed || DEFAULT_RUN_SPEED) / REGION_UNITS_PER_MAP_UNIT;
+	const movingLimit = Math.max(
+		STUCK_MOVING_MS,
+		(best / speed) * 1000 * CLICK_TIME_MARGIN + CLICK_TIME_SLACK_MS
+	);
 	for ( ;; ) {
 		await sleep( POLL_MS );
 		const now = c.localPosition();
-		if ( !now ) return false;
-		if ( Math.hypot( end.x - now.point.x, end.y - now.point.y ) <= ARRIVE ) return true;
-		if ( !last || Math.hypot( now.point.x - last.x, now.point.y - last.y ) > 0.3 ) {
-			last = now.point;
-			lastMoveAt = Date.now();
-		} else if ( Date.now() - lastMoveAt > STALL_MS && !c.gameplay?.moving ) return false;
+		if ( !now ) {
+			trace( "leg lost the own position" );
+			return false;
+		}
+		const left = Math.hypot( end.x - now.point.x, end.y - now.point.y );
+		if ( left <= ARRIVE ) return true;
+		if ( left < best - PROGRESS_STEP ) {
+			best = left;
+			bestAt = Date.now();
+			started = true;
+		}
+		const idle = Date.now() - bestAt, moving = c.gameplay?.moving === true;
+		const limit = moving ? movingLimit : started ? CLICK_END_MS : STALL_MS;
+		if ( idle > limit ) {
+			const me = c.localEntity();
+			trace( "click over", {
+				left: Math.round( left * 10 ) / 10,
+				idleMs: idle,
+				moving,
+				at: now.wire,
+				runSpeed: me?.runSpeed,
+				walkSpeed: me?.walkSpeed,
+				mode: me?.movementMode,
+				path: me?.movementPath ?
+					{ durationMs: me.movementPath.durationMs, startedAtMs: me.movementPath.startedAtMs } :
+					null,
+				simMs: c.simTimeMs
+			} );
+			return false;
+		}
 		if ( Date.now() > deadline ) return false;
 	}
 }

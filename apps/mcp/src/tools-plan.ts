@@ -180,7 +180,9 @@ export function registerPlanTools( ctx: Ctx ) {
 			rt.startHunt( plan );
 			return ok(
 				`Hunting within ${a.radius} of ${fmtPoint( center )} with ${
-					skills.length ? `skills [${skills.join( ", " )}]` : "normal attacks"
+					skills.length ?
+						`skills [${skills.join( ", " )}]` :
+						"your learned attack skills (chosen automatically)"
 				}${
 					buffs.length ?
 						`, buffs [${buffs.join( ", " )}]` :

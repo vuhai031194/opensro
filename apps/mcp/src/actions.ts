@@ -37,6 +37,11 @@ const SHOP_GOODS_MS = 4000;
 
 const HP_POTION = /(_HP_(S)?POTION|_ALL_(S)?POTION|_ALL_HERB|HP_RECOVER)/;
 const MP_POTION = /(_MP_(S)?POTION|_ALL_(S)?POTION|_ALL_HERB|MP_RECOVER)/;
+// Item queries by kind rather than by name: the cheapest potion of that
+// kind the open shop sells. Names and codenames differ between game
+// versions (on the VSRO base the Herbalist's first herb is the all-round
+// ITEM_ETC_ALL_POTION_01), the kind does not.
+export const POTION_KINDS: Readonly<Record<string, RegExp>> = { "hp-potion": HP_POTION, "mp-potion": MP_POTION };
 
 export function services( bits: number ): string[] {
 	return NPC_SERVICES.filter( ( [bit] ) => (bits & bit) !== 0 ).map( ( [, name] ) => name );
@@ -262,8 +267,13 @@ export async function buy(
 	const shop = c.gameplay?.shop;
 	if ( !shop ) throw new Error( "No shop open." );
 	const wanted = (query.name ?? "").toLowerCase();
+	const kind = POTION_KINDS[wanted];
 	const offer = query.tab !== undefined && query.slot !== undefined ?
 		shop.offers.find( o => o.tab === query.tab && o.slot === query.slot ) :
+		kind ?
+		shop.offers.filter( o => kind.test( codenameForRef( o.refObjId ) ?? "" ) ).sort( ( a, b ) =>
+			Number( a.price ) - Number( b.price )
+		)[0] :
 		shop.offers.find( o => searchKey( offerName( o ), codenameForRef( o.refObjId ) ).includes( wanted ) );
 	if ( !offer ) throw new Error( `This shop does not sell "${query.name ?? `${query.tab}:${query.slot}`}".` );
 	const goldStart = Number( c.gameplay?.progression?.gold ?? 0 );
