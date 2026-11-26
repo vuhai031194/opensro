@@ -132,6 +132,28 @@ func (pacer *Keyed) Take(key string) (bool, time.Duration) {
 
 /*
 ================
+Return
+
+Gives back one token a Take spent, for a caller that charges only work
+that succeeded (registration's whole-Agent ceiling charges a created
+account, not a refused one). Never above Burst; a bucket evicted since
+the Take is already full again, so there is nothing to return.
+================
+*/
+func (pacer *Keyed) Return(key string) {
+	pacer.mu.Lock()
+	defer pacer.mu.Unlock()
+
+	current, exists := pacer.buckets[key]
+	if !exists {
+		return
+	}
+	current.tokens = min(pacer.config.Burst, current.tokens+1)
+	pacer.buckets[key] = current
+}
+
+/*
+================
 evictOldestLocked
 
 (pacer.mu held.) Forgets the least recently seen bucket. A linear scan:

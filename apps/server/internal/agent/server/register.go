@@ -23,7 +23,8 @@ the native login edit accepts and a player can retype on any keyboard.
 The shape is checked before the per-address allowance is spent, so a
 typo costs nothing; the allowance then bounds what a client learns about
 taken ids and how much bcrypt work it can cause. A whole-Agent ceiling
-behind it bounds a client that rotates its address key.
+behind it bounds a client that rotates its address key; it charges only
+created accounts, so refused attempts cannot lock everyone out.
 
 ===========================================================================
 */
@@ -201,6 +202,16 @@ func (server *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusTooManyRequests, registerCodeLimited, "Registrations are paused for a moment. Try again later.")
 		return
 	}
+	// The ceiling charges created accounts only: a refused create (a taken
+	// id, a busy server, a store error) gives its token back, so a client
+	// rotating addresses cannot drain everyone's allowance without
+	// creating the accounts the ceiling exists to bound.
+	created := false
+	defer func() {
+		if !created {
+			server.registerCeiling.Return(registerCeilingKey)
+		}
+	}()
 	// Account creation hashes with bcrypt: it shares the login's slots so
 	// a registration burst can never starve logins of CPU.
 	select {
@@ -226,6 +237,7 @@ func (server *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusInternalServerError, registerCodeInternal, "The account could not be created.")
 		return
 	}
+	created = true
 	server.history.Record(history.Event{
 		Kind:     "account_registered",
 		Category: "expected",

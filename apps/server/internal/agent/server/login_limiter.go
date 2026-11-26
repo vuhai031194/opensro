@@ -70,6 +70,17 @@ func (limiter *loginLimiter) Allow(key string) bool {
 
 /*
 ================
+loginLimiter::Return
+
+Gives back the unit an Allow for the same key spent.
+================
+*/
+func (limiter *loginLimiter) Return(key string) {
+	limiter.keyed.Return(loginClientKey(key))
+}
+
+/*
+================
 loginClientKey
 
 The host of an address, or the address itself when it has no port.

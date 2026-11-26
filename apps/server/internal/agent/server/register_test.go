@@ -181,7 +181,7 @@ TestRegisterPacesPerAddress
 */
 func TestRegisterPacesPerAddress(t *testing.T) {
 	fixture, _ := registerFixture(t, true)
-	for i := 0; i < registerAttemptBurst; i++ {
+	for i := range registerAttemptBurst {
 		// Taken ids spend the allowance as well: they reveal what exists.
 		status, body := registerAnswer(t, fixture, `{"id":"repeat","password":"password1"}`)
 		if status != http.StatusOK {
@@ -196,6 +196,26 @@ func TestRegisterPacesPerAddress(t *testing.T) {
 
 /*
 ================
+spoofedRegister
+
+One registration of id through the loopback edge, claiming the i-th
+address in X-Forwarded-For: a client rotating its per-address key.
+================
+*/
+func spoofedRegister(fixture agentFixture, id string, i int) *httptest.ResponseRecorder {
+	body := fmt.Sprintf(`{"id":%q,"password":"password1"}`, id)
+	request := httptest.NewRequest(http.MethodPost, registerPath, strings.NewReader(body))
+	request.RemoteAddr = "127.0.0.1:40000"
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i%250+1))
+	declareBrowser(request)
+	response := httptest.NewRecorder()
+	fixture.handler.ServeHTTP(response, request)
+	return response
+}
+
+/*
+================
 TestRegisterCeilingBoundsRotatingAddresses
 
 A client behind the loopback edge that rotates its X-Forwarded-For gets
@@ -206,17 +226,9 @@ stops it after registerCeilingBurst accounts.
 func TestRegisterCeilingBoundsRotatingAddresses(t *testing.T) {
 	fixture, accounts := registerFixture(t, true)
 	post := func(i int) *httptest.ResponseRecorder {
-		body := fmt.Sprintf(`{"id":"spoof%03d","password":"password1"}`, i)
-		request := httptest.NewRequest(http.MethodPost, registerPath, strings.NewReader(body))
-		request.RemoteAddr = "127.0.0.1:40000"
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i+1))
-		declareBrowser(request)
-		response := httptest.NewRecorder()
-		fixture.handler.ServeHTTP(response, request)
-		return response
+		return spoofedRegister(fixture, fmt.Sprintf("spoof%03d", i), i)
 	}
-	for i := 0; i < registerCeilingBurst; i++ {
+	for i := range registerCeilingBurst {
 		if response := post(i); response.Code != http.StatusOK {
 			t.Fatalf("registration %d = %d %s", i, response.Code, response.Body.String())
 		}
@@ -228,6 +240,32 @@ func TestRegisterCeilingBoundsRotatingAddresses(t *testing.T) {
 	}
 	if _, err := accounts.Lookup(fmt.Sprintf("spoof%03d", registerCeilingBurst)); err == nil {
 		t.Fatal("the registration past the ceiling created an account")
+	}
+}
+
+/*
+================
+TestRegisterCeilingChargesOnlyCreatedAccounts
+
+Refused creates give the ceiling's token back: a client rotating
+addresses and replaying a taken id, far past the burst, leaves the
+whole Agent's allowance for the next real registration.
+================
+*/
+func TestRegisterCeilingChargesOnlyCreatedAccounts(t *testing.T) {
+	fixture, accounts := registerFixture(t, true)
+	if _, err := accounts.Create(context.Background(), "taken", "password1"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 * registerCeilingBurst {
+		response := spoofedRegister(fixture, "taken", i)
+		if response.Code != http.StatusOK || decodeObject(t, response)["code"] != registerCodeExists {
+			t.Fatalf("taken id %d = %d %s, want %s", i, response.Code, response.Body.String(), registerCodeExists)
+		}
+	}
+	response := spoofedRegister(fixture, "realplayer", 3*registerCeilingBurst)
+	if response.Code != http.StatusOK || decodeObject(t, response)["ok"] != true {
+		t.Fatalf("a real registration after the replays = %d %s", response.Code, response.Body.String())
 	}
 }
 

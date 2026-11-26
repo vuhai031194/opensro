@@ -90,3 +90,40 @@ func TestKeyedForgetsTheOldestKeyAtTheBound(t *testing.T) {
 		t.Fatal("the oldest key kept its empty bucket")
 	}
 }
+
+/*
+================
+TestKeyedReturnGivesBackATakenToken
+
+A returned token is spendable again; returns never lift a bucket past
+Burst, and a key with no bucket has nothing to return.
+================
+*/
+func TestKeyedReturnGivesBackATakenToken(t *testing.T) {
+	clock := &testClock{at: time.Unix(1_000, 0)}
+	pacer := New(Config{Burst: 2, Refill: time.Hour, MaxKeys: 8, Now: clock.now})
+	pacer.Return("unseen")
+	for i := range 2 {
+		if !pacer.Allow("a") {
+			t.Fatalf("call %d refused inside the burst", i)
+		}
+	}
+	if pacer.Allow("a") {
+		t.Fatal("third call allowed past the burst")
+	}
+	pacer.Return("a")
+	if !pacer.Allow("a") {
+		t.Fatal("the returned token is not spendable")
+	}
+	pacer.Return("a")
+	pacer.Return("a")
+	pacer.Return("a")
+	for i := range 2 {
+		if !pacer.Allow("a") {
+			t.Fatalf("call %d refused after returns", i)
+		}
+	}
+	if pacer.Allow("a") {
+		t.Fatal("returns lifted the bucket past Burst")
+	}
+}
