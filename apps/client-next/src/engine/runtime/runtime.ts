@@ -45,6 +45,7 @@ import { createFramePacing } from "./frame-pacing";
 import { createRenderer } from "./renderer/renderer";
 import { createViewer } from "./viewer/viewer";
 import { createSimulationHost } from "./simulation/host";
+import { createCopilot } from "./copilot/copilot";
 import { ARROW_TURN_WORDS_PER_MS } from "@/engine/foundation/gameplay/direction-movement";
 import type { FreeCameraKeys } from "@/engine/foundation/rendering/free-camera";
 import { createLocalMover, type LocalMoverFrame, type LocalMoverWorld } from "./movement/local-mover";
@@ -173,6 +174,9 @@ export function startRuntime(
 		const frameWork = createFrameWork();
 		const framePacing = createFramePacing();
 		const simulation = own( createSimulationHost() );
+		// Port-only, not native: the AI co-pilot reads what the frame polls
+		// and hands back the AI's commands (copilot.ts; Experimental, off).
+		const copilot = own( createCopilot() );
 		// Port-only, not native (#1440; owner 2026-11-21: the default, no
 		// row): the local player's ground-click walk stepped on the main thread.
 		const localMover = createLocalMover();
@@ -409,6 +413,7 @@ export function startRuntime(
 				renderer.experimentalVideo( experimentalVideo( event.value ) );
 				assets.hdTextures( event.value.hdTextures );
 				simulation.session( { kind: "experimental-gameplay", value: experimentalGameplay( event.value ) } );
+				copilot.setEnabled( event.value.aiCopilot );
 			}
 			if ( event.kind === "audio-preferences" ) audio.options( event.value );
 			if ( event.kind === "chat-blocks" ) simulation.session( { kind: "chat-blocks", value: event.value } );
@@ -1137,9 +1142,13 @@ export function startRuntime(
 					return;
 				}
 				const state = simulation.pollSession();
-				if ( state ) sessionState = state;
+				if ( state ) {
+					sessionState = state;
+					copilot.observeSession( state );
+				}
 				const batch = simulation.pollWorld();
 				if ( batch ) {
+					copilot.observeWorld( batch );
 					try {
 						if ( presentation.apply( batch ) ) {
 							// An attempted connection publishes a world clear before admission.
@@ -1181,6 +1190,7 @@ export function startRuntime(
 					workerDebtMs = snapshot.clock?.debtMs ?? 0;
 					latestSequence = snapshot.sequence;
 					simulationTimeMs = snapshot.timeMs;
+					copilot.observeTime( snapshot.timeMs );
 					acceptedInput = snapshot.acceptedInputSequence;
 					// Main-clock milliseconds of simulation time zero: poses carry their
 					// simulation time, and presentation needs it on the frame clock.
@@ -1497,6 +1507,9 @@ export function startRuntime(
 				const releaseRefused = sessionState?.releaseOutdated === true;
 				releaseWatch.step( now, phaseTrigger || visibleAgain, releaseRefused );
 				platform.presentUpdate( releaseNotice( releaseWatch.newerAvailable(), releaseRefused ) );
+				if ( platform.takeCopilotToggle() ) copilot.toggleControl();
+				for ( const command of copilot.frame( now ) ) simulation.session( { kind: "gameplay", command } );
+				platform.presentCopilot( copilot.view() );
 				markStage( "ui" );
 				renderer.setDamageText( characters.damageText() );
 				// Hidden maintenance still acknowledges every ordered publication, but

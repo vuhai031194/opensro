@@ -20,6 +20,9 @@ Environment:
 	SRO_TLS_INSECURE     1 = accept a self-signed LAN certificate
 	SRO_AI_NAME_PREFIX   prefix for characters the AI creates
 	SRO_MCP_ALLOW_RAW    raw command kinds to unblock (comma list or "all")
+	SRO_COPILOT          0 = refuse the game window's AI co-pilot (default on)
+	SRO_COPILOT_ORIGINS  more page origins the co-pilot may come from (comma list)
+	SRO_COPILOT_RETURN_S seconds a closed window has before the AI signs back in (default 15)
 
 ===========================================================================
 */
@@ -29,6 +32,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Ctx } from "./context";
+import { Copilot } from "./copilot";
 import { loadNames, type Language } from "./names";
 import { NavQuery } from "./nav";
 import { ChatGuard } from "./policy";
@@ -39,8 +43,10 @@ import { registerPlanTools } from "./tools-plan";
 import { registerTownTools } from "./tools-town";
 import { startWatch, stopWatch } from "./watch";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 const DEFAULT_WATCH_PORT = 7788;
+const DEFAULT_ORIGIN = "http://127.0.0.1:5180";
+const DEFAULT_RETURN_S = 15;
 
 // Filled in by tools/build.mjs from the repository's path owners: the
 // server game-data projection (textdata for names, world-authority for
@@ -95,6 +101,12 @@ const ctx: Ctx = {
 	watchUrl: ""
 };
 
+const copilot = env.SRO_COPILOT === "0" ? null : new Copilot( ctx, {
+	gameOrigin: env.SRO_ORIGIN ?? DEFAULT_ORIGIN,
+	extraOrigins: (env.SRO_COPILOT_ORIGINS ?? "").split( "," ).map( o => o.trim() ).filter( Boolean ),
+	returnGraceMs: Math.max( 1, Number( env.SRO_COPILOT_RETURN_S ?? DEFAULT_RETURN_S ) || DEFAULT_RETURN_S ) * 1000
+} );
+
 registerCoreTools( ctx );
 registerActionTools( ctx );
 registerTownTools( ctx );
@@ -106,10 +118,15 @@ main
 ================
 */
 async function main() {
-	ctx.watchUrl = await startWatch( ctx, Number( env.SRO_WATCH_PORT ?? DEFAULT_WATCH_PORT ) );
+	ctx.watchUrl = await startWatch(
+		ctx,
+		Number( env.SRO_WATCH_PORT ?? DEFAULT_WATCH_PORT ),
+		copilot ? ( req, socket, head, port ) => copilot.upgrade( req, socket, head, port ) : undefined
+	);
+	if ( ctx.watchUrl ) copilot?.start();
 	await server.connect( new StdioServerTransport() );
 	console.error(
-		`[sro-mcp] Silkroad MCP ${VERSION} ready on stdio (origin ${env.SRO_ORIGIN ?? "http://127.0.0.1:5180"})${
+		`[sro-mcp] Silkroad MCP ${VERSION} ready on stdio (origin ${env.SRO_ORIGIN ?? DEFAULT_ORIGIN})${
 			ctx.watchUrl ? `; watch at ${ctx.watchUrl}` : ""
 		}`
 	);
@@ -122,6 +139,7 @@ async function main() {
 			console.error( `[sro-mcp] ${await leave( ctx )}` );
 		} finally {
 			nav.stop();
+			copilot?.stop();
 			stopWatch();
 			process.exit( 0 );
 		}

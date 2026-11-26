@@ -32,11 +32,14 @@ export async function leave( ctx: Ctx ): Promise<string> {
 	const { client, runtime } = ctx.session;
 	if ( !client ) return "Not connected.";
 	runtime?.stop();
+	// In the player's window the character stays theirs: only the AI lets go.
+	const inWindow = client.link === "window";
 	let clean = true;
 	if ( client.inWorld() ) clean = await client.leaveWorld();
 	client.dispose();
 	ctx.session.client = null;
 	ctx.session.runtime = null;
+	if ( inWindow ) return "The AI let go of the character; the player keeps it in their game window.";
 	return clean ? "Logged out." : "Logout did not finish in time; the character may linger in the world for a while.";
 }
 

@@ -8,9 +8,13 @@ that shows what it is doing: bars, a radar of what is around it, the
 current behaviour, playbook and goals, and the event stream. Read only:
 the page cannot command the character.
 
+The same port carries the AI co-pilot's WebSocket (copilot.ts): the
+player's game window connects to it to let the AI play there.
+
 ===========================================================================
 */
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { Duplex } from "node:stream";
 import { potionCount, potionSlot } from "./actions";
 import { experiencePercent, type Ctx } from "./context";
 import { distance } from "./geo";
@@ -33,6 +37,7 @@ function watchState( ctx: Ctx ) {
 		return {
 			connected: false,
 			phase: c?.session?.phase ?? "not connected",
+			presence: c?.presence ?? "",
 			events: c ? c.eventsSince( 0 ).slice( -EVENT_ROWS ) : []
 		};
 	}
@@ -57,6 +62,7 @@ function watchState( ctx: Ctx ) {
 	return {
 		connected: true,
 		character: c.session?.character ?? "",
+		presence: c.presence,
 		level: p?.level,
 		expPct: experiencePercent( c ),
 		hp: me?.hp,
@@ -104,9 +110,14 @@ startWatch
 
 Listens on 127.0.0.1, trying a few ports from the configured one.
 Resolves with the page URL, or "" when disabled or no port was free.
+WebSocket upgrades go to upgrade (the co-pilot), or are refused.
 ================
 */
-export async function startWatch( ctx: Ctx, firstPort: number ): Promise<string> {
+export async function startWatch(
+	ctx: Ctx,
+	firstPort: number,
+	upgrade?: ( req: IncomingMessage, socket: Duplex, head: Buffer, port: number ) => void
+): Promise<string> {
 	if ( !firstPort ) return "";
 	let boundPort = 0;
 	const handler = createServer( ( req, res ) => {
@@ -125,6 +136,10 @@ export async function startWatch( ctx: Ctx, firstPort: number ): Promise<string>
 		}
 		res.writeHead( 200, { "content-type": "text/html; charset=utf-8" } );
 		res.end( PAGE );
+	} );
+	handler.on( "upgrade", ( req: IncomingMessage, socket: Duplex, head: Buffer ) => {
+		if ( upgrade ) upgrade( req, socket, head, boundPort );
+		else socket.destroy();
 	} );
 	for ( let port = firstPort; port < firstPort + PORT_TRIES; port++ ) {
 		const bound = await new Promise<boolean>( resolve => {
@@ -235,6 +250,7 @@ canvas { width: 100%; aspect-ratio: 1; display: block; background: radial-gradie
 			<div class="cell"><span>SP / points</span><b id="points">—</b></div>
 		</div>
 		<dl class="kv">
+			<dt>Played</dt><dd id="presence">—</dd>
 			<dt>Doing</dt><dd id="behaviour">—</dd>
 			<dt>Target</dt><dd id="target">—</dd>
 			<dt>Potions</dt><dd id="potions">—</dd>
@@ -321,7 +337,7 @@ async function refresh() {
 		const s = await ( await fetch( "/state", { cache: "no-store" } ) ).json();
 		$( "clock" ).textContent = new Date().toLocaleTimeString();
 		$( "main" ).hidden = !s.connected; $( "offline" ).hidden = s.connected;
-		if ( !s.connected ) { $( "where" ).textContent = s.phase; return; }
+		if ( !s.connected ) { $( "where" ).textContent = s.phase + ( s.presence ? " · " + s.presence : "" ); return; }
 		$( "name" ).textContent = s.character + " · Lv " + s.level;
 		$( "where" ).textContent = s.position ? s.position.zone + " (" + s.position.x + ", " + s.position.y + ")" : "";
 		if ( s.dead ) { const d = document.createElement( "span" ); d.className = "dead"; d.textContent = " · DEAD"; $( "where" ).append( d ); }
@@ -331,6 +347,7 @@ async function refresh() {
 		$( "gold" ).textContent = Number( s.gold ?? 0 ).toLocaleString();
 		$( "kills" ).textContent = s.kills;
 		$( "points" ).textContent = ( s.sp ?? 0 ) + " / " + ( s.statPoints ?? 0 );
+		$( "presence" ).textContent = s.presence || "—";
 		$( "behaviour" ).textContent = s.behaviour;
 		$( "target" ).textContent = s.target ? s.target.name + ( s.target.hpPct !== undefined ? " (" + s.target.hpPct + "%)" : "" ) : "none";
 		$( "potions" ).textContent = "HP " + s.potions.hp + " left (next: " + s.potions.hpNext + ") · MP " + s.potions.mp + " left";

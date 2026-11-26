@@ -95,6 +95,22 @@ export type ReleaseNotice = "none" | "updating" | "newer" | "reload";
 
 /*
 ================
+CopilotView
+
+What the AI co-pilot badge shows (runtime/copilot/copilot.ts). "off": the
+Experimental row is off or the character is not in the world, nothing is
+drawn. "searching": no Silkroad MCP process answers yet. "ai": the AI plays
+the character. "player": the player took control; the AI waits.
+================
+*/
+export interface CopilotView {
+	readonly mode: "off" | "searching" | "ai" | "player";
+	// What the AI says it is doing, one short line.
+	readonly line: string;
+}
+
+/*
+================
 RenderFrameProbe
 
 Optional synchronous measurements supplied by the frame owner. Renderer
@@ -248,6 +264,10 @@ export interface Platform extends Disposable {
 	/** Consumes a browser online event independently of tab visibility. */
 	connectionReturned(): boolean;
 	presentUpdate( notice: ReleaseNotice ): void;
+	// The AI co-pilot badge (CopilotView) and its one-shot button press:
+	// true once after the player pressed Take control / Let AI play.
+	presentCopilot( view: CopilotView ): void;
+	takeCopilotToggle(): boolean;
 	presentTelemetry( sample: FrameTelemetry ): void;
 	diagnosticsActive(): boolean;
 	/** Holds the tab awake (no background freeze) while a world session is live. */

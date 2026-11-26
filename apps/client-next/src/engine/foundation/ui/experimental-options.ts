@@ -51,6 +51,11 @@ export interface ExperimentalOptions {
 	readonly safeLoadingScreen: boolean;
 	// Port-only, not native: beginner atlas on M, explicitly enabled.
 	readonly monsterGuide: boolean;
+	// Port-only, not native: the AI co-pilot (runtime/copilot/copilot.ts).
+	// A Silkroad MCP process on this machine keeps playing the character
+	// through this window, and the player can take control and give it
+	// back. Off by default; off opens no socket and draws nothing.
+	readonly aiCopilot: boolean;
 	readonly developerDiagnostics: boolean;
 	// Video: renderer stages that deviate from the 2005 D3D9 look.
 	readonly postProcessing: boolean;
@@ -481,6 +486,7 @@ export function experimentalOptions( value: unknown = null ): ExperimentalOption
 		eventChatTab: record.eventChatTab !== false,
 		safeLoadingScreen: enabled( "safeLoadingScreen" ),
 		monsterGuide: enabled( "monsterGuide" ),
+		aiCopilot: enabled( "aiCopilot" ),
 		developerDiagnostics: enabled( "developerDiagnostics" ),
 		postProcessing: enabled( "postProcessing" ),
 		anisotropicFiltering: enabled( "anisotropicFiltering" ),

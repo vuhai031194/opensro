@@ -23,6 +23,7 @@ export const OFF = Object.freeze( {
 	eventChatTab: true,
 	safeLoadingScreen: false,
 	monsterGuide: false,
+	aiCopilot: false,
 	developerDiagnostics: false,
 	postProcessing: false,
 	anisotropicFiltering: false,

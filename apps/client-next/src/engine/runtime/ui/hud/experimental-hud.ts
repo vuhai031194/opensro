@@ -435,6 +435,18 @@ export const EXPERIMENTAL_TABS: readonly ExperimentalTab[] = [
 						description: "Connect over QUIC/UDP; falls back to WebSocket."
 					}
 				]
+			},
+			{
+				title: "AI",
+				rows: [
+					{
+						key: "aiCopilot",
+						id: "experimental-ai-copilot",
+						label: "AI co-pilot",
+						description:
+							"Your local AI (Silkroad MCP) plays this character here; you watch or take control."
+					}
+				]
 			}
 		]
 	},

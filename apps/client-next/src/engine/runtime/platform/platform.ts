@@ -58,6 +58,7 @@ import type { RawInput, WorldClickInput } from "@/engine/contracts/input";
 import type { Platform, ReleaseNotice } from "@/engine/contracts/runtime";
 import type { AssetProgress } from "@/engine/contracts/assets";
 import { loadingDetailText } from "@/engine/foundation/ui/loading-detail";
+import { createCopilotBadge } from "./copilot-badge";
 
 // How often the loading detail line may change while only its rate moves.
 const LOADING_DETAIL_REFRESH_MS = 250;
@@ -446,6 +447,8 @@ export function createPlatform(
 	window.addEventListener( "online", () => {
 		onlineAgain = true;
 	}, { signal: lifetime.signal } );
+	// Port-only, not native: the AI co-pilot badge (copilot-badge.ts).
+	const copilotBadge = createCopilotBadge( lifetime.signal );
 	const updateNotice = document.getElementById( "update-notice" );
 	const updateText = updateNotice?.querySelector( "span" );
 	const updateButton = updateNotice?.querySelector( "button" );
@@ -1102,6 +1105,17 @@ export function createPlatform(
 			const returned = visibleAgain;
 			visibleAgain = false;
 			return returned;
+		},
+		/*
+		================
+		presentCopilot / takeCopilotToggle
+		================
+		*/
+		presentCopilot( view ) {
+			copilotBadge.present( view );
+		},
+		takeCopilotToggle() {
+			return copilotBadge.takeToggle();
 		},
 		/*
 		================

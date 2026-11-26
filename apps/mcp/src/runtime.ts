@@ -17,6 +17,11 @@ The plan is data the model writes and rewrites. That is the point of a
 "game for AI": the player customises play by talking to their model, not
 by configuring a fixed bot.
 
+A hold stops every behaviour while it stands: the player took the
+controls in their window, or the character is between the headless
+client and that window (copilot.ts). The hunt a hold interrupts resumes
+when the last hold is released, walking back to its area first.
+
 ===========================================================================
 */
 import {
@@ -154,6 +159,8 @@ export class Runtime {
 	private lastFollowAt = 0;
 	private followLost = false;
 	private readonly client: HeadlessClient;
+	private readonly holds = new Set<string>();
+	private resumePlan: HuntPlan | null = null;
 
 	constructor( private readonly deps: RuntimeDeps ) {
 		this.client = deps.client;
@@ -178,6 +185,51 @@ export class Runtime {
 		this.timer = null;
 		this.hunt = null;
 		this.follow = null;
+		this.holds.clear();
+		this.resumePlan = null;
+	}
+
+	get character(): string {
+		return this.deps.character;
+	}
+
+	// ============================================================================
+	// holds
+
+	/*
+	================
+	hold
+
+	Stop acting for reason; the hunt in progress is kept to resume.
+	================
+	*/
+	hold( reason: string ) {
+		if ( this.holds.has( reason ) ) return;
+		if ( !this.holds.size && this.hunt ) {
+			this.resumePlan = this.hunt.plan;
+			this.hunt = null;
+		}
+		this.holds.add( reason );
+	}
+
+	/*
+	================
+	release
+
+	The last hold gone, the interrupted hunt starts again (with a walk
+	back to its area when the character is elsewhere now).
+	================
+	*/
+	release( reason: string ) {
+		if ( !this.holds.delete( reason ) || this.holds.size ) return;
+		const plan = this.resumePlan;
+		this.resumePlan = null;
+		this.eventCursor = this.client.lastEventSeq();
+		if ( plan && !this.task && this.client.inWorld() ) this.startHunt( plan );
+	}
+
+	held(): boolean {
+		return this.holds.size > 0;
 	}
 
 	// ============================================================================
@@ -297,12 +349,17 @@ export class Runtime {
 	}
 
 	huntSummary(): string {
+		if ( this.holds.has( "player" ) ) return "paused: the player has the controls";
+		if ( this.holds.size ) {
+			return `paused until the character is back${this.resumePlan ? " (then hunting again)" : ""}`;
+		}
 		if ( this.task ) return `${this.task.name} (${((Date.now() - this.task.startedAt) / 1000).toFixed( 0 )} s)`;
 		const h = this.hunt;
 		if ( !h ) return this.follow ? `following ${this.follow.name}` : "idle";
 		const minutes = (Date.now() - h.startedAt) / 60000;
+		const target = h.target ? this.client.entities.get( h.target ) : undefined;
 		const doing = h.target ?
-			`target ${h.target}` :
+			`fighting ${target ? this.client.displayName( target ) : `gid ${h.target}`}` :
 			h.patrolling ?
 			"patrolling for monsters" :
 			"looking for a target";
@@ -339,8 +396,10 @@ export class Runtime {
 			}
 			// Back to work either way: a failed errand is the model's to
 			// rethink, not a reason for the character to stand in town.
+			// Under a hold the plan waits for the release instead.
 			try {
-				if ( plan && this.client.inWorld() && !this.client.isDead() ) {
+				if ( plan && this.holds.size ) this.resumePlan = plan;
+				else if ( plan && this.client.inWorld() && !this.client.isDead() ) {
 					const r = await walkTo( this.client, this.deps.nav, plan.center, TRIP_TIMEOUT_MS );
 					if ( distance( r.at, plan.center ) <= plan.radius + APPROACH_SLACK ) this.startHunt( plan, false );
 					else {this.client.note(
@@ -350,6 +409,15 @@ export class Runtime {
 							})${r.note ? ` (${r.note})` : ""}`
 						);}
 				}
+			} catch ( error ) {
+				// The way back can be cut by a hold or a lost connection.
+				if ( plan && this.holds.size ) this.resumePlan ??= plan;
+				this.client.note(
+					"hunt-stopped",
+					`Could not get back to the hunting area: ${
+						error instanceof Error ? error.message : String( error )
+					}`
+				);
 			} finally {
 				this.task = null;
 			}
@@ -362,6 +430,11 @@ export class Runtime {
 
 	private tick() {
 		const c = this.client;
+		if ( this.holds.size ) {
+			// What happened during the hold is not for the rules to act on.
+			this.eventCursor = c.lastEventSeq();
+			return;
+		}
 		if ( !c.inWorld() || !c.gameplay ) return;
 		const fresh = c.eventsSince( this.eventCursor );
 		this.eventCursor = c.lastEventSeq();

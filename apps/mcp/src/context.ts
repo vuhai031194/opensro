@@ -85,6 +85,15 @@ export function requireWorld( ctx: Ctx ): { c: HeadlessClient; rt: Runtime; } {
 		const recent = client.eventsSince( 0 ).filter( e => e.kind === "connection" || e.kind === "failure" ).slice(
 			-3
 		).map( e => e.text ).join( "; " );
+		// Between the headless client and the player's window, say so: a
+		// reconnect now would take the character from the player.
+		if ( client.presence && client.link !== "local" || runtime.held() ) {
+			throw new Error(
+				`The character is not playable by the AI right now: ${
+					client.presence || runtime.huntSummary()
+				}. sro_wait hears when it is back.`
+			);
+		}
 		throw new Error(
 			`Not in the game world (${why || "unknown state"}).${
 				recent ? ` Recent: ${recent}.` : ""
@@ -157,6 +166,7 @@ export function statusText( c: HeadlessClient, rt: Runtime ): string {
 		} (next: ${potionName( c, potionSlot( c, "mp" ) )})`
 	];
 	if ( statLine ) lines.splice( 2, 0, `Stats: ${statLine}` );
+	if ( c.presence ) lines.push( `Played: ${c.presence}` );
 	if ( rt.goals.length ) {
 		lines.push(
 			`Goals: ${

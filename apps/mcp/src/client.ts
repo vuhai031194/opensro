@@ -13,9 +13,16 @@ what comes back into one AI-readable world model.
 Nothing here talks to the server directly, so the AI plays by exactly
 the rules and the visibility a human player has.
 
+The character can also live in the player's own browser window (the
+co-pilot, copilot.ts): the local simulation then stops, and the same
+world model is fed by what that window's simulation publishes, while
+commands travel back to it. The link says which feeds the model:
+"local", "window", or "none" while neither does (signed in elsewhere,
+or between the two).
+
 ===========================================================================
 */
-import "./shims";
+import { clearCookies } from "./shims";
 import { createSimulation } from "@/engine/runtime/simulation/worker/simulation";
 import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
 import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay";
@@ -37,6 +44,23 @@ const NAME_REFUSED_CODE = 12;
 const CHAT_HISTORY_SLACK_MS = 2000;
 const LOW_HP_RATIO = 0.3;
 const SNAPSHOT_TIME_OFFSET = 8;
+
+export type ClientLink = "local" | "window" | "none";
+
+// What the player's window sends when the co-pilot is welcomed (copilot.ts).
+export interface WindowSnapshot {
+	readonly session: SessionState | null;
+	readonly gameplay: GameplayState | null;
+	readonly entities: readonly EntityState[];
+	readonly hp: readonly (readonly [number, number])[];
+	readonly dead: readonly number[];
+	readonly simTimeMs: number;
+}
+
+// The BYE the server sends a session another login replaced (network.ts
+// reason 6); that session cannot resume, and must not sign in again on its
+// own while the newer one plays.
+const REPLACED_CODE = "server_bye_6";
 
 export interface ClientConfig {
 	readonly origin: string;
@@ -79,10 +103,19 @@ export class HeadlessClient {
 	readonly entities = new Map<number, EntityState>();
 	readonly hp = new Map<number, number>();
 	readonly dead = new Set<number>();
-	simTimeMs = 0;
 	// Monsters that died while they were this character's selected target.
 	kills = 0;
-	private readonly sim: ReturnType<typeof createSimulation>;
+	link: ClientLink = "local";
+	// Set while the player has taken the controls in their window: every
+	// command is refused until they hand them back.
+	heldByPlayer = false;
+	// One line on where the character is played, kept by the co-pilot.
+	presence = "";
+	private sim: ReturnType<typeof createSimulation> | null = null;
+	private simGeneration = 0;
+	private simBase = 0;
+	private simAt = 0;
+	private windowSend: (( message: Record<string, unknown> ) => void) | null = null;
 	private readonly waiters = new Set<() => void>();
 	private readonly journal: AiEvent[] = [];
 	private eventSeq = 0;
@@ -101,15 +134,62 @@ export class HeadlessClient {
 	private wasDead = false;
 
 	constructor( readonly config: ClientConfig ) {
-		this.sim = createSimulation( ( message: WorkerMessage ) => this.receive( message ) );
-		this.post( { kind: "start", version: 3 } );
+		this.startLocal();
 	}
 
 	// ============================================================================
 	// worker port
 
+	/*
+	================
+	startLocal
+
+	A fresh simulation; messages from an older one (stopped, or replaced
+	by this) are dropped by generation. The cookie jar is emptied first:
+	holding the last Agent session, the new simulation would restore it
+	(straight to the roster, or back into the world) instead of listing
+	servers and signing in the way signIn expects.
+	================
+	*/
+	private startLocal() {
+		clearCookies();
+		const generation = ++this.simGeneration;
+		this.sim = createSimulation( ( message: WorkerMessage ) => {
+			if ( generation === this.simGeneration ) this.receive( message );
+		} );
+		this.link = "local";
+		this.post( { kind: "start", version: 3 } );
+	}
+
+	private stopLocal() {
+		this.sim?.receive( { kind: "stop" } );
+		this.sim = null;
+		this.simGeneration++;
+	}
+
 	private post( message: HostMessage ) {
-		this.sim.receive( message );
+		this.sim?.receive( message );
+	}
+
+	/*
+	================
+	simTimeMs
+
+	The simulation clock the gameplay timestamps use. The window reports
+	it every second, so between reports it runs on with the wall clock.
+	================
+	*/
+	get simTimeMs(): number {
+		return this.link === "window" ? this.simBase + (Date.now() - this.simAt) : this.simBase;
+	}
+
+	private setSimTime( value: number ) {
+		this.simBase = value;
+		this.simAt = Date.now();
+	}
+
+	private wake() {
+		for ( const wake of [ ...this.waiters ] ) wake();
 	}
 
 	private sessionCommand( command: SessionCommand ) {
@@ -134,7 +214,7 @@ export class HeadlessClient {
 				this.post( { kind: "world-ack", sequence: message.batch.sequence } );
 				break;
 			case "snapshot":
-				this.simTimeMs = new DataView( message.buffer ).getFloat64( SNAPSHOT_TIME_OFFSET, true );
+				this.setSimTime( new DataView( message.buffer ).getFloat64( SNAPSHOT_TIME_OFFSET, true ) );
 				this.post( { kind: "recycle", buffer: message.buffer } );
 				break;
 			case "failure":
@@ -145,7 +225,7 @@ export class HeadlessClient {
 		}
 		this.maybeWorldReady();
 		this.noteRevival();
-		for ( const wake of [ ...this.waiters ] ) wake();
+		this.wake();
 	}
 
 	/*
@@ -158,7 +238,7 @@ export class HeadlessClient {
 	================
 	*/
 	private maybeWorldReady() {
-		if ( this.session?.phase !== "world" ) return;
+		if ( this.link !== "local" || this.session?.phase !== "world" ) return;
 		if ( this.travelRevision < 0 || this.travelRevision === this.readyRevision ) return;
 		this.readyRevision = this.travelRevision;
 		this.sessionCommand( { kind: "world-ready", travelRevision: this.travelRevision } );
@@ -337,6 +417,140 @@ export class HeadlessClient {
 	}
 
 	// ============================================================================
+	// the player's window
+
+	/*
+	================
+	resetModel
+
+	Forget the world as one feed knew it, before another starts. The
+	journal and the kill count belong to the character and stay.
+	================
+	*/
+	private resetModel() {
+		this.session = null;
+		this.gameplay = null;
+		this.entities.clear();
+		this.hp.clear();
+		this.dead.clear();
+		this.travelRevision = -1;
+		this.readyRevision = -1;
+		this.lowHpRaised = false;
+		this.chatSeen = 0;
+		this.noticeSeen = 0;
+		this.lastPhase = "";
+		this.lootArmed = false;
+		this.enteredAt = Infinity;
+		this.wasDead = false;
+		this.heldByPlayer = false;
+	}
+
+	/*
+	================
+	attachWindow
+
+	The player's window plays this character now: the local simulation
+	stops, and the model starts again from the window's snapshot. What
+	the window already shows (chat, notices, the bags) is not news.
+	================
+	*/
+	attachWindow( send: ( message: Record<string, unknown> ) => void, snapshot: WindowSnapshot ) {
+		this.stopLocal();
+		this.resetModel();
+		this.link = "window";
+		this.windowSend = send;
+		this.session = snapshot.session;
+		this.lastPhase = snapshot.session?.phase ?? "";
+		this.gameplay = snapshot.gameplay;
+		for ( const entity of snapshot.entities ) this.entities.set( entity.gid, entity );
+		for ( const [gid, hp] of snapshot.hp ) this.hp.set( gid, hp );
+		for ( const gid of snapshot.dead ) this.dead.add( gid );
+		this.setSimTime( snapshot.simTimeMs );
+		this.chatSeen = this.gameplay?.chat?.lines?.length ?? 0;
+		this.noticeSeen = (this.gameplay as { notices?: readonly unknown[]; } | null)?.notices?.length ?? 0;
+		this.enteredAt = Date.now();
+		this.lootArmed = true;
+		this.wasDead = this.isDead();
+		this.wake();
+	}
+
+	/*
+	================
+	ingestWindow
+
+	One message of the window's feed, folded exactly as the local
+	simulation's would be. An event the model cannot read is skipped:
+	the window is the game, but its feed is data.
+	================
+	*/
+	ingestWindow( feed: { events?: readonly WorldEvent[]; session?: SessionState; simTimeMs?: number; } ) {
+		if ( this.link !== "window" ) return;
+		for ( const event of feed.events ?? [] ) {
+			try {
+				this.applyWorldEvent( event );
+			} catch {
+				// A malformed event changes nothing the model holds.
+			}
+		}
+		if ( feed.session ) this.applySession( feed.session );
+		if ( feed.simTimeMs !== undefined ) this.setSimTime( feed.simTimeMs );
+		this.noteRevival();
+		this.wake();
+	}
+
+	/*
+	================
+	detachWindow
+
+	The window is gone: nothing feeds the model until the character is
+	signed in again (restartLocal) or another window attaches.
+	================
+	*/
+	detachWindow( why: string ) {
+		if ( this.link !== "window" ) return;
+		this.link = "none";
+		this.windowSend = null;
+		this.heldByPlayer = false;
+		this.session = {
+			...(this.session ?? {}),
+			phase: "disconnected",
+			revision: (this.session?.revision ?? 0) + 1,
+			disconnectMessage: why
+		};
+		this.wake();
+	}
+
+	/*
+	================
+	restartLocal
+
+	Back to the headless simulation, signed out: signIn and enterWorld
+	follow, as on a first connect.
+	================
+	*/
+	restartLocal() {
+		this.stopLocal();
+		this.windowSend = null;
+		this.resetModel();
+		this.startLocal();
+	}
+
+	/*
+	================
+	sessionReplaced
+
+	The session (local, or the window's last word) ended because a newer
+	login of this character replaced it.
+	================
+	*/
+	sessionReplaced(): boolean {
+		const s = this.session;
+		if ( !s || s.phase !== "disconnected" ) return false;
+		return s.entryFailure?.closeReason === REPLACED_CODE || s.code === REPLACED_CODE ||
+			/replaced by another login/i.test( s.disconnectMessage ?? "" );
+	}
+
+	// ============================================================================
 	// journal
 
 	note( kind: string, words: string ) {
@@ -500,6 +714,8 @@ export class HeadlessClient {
 	================
 	*/
 	async leaveWorld(): Promise<boolean> {
+		// In the player's window the character is theirs to keep playing.
+		if ( this.link !== "local" ) return true;
 		this.sessionCommand( { kind: "logout" } );
 		return this.sleepUntil(
 			() => [ "signed-out", "character-select", "disconnected" ].includes( this.session?.phase ?? "" ),
@@ -508,7 +724,8 @@ export class HeadlessClient {
 	}
 
 	dispose() {
-		this.post( { kind: "stop" } );
+		this.stopLocal();
+		this.windowSend = null;
 	}
 
 	private failIfFailed(): undefined {
@@ -525,12 +742,22 @@ export class HeadlessClient {
 	command
 
 	One gameplay command, exactly as the UI would issue it. Returns the
-	input sequence the worker acknowledges it under.
+	input sequence the worker acknowledges it under; in the player's
+	window the command goes to that window's simulation instead.
 	================
 	*/
 	command( command: GameplayCommand ): number {
+		if ( this.heldByPlayer ) {
+			throw new Error(
+				"The player has taken the controls in their game window; the AI waits until they hand them back."
+			);
+		}
 		if ( this.session?.phase !== "world" ) throw new Error( "Not in the world. Call sro_connect first." );
 		const inputSeq = ++this.inputSeq;
+		if ( this.link === "window" ) {
+			this.windowSend?.( { t: "command", command } );
+			return inputSeq;
+		}
 		this.sessionCommand( { kind: "gameplay", command, inputSeq } );
 		return inputSeq;
 	}

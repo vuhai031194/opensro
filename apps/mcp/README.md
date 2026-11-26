@@ -20,6 +20,8 @@ apps/mcp (Node)
    ├─ policy.ts    house rules: blocked raw commands, chat limits, character name prefix
    ├─ store.ts     per-character playbooks and the goal scoreboard
    ├─ watch.ts     a live page for the player at http://127.0.0.1:7788/
+   ├─ copilot.ts   hands the character between the headless client and the player's game window
+   ├─ websocket.ts the server side of the co-pilot's loopback WebSocket (RFC 6455, text only)
    ├─ names.ts     English/Vietnamese display names (tcvn3.ts), NPC directory, EXP and SP tables
    └─ client.ts    the client simulation of apps/client-next, unchanged, hosted headless
 apps/server/cmd/tools/sro-navquery   the GameWorld's own route planner and player clip, as a helper process
@@ -40,7 +42,7 @@ from the surface the walker stands on), so every leg is a click the server accep
 ```bash
 pnpm --filter @sro/mcp build       # dist/sro-mcp.mjs and dist/sro-navquery(.exe); needs Go
 pnpm --filter @sro/mcp typecheck
-pnpm --filter @sro/mcp test        # unit tests: TCVN3, policy, rules, coordinates
+pnpm --filter @sro/mcp test        # unit tests: TCVN3, policy, rules, coordinates, co-pilot socket and handoff
 ```
 
 The build asks the repository's owners where things live: the server game-data projection
@@ -58,6 +60,7 @@ Live checks need a running stack (`pnpm local`) and a dedicated account in `SRO_
 | `restock-check.mjs` | a rule sends the character to town for potions; it walks back and resumes |
 | `grind.mjs [level] [minutes]` | unattended levelling, then learning and using a skill |
 | `social-check.mjs`, `party-check.mjs` | two characters (`SRO_ACCOUNT_B` / `SRO_PASSWORD_B`): LAN, party, follow, chat |
+| `copilot.mjs [minutes]` | the AI side of a handoff; a person signs in to the same character with "AI co-pilot" on |
 
 ## Configuration
 
@@ -72,9 +75,13 @@ Live checks need a running stack (`pnpm local`) and a dedicated account in `SRO_
 | `SRO_AI_NAME_PREFIX` | prefix for characters the AI creates | none |
 | `SRO_MCP_ALLOW_RAW` | raw command kinds to allow beyond the built-in list (comma list, or `all`) | none |
 | `SRO_TLS_INSECURE` | `1` accepts a self-signed LAN certificate | off |
+| `SRO_COPILOT` | `0` refuses the game window's AI co-pilot | on |
+| `SRO_COPILOT_ORIGINS` | more page origins the co-pilot may connect from (comma list) | `SRO_ORIGIN` only |
+| `SRO_COPILOT_RETURN_S` | seconds a closed window has before the AI signs back in | `15` |
 | `SRO_MCP_DEBUG`, `SRO_MCP_NAV_DEBUG` | simulation log, per-leg walk log, on stderr | off |
 
-Give the AI its own account: signing in with the browser's account logs the browser out.
+Give the AI its own account. Signing in to that account in a browser takes the character from the AI; with
+the AI co-pilot on (below) the AI plays on in that window instead.
 
 To play on someone's LAN host, point `SRO_ORIGIN` at it (e.g. `https://192.168.0.2:5181`). Its certificate is
 self-signed: prefer `NODE_EXTRA_CA_CERTS=<certificate file>`; `SRO_TLS_INSECURE=1` turns certificate checks off for
@@ -82,6 +89,27 @@ the whole MCP process and is for trusted networks only.
 
 For a party of AIs, register one MCP server per account (each with its own `SRO_WATCH_PORT`), then use `sro_party`
 and `sro_follow`. Forming a party needs level 5 (the game's rule).
+
+## Watching the AI in the real game (AI co-pilot)
+
+The AI plays headless; the person watches it in the real game window:
+
+1. In the browser, open Experimental settings (Game tab, "AI" section) and turn on **AI co-pilot**. It is
+   port-only and off by default.
+2. Sign in to the account and the character the AI is playing. The server replaces the AI's session with the
+   browser's (one session per character); the AI notices and waits.
+3. The window finds the MCP on this computer (`ws://127.0.0.1:7788/copilot`, then the next nine ports, so a party
+   of AIs works), says which character it plays, and sends its world. The AI plays on in that window: the person
+   sees the real game, and a badge at the top says what the AI is doing.
+4. **Take control** pauses the AI (its commands are refused in the window and in the MCP) so the person plays;
+   **Let AI play** hands the controls back, and the interrupted hunt resumes, walking back to its area first.
+5. Closing the window hands the character back: after `SRO_COPILOT_RETURN_S` the AI signs in headless again and
+   carries on. Turning the row off instead keeps the character with the person; `sro_connect` takes it back.
+
+Only the game's own origin may open the socket (`SRO_ORIGIN`, plus its other loopback names), only on a
+loopback Host, and only for the character this MCP plays. The window passes on only gameplay commands from its
+own allowlist (no trades, drops, mall or GM paths). `sro_status` and the watch page say where the character is
+played (`Played:`).
 
 ## Using it from Claude Code
 
@@ -144,3 +172,6 @@ refused.
 - Shops list the open page only; on the VSRO data the Blacksmith and Protector Trader shops are empty.
 - Items dropped for other players are refused on pickup; the hunt skips them after two tries.
 - A process killed outright can leave the character standing in the field; end sessions with `sro_disconnect`.
+- The co-pilot mirrors the world from when the row was turned on: turn it on before entering the world.
+- A window that logs out to the character screen counts as closed: the AI signs back in after the grace, which
+  ends that title session.
