@@ -108,7 +108,16 @@ Resolves with the page URL, or "" when disabled or no port was free.
 */
 export async function startWatch( ctx: Ctx, firstPort: number ): Promise<string> {
 	if ( !firstPort ) return "";
+	let boundPort = 0;
 	const handler = createServer( ( req, res ) => {
+		// DNS rebinding: a page on another name resolved to 127.0.0.1 still
+		// sends its own Host. Only the loopback names this server bound pass.
+		if ( !watchHostAllowed( req.headers.host, boundPort ) ) {
+			res.writeHead( 403, { "content-type": "text/plain" } );
+			res.end( "forbidden" );
+			return;
+		}
+		res.setHeader( "x-content-type-options", "nosniff" );
 		if ( req.url?.startsWith( "/state" ) ) {
 			res.writeHead( 200, { "content-type": "application/json", "cache-control": "no-store" } );
 			res.end( JSON.stringify( watchState( ctx ) ) );
@@ -127,6 +136,7 @@ export async function startWatch( ctx: Ctx, firstPort: number ): Promise<string>
 			} );
 		} );
 		if ( bound ) {
+			boundPort = port;
 			watchServer = handler;
 			return `http://127.0.0.1:${port}/`;
 		}
@@ -135,6 +145,18 @@ export async function startWatch( ctx: Ctx, firstPort: number ): Promise<string>
 }
 
 let watchServer: Server | null = null;
+
+/*
+================
+watchHostAllowed
+
+The Host header of a request to the watch page: only 127.0.0.1 or
+localhost on the bound port.
+================
+*/
+export function watchHostAllowed( host: string | undefined, port: number ): boolean {
+	return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
+}
 
 export function stopWatch() {
 	watchServer?.close();

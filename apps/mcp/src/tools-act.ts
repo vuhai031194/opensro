@@ -27,7 +27,7 @@ import {
 	nameForSkill,
 	skillSearch
 } from "./names";
-import { rawCommandRefusal } from "./policy";
+import { RAW_ALLOWED, rawCommandRefusal } from "./policy";
 
 const CHANNEL_IDS = { all: 1, whisper: 2, party: 4, guild: 5 } as const;
 const STAT_PRESS_GAP_MS = 150;
@@ -357,7 +357,9 @@ export function registerActionTools( ctx: Ctx ) {
 		{
 			title: "Raw gameplay command (advanced)",
 			description:
-				"Send any client gameplay command as JSON, exactly as the game UI would (about 120 kinds: inventory-move, quest-reward {refId}, quickslot-set, ...). Commands that destroy items, spend real money, leave a guild or touch GM/debug paths are blocked unless the owner allows them.",
+				`Send a client gameplay command as JSON, exactly as the game UI would, for things no dedicated tool covers. Allowed kinds: ${
+					[ ...RAW_ALLOWED ].join( ", " )
+				}. Anything that could trade, give away, destroy or spend, or reach another player is refused unless the owner allows it.`,
 			inputSchema: {
 				command: z.record( z.string(), z.unknown() ).describe( 'e.g. {"kind":"quest-reward","refId":2}' )
 			}

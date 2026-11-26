@@ -12,6 +12,7 @@ import { decodeTcvn3 } from "../src/tcvn3";
 import { ChatGuard, characterName, rawCommandRefusal, CHAT_MIN_GAP_MS } from "../src/policy";
 import { describeRule, ruleMatches, validateRules, type Rule, type RuleView } from "../src/rules";
 import { direction, fromWorld, toWorld } from "../src/geo";
+import { watchHostAllowed } from "../src/watch";
 
 // ============================================================================
 // TCVN3
@@ -32,13 +33,33 @@ test("Text already in Unicode Vietnamese is left alone", () => {
 // ============================================================================
 // policy
 
-test("Raw commands that destroy or spend money are blocked unless allowed", () => {
-	assert.ok( rawCommandRefusal( "gold-drop", undefined ) );
-	assert.ok( rawCommandRefusal( "gm-command", "" ) );
-	assert.ok( rawCommandRefusal( "debug-anything", undefined ) );
-	assert.equal( rawCommandRefusal( "quest-reward", undefined ), undefined );
+test("Raw commands are allowlisted: anything that could trade, destroy or reach others is refused", () => {
+	const refused = [
+		"gold-drop",
+		"item-drop",
+		"gm-command",
+		"debug-anything",
+		"market",
+		"letter-send",
+		"shop-sell",
+		"chat",
+		"made-up-kind"
+	];
+	for ( const kind of refused ) assert.ok( rawCommandRefusal( kind, undefined ), kind );
+	for ( const kind of [ "quest-reward", "quickslot-set", "inventory-move", "cos-follow" ] ) {
+		assert.equal( rawCommandRefusal( kind, undefined ), undefined, kind );
+	}
 	assert.equal( rawCommandRefusal( "gold-drop", "gold-drop" ), undefined );
+	assert.equal( rawCommandRefusal( "market", "letter-send, market" ), undefined );
 	assert.equal( rawCommandRefusal( "mall-buy", "all" ), undefined );
+});
+
+test("The watch page answers only its own loopback host", () => {
+	assert.equal( watchHostAllowed( "127.0.0.1:7788", 7788 ), true );
+	assert.equal( watchHostAllowed( "localhost:7788", 7788 ), true );
+	assert.equal( watchHostAllowed( "evil.example:7788", 7788 ), false );
+	assert.equal( watchHostAllowed( "127.0.0.1:7789", 7788 ), false );
+	assert.equal( watchHostAllowed( undefined, 7788 ), false );
 });
 
 test("Chat is spaced, bounded and never repeats verbatim", () => {

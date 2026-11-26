@@ -7,8 +7,8 @@ The AI plays among people, through the same commands a person has. These
 rules keep it a good neighbour and keep a confused model from doing harm
 a player would not do by accident:
 
-	- the raw command tool refuses kinds that destroy, spend real money,
-	  leave a guild or touch GM/debug paths, unless the owner allows them;
+	- the raw command tool takes only kinds that act on the character
+	  itself (an allowlist); anything else needs the owner's leave;
 	- chat is rate limited, length limited and never repeats itself;
 	- characters the AI creates can carry a visible name prefix.
 
@@ -18,27 +18,36 @@ is the shard owner's decision.
 ===========================================================================
 */
 
-// Raw gameplay kinds refused unless SRO_MCP_ALLOW_RAW names them (or "all").
-const RAW_BLOCKED = new Set( [
-	"gm-command",
-	"gm-catalog-ack",
-	"gold-drop",
-	"item-drop",
-	"mall-buy",
-	"mall-open",
-	"mall-silk-inquire",
-	"premium-command",
-	"premium-command-cancel",
-	"guild-leave",
-	"guild-master-leave",
-	"guild-kick",
-	"fortress-tax-collect",
-	"fortress-tax-rate",
-	"fortress-dismantle",
-	"debug-body-visual",
-	"debug-local-visible",
-	"debug-weather",
-	"letter-delete"
+// The raw gameplay kinds an AI may send without the owner's leave: they
+// act on the character itself and its own pet, and none of them trades,
+// gives away, destroys or spends anything or reaches another player. Every
+// other kind (exchange, market, letters, stalls, drops, guild and fortress
+// orders, GM and debug paths, ...) is refused unless SRO_MCP_ALLOW_RAW names
+// it, or is "all". Deny by default: a kind the client adds later stays shut.
+export const RAW_ALLOWED = new Set( [
+	"select",
+	"release-target",
+	"select-nearest-monster",
+	"pickup-nearest",
+	"quest-reward",
+	"quickslot-set",
+	"quickslot-bind",
+	"inventory-move",
+	"inventory-sort",
+	"avatar-move",
+	"action-command",
+	"mount",
+	"cos-select",
+	"cos-follow",
+	"cos-attack",
+	"cos-behavior",
+	"cos-cancel",
+	"cos-ride",
+	"effect-cancel",
+	"return-cancel",
+	"gathering-cancel",
+	"beginner-mark",
+	"helper-mark"
 ] );
 
 export const CHAT_MIN_GAP_MS = 4000;
@@ -56,11 +65,8 @@ Why a raw command kind is refused, or undefined when it may go.
 */
 export function rawCommandRefusal( kind: string, allow: string | undefined ): string | undefined {
 	const allowed = new Set( (allow ?? "").split( "," ).map( s => s.trim() ).filter( Boolean ) );
-	if ( allowed.has( "all" ) || allowed.has( kind ) ) return undefined;
-	if ( RAW_BLOCKED.has( kind ) || kind.startsWith( "debug-" ) ) {
-		return `"${kind}" is blocked for AI players (it destroys items, spends money, leaves a guild or is a GM/debug path). The owner can allow it with SRO_MCP_ALLOW_RAW.`;
-	}
-	return undefined;
+	if ( RAW_ALLOWED.has( kind ) || allowed.has( "all" ) || allowed.has( kind ) ) return undefined;
+	return `"${kind}" is not on the AI's raw command list (it could trade, give away, destroy or spend something, or reach another player). Use a dedicated tool; the owner can allow it with SRO_MCP_ALLOW_RAW.`;
 }
 
 /*

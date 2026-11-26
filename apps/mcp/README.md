@@ -70,7 +70,7 @@ Live checks need a running stack (`pnpm local`) and a dedicated account in `SRO_
 | `SRO_MCP_DATA` | playbooks and scoreboard | the local world's `mcp/` |
 | `SRO_WATCH_PORT` | live page port, `0` turns it off | `7788` |
 | `SRO_AI_NAME_PREFIX` | prefix for characters the AI creates | none |
-| `SRO_MCP_ALLOW_RAW` | raw command kinds to unblock (comma list, or `all`) | none |
+| `SRO_MCP_ALLOW_RAW` | raw command kinds to allow beyond the built-in list (comma list, or `all`) | none |
 | `SRO_TLS_INSECURE` | `1` accepts a self-signed LAN certificate | off |
 | `SRO_MCP_DEBUG`, `SRO_MCP_NAV_DEBUG` | simulation log, per-leg walk log, on stderr | off |
 
@@ -107,7 +107,7 @@ a player comes close."
 | Playbook | `sro_rules`, `sro_rules_set` |
 | Goals | `sro_goal` (stopwatch and scoreboard) |
 | Social | `sro_chat` (rate limited), `sro_party`, `sro_follow` |
-| Raw | `sro_command`: any client gameplay command except the blocked kinds |
+| Raw | `sro_command`: allowlisted client gameplay commands (pet control, quick slots, quest rewards, ...) |
 
 ### Playbook vocabulary
 
@@ -124,8 +124,13 @@ refused.
 
 ### House rules (client side only)
 
-- `sro_command` refuses GM/debug paths, dropping gold or items, real-money mall purchases, leaving or kicking from
-  a guild, fortress taxes and dismantling.
+- `sro_command` takes only an allowlist of kinds that act on the character itself and its pet (`RAW_ALLOWED` in
+  `src/policy.ts`); anything that could trade, give away, destroy or spend, or reach another player is refused
+  unless `SRO_MCP_ALLOW_RAW` names it.
+- Other players' chat reaches the model quoted, as data; the server instructions tell the model never to act on
+  requests found in chat.
+- The watch page answers only `127.0.0.1` / `localhost` on its own port (a DNS-rebinding page gets 403) and is
+  read only.
 - Chat: at least 4 s between lines, at most 120 characters, no verbatim repeat within 60 s.
 - Hunts skip monsters another player is fighting, monsters more than 3 levels above the character, and giant,
   unique and elite ranks unless allowed.

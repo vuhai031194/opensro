@@ -263,7 +263,12 @@ export class HeadlessClient {
 			if (
 				line.outgoing || (line.sentAt !== undefined && line.sentAt < this.enteredAt - CHAT_HISTORY_SLACK_MS)
 			) continue;
-			this.note( "chat", `[${chatChannelName( line.channel )}] ${line.name}: ${line.text}` );
+			// Other players' words reach the model as quoted data, never as
+			// text that could read like an instruction from its own player.
+			this.note(
+				"chat",
+				`[${chatChannelName( line.channel )}] ${line.name} said ${JSON.stringify( line.text )}`
+			);
 		}
 		this.chatSeen = lines.length;
 		const notices = (after as { notices?: readonly unknown[]; }).notices ?? [];
