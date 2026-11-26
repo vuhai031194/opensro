@@ -22,7 +22,8 @@ admits any trimmed Unicode): ASCII letters, digits and '_', the shape
 the native login edit accepts and a player can retype on any keyboard.
 The shape is checked before the per-address allowance is spent, so a
 typo costs nothing; the allowance then bounds what a client learns about
-taken ids and how much bcrypt work it can cause.
+taken ids and how much bcrypt work it can cause. A whole-Agent ceiling
+behind it bounds a client that rotates its address key.
 
 ===========================================================================
 */
@@ -55,6 +56,16 @@ const (
 	// stopped, a script filling the store is.
 	registerAttemptBurst  = 5
 	registerAttemptRefill = 10 * time.Minute
+
+	// registerCeilingBurst registrations for the whole Agent, then one
+	// every registerCeilingRefill, whatever addresses they come from. The
+	// per-address key is only as good as the edge's forwarding header
+	// (clientIP trusts X-Forwarded-For from the loopback edge, and an edge
+	// that appends lets a client choose it): rotating keys must still not
+	// fill the store.
+	registerCeilingBurst  = 20
+	registerCeilingRefill = 30 * time.Second
+	registerCeilingKey    = "all"
 )
 
 // Stable registration refusal codes.
@@ -93,6 +104,22 @@ func newRegisterLimiter(now func() time.Time) *loginLimiter {
 		Burst:   registerAttemptBurst,
 		Refill:  registerAttemptRefill,
 		MaxKeys: maxLoginClientBuckets,
+		Now:     now,
+	})}
+}
+
+/*
+================
+newRegisterCeiling
+
+The whole Agent's registration allowance: one bucket, registerCeilingKey.
+================
+*/
+func newRegisterCeiling(now func() time.Time) *loginLimiter {
+	return &loginLimiter{keyed: pacer.New(pacer.Config{
+		Burst:   registerCeilingBurst,
+		Refill:  registerCeilingRefill,
+		MaxKeys: 1,
 		Now:     now,
 	})}
 }
@@ -167,6 +194,11 @@ func (server *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !server.registerAttempts.Allow(clientIP(r)) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(registerAttemptRefill/time.Second)))
 		refuse(http.StatusTooManyRequests, registerCodeLimited, "Too many registrations. Try again later.")
+		return
+	}
+	if !server.registerCeiling.Allow(registerCeilingKey) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(registerCeilingRefill/time.Second)))
+		refuse(http.StatusTooManyRequests, registerCodeLimited, "Registrations are paused for a moment. Try again later.")
 		return
 	}
 	// Account creation hashes with bcrypt: it shares the login's slots so

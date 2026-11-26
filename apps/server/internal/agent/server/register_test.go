@@ -7,7 +7,7 @@ Both switch settings: off serves the native title (GET says disabled,
 POST refuses and creates nothing); on creates an account the login path
 accepts at once, refuses a taken id case-insensitively, rejects a bad id
 or password before the per-address allowance is spent, and paces the
-rest.
+rest per address and, for rotating addresses, for the whole Agent.
 
 ===========================================================================
 */
@@ -16,8 +16,11 @@ package agentserver
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -188,6 +191,43 @@ func TestRegisterPacesPerAddress(t *testing.T) {
 	status, body := registerAnswer(t, fixture, `{"id":"another","password":"password1"}`)
 	if status != http.StatusTooManyRequests || body["code"] != registerCodeLimited {
 		t.Fatalf("attempt past the burst = %d %v, want 429 %s", status, body, registerCodeLimited)
+	}
+}
+
+/*
+================
+TestRegisterCeilingBoundsRotatingAddresses
+
+A client behind the loopback edge that rotates its X-Forwarded-For gets
+a fresh per-address bucket each time; the whole-Agent ceiling still
+stops it after registerCeilingBurst accounts.
+================
+*/
+func TestRegisterCeilingBoundsRotatingAddresses(t *testing.T) {
+	fixture, accounts := registerFixture(t, true)
+	post := func(i int) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"id":"spoof%03d","password":"password1"}`, i)
+		request := httptest.NewRequest(http.MethodPost, registerPath, strings.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:40000"
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d", i+1))
+		declareBrowser(request)
+		response := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, request)
+		return response
+	}
+	for i := 0; i < registerCeilingBurst; i++ {
+		if response := post(i); response.Code != http.StatusOK {
+			t.Fatalf("registration %d = %d %s", i, response.Code, response.Body.String())
+		}
+	}
+	response := post(registerCeilingBurst)
+	if response.Code != http.StatusTooManyRequests || decodeObject(t, response)["code"] != registerCodeLimited {
+		t.Fatalf("registration past the ceiling = %d %s, want 429 %s",
+			response.Code, response.Body.String(), registerCodeLimited)
+	}
+	if _, err := accounts.Lookup(fmt.Sprintf("spoof%03d", registerCeilingBurst)); err == nil {
+		t.Fatal("the registration past the ceiling created an account")
 	}
 }
 
