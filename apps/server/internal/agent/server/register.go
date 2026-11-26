@@ -36,8 +36,10 @@ package agentserver
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"opensro.online/server/internal/domain"
@@ -61,8 +63,8 @@ const (
 	registerAttemptRefill = 10 * time.Minute
 
 	// The per-address key is only as good as the edge's forwarding header
-	// (clientIP trusts X-Forwarded-For from the loopback edge, and an edge
-	// that appends lets a client choose it), so two whole-Agent ceilings
+	// (registerClientKey: an edge that passes a client's X-Forwarded-For
+	// through lets the client choose it), so two whole-Agent ceilings
 	// stand behind it, whatever addresses requests claim:
 	//
 	// registerProbeBurst attempts that reach the taken-id check, then one
@@ -137,6 +139,39 @@ func newRegisterGlobal(now func() time.Time, burst int, refill time.Duration) *l
 		MaxKeys: 1,
 		Now:     now,
 	})}
+}
+
+/*
+================
+registerClientKey
+
+The per-address key for registration. From a network peer it is the
+peer itself. From the loopback edge it is the right-most X-Forwarded-For
+entry, the one the edge appended: a client can prepend entries but not
+replace the edge's own (clientIP takes the left-most, which an appending
+edge leaves to the client). An edge that passes the client's header
+through untouched still lets the client choose; such an edge must set
+X-Forwarded-For itself, and the whole-Agent ceilings bound it meanwhile.
+================
+*/
+func registerClientKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	if peer := net.ParseIP(host); peer == nil || !peer.IsLoopback() {
+		return host
+	}
+	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+		hops := strings.Split(forwarded, ",")
+		if ip := net.ParseIP(strings.TrimSpace(hops[len(hops)-1])); ip != nil {
+			return ip.String()
+		}
+	}
+	if realIP := net.ParseIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); realIP != nil {
+		return realIP.String()
+	}
+	return host
 }
 
 /*
@@ -224,7 +259,7 @@ func (server *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			" to "+strconv.Itoa(auth.MaxPasswordBytes)+" characters.")
 		return
 	}
-	if !server.registerAttempts.Allow(clientIP(r)) {
+	if !server.registerAttempts.Allow(registerClientKey(r)) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(registerAttemptRefill/time.Second)))
 		refuse(http.StatusTooManyRequests, registerCodeLimited, "Too many registrations. Try again later.")
 		return

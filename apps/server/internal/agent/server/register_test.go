@@ -308,6 +308,76 @@ func TestRegisterTakenIDsNeverSpendCreations(t *testing.T) {
 
 /*
 ================
+TestRegisterClientKeyIsTheEdgesHop
+
+Behind the loopback edge the key is the right-most X-Forwarded-For
+entry (the one an appending edge wrote); a network peer is keyed on
+itself whatever it claims; an unusable hop falls back to X-Real-IP,
+then the peer.
+================
+*/
+func TestRegisterClientKeyIsTheEdgesHop(t *testing.T) {
+	cases := []struct {
+		remote, forwarded, realIP, want string
+	}{
+		{"127.0.0.1:40000", "203.0.113.9, 198.51.100.7", "", "198.51.100.7"},
+		{"127.0.0.1:40000", "198.51.100.7", "", "198.51.100.7"},
+		{"192.0.2.5:5000", "203.0.113.9", "203.0.113.8", "192.0.2.5"},
+		{"127.0.0.1:40000", "203.0.113.9, not-an-ip", "198.51.100.8", "198.51.100.8"},
+		{"[::1]:40000", "", "", "::1"},
+	}
+	for _, c := range cases {
+		request := httptest.NewRequest(http.MethodPost, registerPath, nil)
+		request.RemoteAddr = c.remote
+		if c.forwarded != "" {
+			request.Header.Set("X-Forwarded-For", c.forwarded)
+		}
+		if c.realIP != "" {
+			request.Header.Set("X-Real-IP", c.realIP)
+		}
+		if got := registerClientKey(request); got != c.want {
+			t.Fatalf("registerClientKey(%s, XFF %q, X-Real-IP %q) = %q, want %q",
+				c.remote, c.forwarded, c.realIP, got, c.want)
+		}
+	}
+}
+
+/*
+================
+TestRegisterPrependedAddressesShareTheEdgesBucket
+
+A client behind an appending edge that rotates the X-Forwarded-For
+entries it sends itself still lands in the bucket of the address the
+edge appended, so the per-address pacer stops it after the burst.
+================
+*/
+func TestRegisterPrependedAddressesShareTheEdgesBucket(t *testing.T) {
+	fixture, _ := registerFixture(t, true)
+	post := func(i int) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"id":"edge%03d","password":"password1"}`, i)
+		request := httptest.NewRequest(http.MethodPost, registerPath, strings.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:40000"
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Forwarded-For", fmt.Sprintf("203.0.113.%d, 198.51.100.7", i+1))
+		declareBrowser(request)
+		response := httptest.NewRecorder()
+		fixture.handler.ServeHTTP(response, request)
+		return response
+	}
+	for i := range registerAttemptBurst {
+		if response := post(i); response.Code != http.StatusOK {
+			t.Fatalf("registration %d = %d %s", i, response.Code, response.Body.String())
+		}
+	}
+	response := post(registerAttemptBurst)
+	if response.Code != http.StatusTooManyRequests || decodeObject(t, response)["code"] != registerCodeLimited {
+		t.Fatalf("rotated prepended address = %d %s, want 429 %s",
+			response.Code, response.Body.String(), registerCodeLimited)
+	}
+}
+
+/*
+================
 TestRegisterNeedsCreatingStore
 
 A store that cannot create accounts (a fixed catalog) keeps
