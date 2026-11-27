@@ -283,6 +283,25 @@ test("with registration Register sits between Connect and Exit on one row", t =>
 	assert.ok( register.rect[0] + register.rect[2] <= exit.rect[0], "Register ends before Exit" );
 });
 
+test("the login window and the popup share one panel, larger with room", t => {
+	const { owner, render } = loginFixture();
+	t.after( () => owner.dispose() );
+	const login = render( CLOSED );
+	const open = { ...CLOSED, open: true };
+	render( open );
+	const popup = render( open );
+	const pairs = [ [ "account", REGISTER_ID ], [ "password", REGISTER_PASSWORD ] ];
+	for ( const [loginId, popupId] of pairs ) {
+		const a = login.find( c => c.id === loginId ), b = popup.find( c => c.id === popupId );
+		assert.ok( a && b, loginId + " and " + popupId + " render" );
+		const round = rect => rect.map( v => Math.round( v * 100 ) / 100 );
+		assert.deepEqual( round( b.rect ), round( a.rect ), popupId + " sits where " + loginId + " does" );
+	}
+	const account = login.find( c => c.id === "account" ), connect = login.find( c => c.id === "login" );
+	assert.ok( account.rect[2] > 186, "1024 x 768 has room for the larger panel" );
+	assert.ok( connect.rect[2] > 91, "its buttons grow with it" );
+});
+
 test("the open popup replaces the login window's controls", t => {
 	const { owner, render } = loginFixture();
 	t.after( () => owner.dispose() );

@@ -28,7 +28,7 @@ import type { TitleNode, TitleInteraction } from "./internal/title-contract";
 import { skillPointReadouts } from "@/engine/foundation/ui/hud-readouts";
 import { serverStateBand } from "@/engine/foundation/ui/title-status";
 import { titleEditQuads } from "@/engine/foundation/ui/title-edit";
-import { drawRegisterEntry, drawRegisterWindow } from "./register-window";
+import { drawRegisterLogin, drawRegisterWindow, registerPanelPlacement } from "./register-window";
 
 // The authored width of the title's top and bottom bars (pstitle
 // GDR_STA_SCREENUP / GDR_STA_SCREENDOWN, 1600 x 172).
@@ -36,10 +36,9 @@ const SCREEN_BAR_WIDTH = 1600;
 // Port-only: on a narrow screen the version sits this far above the bottom,
 // on the project credit's row, clear of the copyright line.
 const NARROW_VERSION_BOTTOM = 45;
-// The Connect/Exit row's x offsets from the centre: native, and with the
-// port-only Register button between them (SRO_ACCOUNT_REGISTRATION).
+// The Connect/Exit row's x offsets from the centre. With the port-only
+// registration on, register-window.ts draws the login window and its row.
 const NATIVE_ROW = { connect: -100, exit: 9 } as const;
-const REGISTER_ROW = { connect: -146, register: -46, exit: 54 } as const;
 // The login window and the Register popup cross-fade like the server list.
 const PANEL_FADE_MS = 500;
 /*
@@ -758,119 +757,122 @@ export function createTitleUi(
 						mainAlpha = alpha * (1 - listAlpha) * (1 - registerAlpha),
 						interactive = !serverList && !registerOpen && phase !== "login-accepted";
 					picture( "GDR_STA_TITLE", undefined, alpha );
-					const loginWindow: UiRect = [ cx - 144, cy + 6, 288, 140 ];
+					// Port-only, not native (SRO_ACCOUNT_REGISTRATION): the login
+					// window and the Register popup share register-window.ts's
+					// panel, larger where the screen has room.
+					const panel = input.register ?
+						registerPanelPlacement( { w, cy, top, bottom }, 172 * scale ) :
+						null;
 					if ( mainAlpha > 0 ) {
 						const firstQuad = quads.length, firstControl = controls.length;
 						// Preserve 0x743B80's anchor where it fits; tall windows need a panel gap.
 						picture( "GDR_STA_LOGO", [
 							cx - 254 * scale,
-							Math.min( cy - 114, cy + 6 - 172 * scale - 8 ),
+							Math.min( cy - 114, (panel?.top ?? cy + 6) - 172 * scale - 8 ),
 							508 * scale,
 							172 * scale
 						], mainAlpha );
-						const login = loginWindow;
-						picture( "GDR_STA_LOGINWINDOW", login, mainAlpha );
-						for ( const name of [ "GDR_STATIC1", "GDR_STATIC2", "GDR_STATIC3" ] ) {
-							const n = nodes![name]!;
-							authoredText( n, data.text[n.text!] ?? "", local( name, login ), mainAlpha );
-						}
-						for (
-							const [name, id, value, caption, kind] of [ [
-								"GDR_EDIT_ID",
-								"account",
-								account,
-								"Account",
-								"text"
-							], [ "GDR_EDIT_PASS", "password", password, "Password", "password" ] ] as const
-						) {
-							const r = local( name, login );
-							if ( interactive ) {
-								controls.push( {
-									id,
-									kind,
-									value,
-									label: caption,
-									rect: r,
-									disabled: input.credentialsLocked === true
-								} );
-							}
-							paths.push( data.font.image );
-							quads.push(
-								...titleEditQuads( data.font, {
-									style: nodes![name]!,
-									rect: r,
-									value,
-									kind,
-									focused: input.focus === id,
-									selection: input.selection,
-									now: input.now,
-									alpha: mainAlpha
-								} )
-							);
-						}
-						// Only a login attempt locks the server choice. A list refresh
-						// must not: the overlay drops clicks on a disabled control, and
-						// the reveal starts a refresh exactly when players reach LIST.
-						button(
-							"GDR_BTN_SERVER",
-							"native:servers",
-							local( "GDR_BTN_SERVER", login ),
-							mainAlpha,
-							interactive,
-							input.credentialsLocked === true
-						);
-						authoredText(
-							nodes!.GDR_STA_SERVER!,
-							servers.find( s => s.id === selected )?.name ?? "",
-							local( "GDR_STA_SERVER", login ),
-							mainAlpha
-						);
-						const row = input.register ? REGISTER_ROW : NATIVE_ROW;
-						for (
-							const [name, id, x] of [ [ "GDR_BTN_OK", "login", cx + row.connect ], [
-								"GDR_BTN_CANCEL",
-								"logout",
-								cx + row.exit
-							] ] as const
-						) {
-							const n = nodes![name]!;
-							button(
-								name,
-								id,
-								[ x, cy + 156, n.rect.width, n.rect.height ],
-								mainAlpha,
-								interactive,
-								pending
-							);
-						}
-						// Port-only, not native (SRO_ACCOUNT_REGISTRATION).
-						if ( input.register ) {
-							const ok = nodes!.GDR_BTN_OK!;
-							const entry = drawRegisterEntry( nodes!, data.font, input.register, input, {
+						if ( input.register && panel ) {
+							const login = drawRegisterLogin( nodes!, data.font, data.text, input.register, input, {
+								...panel,
 								full,
-								login,
 								cx,
-								buttonY: cy + 156,
 								alpha: mainAlpha,
 								interactive,
-								rect: [ cx + REGISTER_ROW.register, cy + 156, ok.rect.width, ok.rect.height ],
+								account,
+								password,
+								server: servers.find( s => s.id === selected )?.name ?? "",
 								pending
 							} );
-							quads.push( ...entry.quads );
-							controls.push( ...entry.controls );
-							paths.push( ...entry.paths );
+							quads.push( ...login.quads );
+							controls.push( ...login.controls );
+							paths.push( ...login.paths );
+						} else {
+							const login: UiRect = [ cx - 144, cy + 6, 288, 140 ];
+							picture( "GDR_STA_LOGINWINDOW", login, mainAlpha );
+							for ( const name of [ "GDR_STATIC1", "GDR_STATIC2", "GDR_STATIC3" ] ) {
+								const n = nodes![name]!;
+								authoredText( n, data.text[n.text!] ?? "", local( name, login ), mainAlpha );
+							}
+							for (
+								const [name, id, value, caption, kind] of [ [
+									"GDR_EDIT_ID",
+									"account",
+									account,
+									"Account",
+									"text"
+								], [ "GDR_EDIT_PASS", "password", password, "Password", "password" ] ] as const
+							) {
+								const r = local( name, login );
+								if ( interactive ) {
+									controls.push( {
+										id,
+										kind,
+										value,
+										label: caption,
+										rect: r,
+										disabled: input.credentialsLocked === true
+									} );
+								}
+								paths.push( data.font.image );
+								quads.push(
+									...titleEditQuads( data.font, {
+										style: nodes![name]!,
+										rect: r,
+										value,
+										kind,
+										focused: input.focus === id,
+										selection: input.selection,
+										now: input.now,
+										alpha: mainAlpha
+									} )
+								);
+							}
+							// Only a login attempt locks the server choice. A list refresh
+							// must not: the overlay drops clicks on a disabled control, and
+							// the reveal starts a refresh exactly when players reach LIST.
+							button(
+								"GDR_BTN_SERVER",
+								"native:servers",
+								local( "GDR_BTN_SERVER", login ),
+								mainAlpha,
+								interactive,
+								input.credentialsLocked === true
+							);
+							authoredText(
+								nodes!.GDR_STA_SERVER!,
+								servers.find( s => s.id === selected )?.name ?? "",
+								local( "GDR_STA_SERVER", login ),
+								mainAlpha
+							);
+							for (
+								const [name, id, x] of [ [ "GDR_BTN_OK", "login", cx + NATIVE_ROW.connect ], [
+									"GDR_BTN_CANCEL",
+									"logout",
+									cx + NATIVE_ROW.exit
+								] ] as const
+							) {
+								const n = nodes![name]!;
+								button(
+									name,
+									id,
+									[ x, cy + 156, n.rect.width, n.rect.height ],
+									mainAlpha,
+									interactive,
+									pending
+								);
+							}
 						}
 						fitUiGroup( quads, controls, firstQuad, firstControl, playfield, full );
 					}
 					// Port-only, not native (SRO_ACCOUNT_REGISTRATION): the
 					// Register popup in the login window's place.
-					if ( registerAlpha > 0 && input.register ) {
+					if ( registerAlpha > 0 && input.register && panel ) {
 						const firstQuad = quads.length, firstControl = controls.length;
 						const popup = drawRegisterWindow( nodes!, data.font, data.text, input.register, input, {
+							...panel,
 							full,
-							login: loginWindow,
 							cx,
-							buttonY: cy + 156,
 							alpha: alpha * registerAlpha,
 							interactive: registerOpen && phase === "login"
 						} );

@@ -102,6 +102,56 @@ export function fitUiGroup(
 		Math.min( (top + bottom) / 2 - (bottom - top) * scale / 2, bounds[1] + bounds[3] - (bottom - top) * scale )
 	);
 	if ( scale === 1 && x === left && y === top ) return;
+	transformUiGroup( quads, controls, firstQuad, firstControl, screen, { left, top, x, y, scale }, options );
+}
+
+/*
+================
+zoomUiGroup
+
+Port-only: scale a control group by zoom about origin with the same
+transform fitUiGroup uses, so artwork, text runs, clips and hit targets
+stay together. An enlargement is the caller's choice; fitting the result
+into the screen afterwards stays fitUiGroup's.
+================
+*/
+export function zoomUiGroup(
+	quads: UiQuad[],
+	controls: UiControl[],
+	firstQuad: number,
+	firstControl: number,
+	origin: readonly [number, number],
+	zoom: number,
+	screen: UiRect
+): void {
+	if ( zoom === 1 || !(zoom > 0) ) return;
+	const [x, y] = origin;
+	transformUiGroup( quads, controls, firstQuad, firstControl, screen, { left: x, top: y, x, y, scale: zoom } );
+}
+
+/*
+================
+transformUiGroup
+
+Map a group's source corner (left, top) to (x, y) and scale it.
+================
+*/
+function transformUiGroup(
+	quads: UiQuad[],
+	controls: UiControl[],
+	firstQuad: number,
+	firstControl: number,
+	screen: UiRect,
+	map: {
+		readonly left: number;
+		readonly top: number;
+		readonly x: number;
+		readonly y: number;
+		readonly scale: number;
+	},
+	options: Pick<FitUiGroupOptions, "blocks" | "firstBlock"> = {}
+): void {
+	const { left, top, x, y, scale } = map;
 	/*
 	================
 	transform
