@@ -343,7 +343,8 @@ test("a watched AI sends everything it sends headless, each field checked", asyn
 	const { copilotCommand } = await import( sourceFileUrl( "src/engine/runtime/copilot/copilot-commands.ts" ).href );
 	const same = command => assert.deepEqual( copilotCommand( command, cart ), command, command.kind );
 	const refused = ( command, why ) => assert.equal( copilotCommand( command, cart ), null, why );
-	const cart = { cosRecords: [ { gid: 50, band: 2 } ] };
+	const room = { npc: 9, phase: "open", capacity: 150, gold: "0", items: [] };
+	const cart = { cosRecords: [ { gid: 50, band: 2 } ], storage: room };
 	// The premium package's daily resurrection and returns.
 	same( { kind: "premium-command", command: "resurrection" } );
 	same( { kind: "premium-command", command: "reverse-return", choice: 2 } );
@@ -353,7 +354,16 @@ test("a watched AI sends everything it sends headless, each field checked", asyn
 	same( { kind: "storage-move", move: { type: 2, source: 13, destination: 0, quantity: 5, gold: 0 } } );
 	same( { kind: "storage-move", move: { type: 12, source: 0, destination: 0, quantity: 0, gold: 250000 } } );
 	refused( { kind: "storage-move", move: { type: 2, source: 13, destination: 0, quantity: 5, gold: -1 } } );
+	refused( { kind: "storage-move", move: { type: 0x1f, source: 0, destination: 13, quantity: 5, gold: 0 } } );
 	refused( { kind: "storage-open-guild", gid: 9 }, "guild storage never" );
+	// The guild warehouse the player opened in their window stays theirs:
+	// a move or a sort would land in the open room.
+	const guildRoom = { ...cart, storage: { ...room, guild: true } };
+	const move = { kind: "storage-move", move: { type: 3, source: 0, destination: 13, quantity: 5, gold: 0 } };
+	assert.equal( copilotCommand( move, guildRoom ), null, "guild warehouse open" );
+	assert.equal( copilotCommand( { kind: "inventory-sort", container: "storage" }, guildRoom ), null );
+	assert.equal( copilotCommand( move, { ...cart, storage: null } ), null, "no warehouse open" );
+	same( { kind: "inventory-sort", container: "storage" } );
 	// Alchemy, on the player's request.
 	same( { kind: "alchemy-open" } );
 	same( { kind: "alchemy-start", mode: "reinforce", slots: [ 13, 14, 15 ] } );

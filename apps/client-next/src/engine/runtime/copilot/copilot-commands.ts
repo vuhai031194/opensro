@@ -27,6 +27,13 @@ import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay
 import type { AlchemyMode } from "@/engine/contracts/item-process";
 import type { PremiumCommand } from "@/engine/foundation/gameplay/count-job";
 import { JOB_ALIAS_MAX_LENGTH } from "@/engine/foundation/gameplay/job-guild";
+import {
+	STORAGE_GOLD_DEPOSIT,
+	STORAGE_GOLD_WITHDRAW,
+	STORAGE_MOVE_DEPOSIT,
+	STORAGE_MOVE_ROOM,
+	STORAGE_MOVE_WITHDRAW
+} from "@/engine/foundation/gameplay/storage-room";
 
 // Item slots are a byte on the wire.
 const MAX_SLOT = 0xff;
@@ -42,6 +49,16 @@ const WHISPER_CHANNEL = 2;
 // options (social.ts); every other invitation may only be declined.
 const PARTY_INVITATIONS: ReadonlySet<number> = new Set( [ 2, 3 ] );
 const SORT_CONTAINERS: ReadonlySet<string> = new Set( [ "bag", "storage", "cos" ] );
+// The account warehouse's move kinds (storage-room.ts): within the room,
+// deposit, withdraw, gold out and gold in. The guild warehouse's own wire
+// types (0x1D..0x21) are the worker's to derive, never the window's to pass.
+const ACCOUNT_STORAGE_MOVES: ReadonlySet<number> = new Set( [
+	STORAGE_MOVE_ROOM,
+	STORAGE_MOVE_DEPOSIT,
+	STORAGE_MOVE_WITHDRAW,
+	STORAGE_GOLD_WITHDRAW,
+	STORAGE_GOLD_DEPOSIT
+] );
 const MAX_REGION = 0xffff;
 // The Item Mall: any offer this window's own catalogue lists, bought with
 // silk (points 0), as the AI buys headless. What silk is spent on is the
@@ -145,14 +162,31 @@ function mallBuy( value: unknown, gameplay: GameplayState | null ): object | nul
 
 /*
 ================
+accountStorageOpen
+
+The window's open warehouse is the account's own, not the guild's. A
+storage move or sort goes to whichever room is open (gameplay.ts), and
+the guild warehouse stays the guild's: the player may have opened it
+in their own window.
+================
+*/
+function accountStorageOpen( gameplay: GameplayState | null ): boolean {
+	const room = gameplay?.storage;
+	return !!room && room.phase === "open" && room.guild !== true;
+}
+
+/*
+================
 storageMove
 
 An account storage move rebuilt field by field (storage-room.ts
-StorageMove: items and gold between the bag and the storage).
+StorageMove: items and gold between the bag and the storage), only of
+the account kinds (ACCOUNT_STORAGE_MOVES) and only while the open room
+is the account's (accountStorageOpen).
 ================
 */
-function storageMove( value: unknown ): object | null {
-	if ( !value || typeof value !== "object" ) return null;
+function storageMove( value: unknown, gameplay: GameplayState | null ): object | null {
+	if ( !value || typeof value !== "object" || !accountStorageOpen( gameplay ) ) return null;
 	const r = value as Record<string, unknown>;
 	const type = int( r.type, 0, MAX_SLOT ),
 		source = int( r.source, 0, MAX_SLOT ),
@@ -160,8 +194,8 @@ function storageMove( value: unknown ): object | null {
 		quantity = int( r.quantity, 0, MAX_QUANTITY ),
 		gold = int( r.gold, 0, MAX_GOLD );
 	if (
-		type === undefined || source === undefined || destination === undefined || quantity === undefined ||
-		gold === undefined
+		type === undefined || !ACCOUNT_STORAGE_MOVES.has( type ) || source === undefined ||
+		destination === undefined || quantity === undefined || gold === undefined
 	) return null;
 	return { kind: "storage-move", move: { type, source, destination, quantity, gold } };
 }
@@ -214,7 +248,7 @@ function rebuild(
 		case "mall-buy":
 			return mallBuy( raw.request, gameplay );
 		case "storage-move":
-			return storageMove( raw.move );
+			return storageMove( raw.move, gameplay );
 		case "alchemy-start":
 			return alchemyStart( raw );
 		case "premium-command": {
@@ -397,6 +431,8 @@ function rebuild(
 		}
 		case "inventory-sort":
 			if ( typeof raw.container !== "string" || !SORT_CONTAINERS.has( raw.container ) ) return null;
+			// "storage" sorts the open warehouse: the account's only.
+			if ( raw.container === "storage" && !accountStorageOpen( gameplay ) ) return null;
 			return raw.gid === undefined ?
 				{ kind, container: raw.container } :
 				gid === undefined ?
