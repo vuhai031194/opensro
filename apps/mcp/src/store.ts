@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Rule } from "./rules";
+import type { FarmSpot } from "./spots";
 
 const PAIRING_CODE_BYTES = 16;
 
@@ -35,6 +36,8 @@ export interface Playbook {
 	rules: Rule[];
 	hunt?: SavedHunt;
 	potion?: { enabled: boolean; hpBelow: number; mpBelow: number; };
+	// Where the character farmed and how it went (spots.ts).
+	spots?: FarmSpot[];
 }
 
 export type RecordKind = "builds" | "notes" | "sessions";

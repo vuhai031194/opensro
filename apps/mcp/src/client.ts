@@ -40,6 +40,8 @@ import type {
 import type { HostMessage, WorkerMessage } from "@/engine/contracts/simulation";
 import { codenameForRef, nameForCodename, nameForRef, searchKey, text } from "./names";
 import { toWorld, type WirePose, type WorldPoint } from "./geo";
+import { MODE_GOLD, petLoots } from "./pets";
+import { parseRefusal, refusalMeaning } from "./refusals";
 
 // How long sign-in waits for the server list, then for the login; a caller
 // with a tool deadline passes a smaller budget (sro_connect retries).
@@ -50,32 +52,11 @@ const JOURNAL_LIMIT = 400;
 // The chargen answer for a name the server's filter or roster refuses.
 const NAME_REFUSED_CODE = 12;
 const CHAT_HISTORY_SLACK_MS = 2000;
-// What the server's item refusals (0xB06D [2, code]) mean, from its own
-// table (item/wire/opcodes.go): "Inventory rejected: 18" read as noise to
-// the model (playtest, 2026-11-27).
-const INVENTORY_REFUSALS: Readonly<Record<number, string>> = {
-	0x02: "invalid request: most often a shop that is no longer open",
-	0x03: "the item is already gone",
-	0x07: "the bag is full",
-	0x0e: "that item cannot be worn there",
-	0x0f: "not enough gold",
-	0x10: "level too low",
-	0x12: "the drop still belongs to another player",
-	0x16: "made for the other gender",
-	0x2f: "made for the other race (Chinese or European)",
-	0x30: "not enough STR",
-	0x31: "not enough INT",
-	0x32: "cannot mix heavy armour, light armour and clothes: change every piece together",
-	0x35: "not while talking to an NPC or trading",
-	0x37: "a broken item cannot be worn",
-	0x39: "this item cannot be picked up",
-	0x3b: "this shop does not deal in that item",
-	0x5b: "the item is still cooling down",
-	0x6c: "level too low to use it",
-	0x89: "not while dead"
-};
 // The notice the client shows for a blocked line of attack (0x3010).
 const BLOCKED_LINE_NOTICE = "UIIT_SKILL_USE_FAIL_PATH_INTERRUPTED";
+// "Cannot find target" (native notice 259): the target is not there for
+// the server any more.
+const INVALID_TARGET_NOTICE = "UIIT_MSG_STRGERR_INVALID_TARGET";
 // A filed bug report's answer from the Agent, inside the 50 s tool budget.
 const BUG_REPORT_WAIT_MS = 45000;
 const LOW_HP_RATIO = 0.3;
@@ -91,12 +72,16 @@ export interface WindowSnapshot {
 	readonly hp: readonly (readonly [number, number])[];
 	readonly dead: readonly number[];
 	readonly simTimeMs: number;
+	// The window's Berserk gauge, as its HUD draws it.
+	readonly berserk: number;
 }
 
 // The BYE the server sends a session another login replaced (network.ts
 // reason 6); that session cannot resume, and must not sign in again on its
 // own while the newer one plays.
 const REPLACED_CODE = "server_bye_6";
+// Berserk (Hwan): kills fill a gauge to BERSERK_FULL (the HUD's five orbs).
+export const BERSERK_FULL = 5;
 
 export interface ClientConfig {
 	readonly origin: string;
@@ -160,6 +145,8 @@ export class HeadlessClient {
 	private readyRevision = -1;
 	// A travel event came since world-ready was last sent (maybeWorldReady).
 	private travelAnswerDue = false;
+	// The Berserk gauge the last orb-gauge feedback told (0 to BERSERK_FULL).
+	private berserk = 0;
 	private lowHpRaised = false;
 	private chatSeen = 0;
 	private noticeSeen = 0;
@@ -332,6 +319,16 @@ export class HeadlessClient {
 				this.travelRevision = event.travel.revision ?? 0;
 				this.travelAnswerDue = true;
 				break;
+			// The Berserk (Hwan) gauge, 0 to BERSERK_FULL, as the HUD's orbs show it.
+			// orb-clear is not the gauge: it ends the HUD's violet fill animation,
+			// and the worker sends one after nearly every gauge update (feedback.ts
+			// 0x30B3 type 4). Read as "empty", it held the gauge at 0 for good
+			// (skills session, 2026-11-27: "Berserk: 0/5" 142 times, five orbs lit).
+			case "orb-gauge":
+				if ( Number.isInteger( event.value ) && event.value >= 0 && event.value <= BERSERK_FULL ) {
+					this.berserk = event.value;
+				}
+				break;
 			case "gameplay":
 				this.applyGameplay( event.state, event.delta === true );
 				break;
@@ -415,8 +412,20 @@ export class HeadlessClient {
 		}
 		const goldBefore = Number( before?.progression?.gold ?? NaN ),
 			goldAfter = Number( after.progression?.gold ?? NaN );
-		if ( this.lootArmed && goldAfter > goldBefore ) {
-			this.note( "loot", `Picked up ${goldAfter - goldBefore} gold (now ${goldAfter})` );
+		if ( this.lootArmed && goldAfter > goldBefore && after.shop ) {
+			// A shop is open: a sale paid it, not a pickup (live run, 2026-11-27:
+			// a junk sale read as five gold pickups in town).
+			this.note( "shop", `Gold +${goldAfter - goldBefore} from a sale (now ${goldAfter})` );
+		} else if ( this.lootArmed && goldAfter > goldBefore ) {
+			// With a pick-up pet taking gold, the pet picked it up: the line
+			// read as the character still running after gold (owner, 2026-11-27).
+			const pet = (petLoots( after.cosRecords ) & MODE_GOLD) !== 0;
+			this.note(
+				"loot",
+				pet ?
+					`Gold +${goldAfter - goldBefore} (pet, now ${goldAfter})` :
+					`Picked up ${goldAfter - goldBefore} gold (now ${goldAfter})`
+			);
 		}
 		// Loot is more of an item than before, counted by kind: an equip,
 		// an unequip or a sort only moves items between slots, and a bag
@@ -481,9 +490,13 @@ export class HeadlessClient {
 			// notice alone on every later swing: the hunt counts either
 			// (playtest, 2026-11-27: a bow shot at one blocked target for
 			// minutes while the owner watched).
-			if ( (notice as { key?: unknown; } | null)?.key === BLOCKED_LINE_NOTICE ) {
+			const key = (notice as { key?: unknown; } | null)?.key;
+			if ( key === BLOCKED_LINE_NOTICE ) {
 				this.note( "blocked", "Something blocks the line of attack" );
 			}
+			// "Cannot find target": the target the hunt chose is gone or out of
+			// reach of the server's view; the hunt drops it (runtime.ts).
+			if ( key === INVALID_TARGET_NOTICE ) this.note( "target-lost", "The server cannot find the target" );
 		}
 		this.noticeSeen = notices.length;
 		const me = this.localVitals();
@@ -496,9 +509,13 @@ export class HeadlessClient {
 			this.note( "refused", `Skill refused: ${JSON.stringify( after.skillDenied )}` );
 		}
 		if ( after.error && after.error !== before?.error ) {
-			const code = /^Inventory rejected: (\d+)$/.exec( String( after.error ) )?.[1];
-			const meaning = code !== undefined ? INVENTORY_REFUSALS[Number( code )] : undefined;
-			this.note( "refused", `Game refused an action: ${String( after.error )}${meaning ? ` (${meaning})` : ""}` );
+			// The meaning rides along (refusals.ts): the runtime reads the code,
+			// the model and the owner read the words.
+			const refusal = parseRefusal( String( after.error ) );
+			this.note(
+				"refused",
+				`Game refused an action: ${String( after.error )}${refusal ? ` (${refusalMeaning( refusal )})` : ""}`
+			);
 		}
 	}
 
@@ -602,6 +619,7 @@ export class HeadlessClient {
 		for ( const [gid, hp] of snapshot.hp ) this.hp.set( gid, hp );
 		for ( const gid of snapshot.dead ) this.dead.add( gid );
 		this.setSimTime( snapshot.simTimeMs );
+		this.berserk = snapshot.berserk;
 		this.chatSeen = this.gameplay?.chat?.lines?.length ?? 0;
 		this.noticeSeen = (this.gameplay as { notices?: readonly unknown[]; } | null)?.notices?.length ?? 0;
 		this.enteredAt = Date.now();
@@ -946,6 +964,18 @@ export class HeadlessClient {
 
 	inWorld(): boolean {
 		return this.session?.phase === "world";
+	}
+
+	/*
+	================
+	berserkGauge
+
+	The Berserk (Hwan) gauge: kills fill it to BERSERK_FULL, and a full
+	gauge can be fired ({ kind: "berserk" }).
+	================
+	*/
+	berserkGauge(): number {
+		return this.berserk;
 	}
 
 	localGid(): number {

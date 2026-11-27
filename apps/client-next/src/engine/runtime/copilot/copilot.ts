@@ -83,7 +83,9 @@ const FORWARDED_EVENTS: ReadonlySet<string> = new Set( [
 	"hp-refresh",
 	"hp-revive",
 	"hp-result",
-	"level-up"
+	"level-up",
+	// The Berserk gauge the HUD's orbs draw: the AI fires it when full.
+	"orb-gauge"
 ] );
 
 // Catalogues left out of what is sent: the GM catalogue the AI never reads,
@@ -162,7 +164,7 @@ export function createCopilot(
 	let lastSendAt = 0, lastTimeAt = 0, line = "";
 	let session: SessionState | null = null, sessionDirty = false, simTimeMs = 0;
 	let gameplay: GameplayState | null = null;
-	let outbox: WorldEvent[] = [], needSnapshot = false;
+	let outbox: WorldEvent[] = [], needSnapshot = false, berserk = 0;
 	const entities = new Map<number, EntityState>(), hp = new Map<number, number>(), dead = new Set<number>();
 	const inbox: Inbound[] = [];
 
@@ -206,6 +208,9 @@ export function createCopilot(
 				return;
 			case "hp-result":
 				if ( event.fatal ) dead.add( event.gid );
+				return;
+			case "orb-gauge":
+				berserk = event.value;
 				return;
 			default:
 				return;
@@ -300,6 +305,7 @@ export function createCopilot(
 			entities: [ ...entities.values() ],
 			hp: [ ...hp ],
 			dead: [ ...dead ],
+			berserk,
 			simTimeMs
 		} );
 		send( { t: "control", ai: aiPlays } );

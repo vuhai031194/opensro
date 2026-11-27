@@ -29,6 +29,7 @@ import {
 	skillSearch
 } from "./names";
 import { RAW_ALLOWED, rawCommandRefusal, rawTargetRefusal } from "./policy";
+import { BERSERK_FULL } from "./runtime";
 
 const CHANNEL_IDS = { all: 1, whisper: 2, party: 4, guild: 5 } as const;
 const STAT_PRESS_GAP_MS = 150;
@@ -169,6 +170,24 @@ export function registerActionTools( ctx: Ctx ) {
 				}; it may well join in. Watch low-hp and step away with sro_move if HP falls fast.` :
 				"";
 			return ok( `Attacking ${e.name} (gid ${gid}). Use sro_wait to follow the fight.${careful}` );
+		} )
+	);
+
+	server.registerTool(
+		"sro_berserk",
+		{
+			title: "Berserk",
+			description:
+				"Fire the Berserk (Hwan) gauge once it is full (5/5, filled by kills; sro_status shows it): double damage and double running speed for about a minute. Good into a crowd, against a champion, giant or unique, or to get away. The hunt also fires it on its own.",
+			inputSchema: {}
+		},
+		guard( () => {
+			const { c, rt } = requireAlive( ctx );
+			const gauge = c.berserkGauge();
+			if ( gauge < BERSERK_FULL ) return fail( `The Berserk gauge is ${gauge}/${BERSERK_FULL}: kills fill it.` );
+			return rt.fireBerserk( "asked" ) ?
+				ok( "Berserk: double damage and speed for about a minute." ) :
+				fail( "Berserk was just fired." );
 		} )
 	);
 

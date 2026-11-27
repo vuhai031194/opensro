@@ -198,12 +198,16 @@ test("once welcomed it sends a whole snapshot, then the world as it changes", ()
 		sequence: 2,
 		events: [
 			{ kind: "despawn", gid: 7 },
-			{ kind: "native", opcode: 0x3017, payload: new Uint8Array( 8 ) }
+			{ kind: "native", opcode: 0x3017, payload: new Uint8Array( 8 ) },
+			{ kind: "orb-gauge", value: 3 },
+			{ kind: "orb-clear" }
 		]
 	} );
 	copilot.frame( 500 );
 	const world = socket.sent.filter( m => m.t === "world" ).at( -1 );
-	assert.deepEqual( world.events.map( e => e.kind ), [ "despawn" ] );
+	// The Berserk gauge goes too (the AI fires it when full); the HUD's
+	// fill animation does not.
+	assert.deepEqual( world.events.map( e => e.kind ), [ "despawn", "orb-gauge" ] );
 });
 
 test("the AI's commands pass only from the allowlist, and never while the player plays", () => {
@@ -264,6 +268,40 @@ test("each command is rebuilt from what its kind allows; the rest never reaches 
 	assert.equal( copilotCommand( { kind: "attack", gid: "7" }, null ), null );
 	assert.equal( copilotCommand( { kind: "exchange-request", gid: 7 }, null ), null );
 	assert.equal( copilotCommand( { kind: "gm-command", line: "/item" }, null ), null );
+	// Berserk passes bare: nothing it carries rides along.
+	assert.deepEqual( copilotCommand( { kind: "berserk", target: 7 }, null ), { kind: "berserk" } );
+	// The mall: its catalogue may load; a purchase passes for any offer
+	// this window's catalogue lists at that exact place, with silk.
+	assert.deepEqual( copilotCommand( { kind: "mall-open" }, null ), { kind: "mall-open" } );
+	const offer = ( packageId, name, icon ) => ({
+		packageId,
+		group: 1,
+		shop: 2,
+		tab: 3,
+		slot: packageId % 10,
+		name,
+		icon
+	});
+	const mallState = {
+		itemMall: {
+			offers: [
+				offer( 11, "SN_PACKAGE_ITEM_MALL_HP_SUPERSET_5_BAG", "item\\etc\\mall_hp_superset_5_bag.ddj" ),
+				offer( 12, "SN_PACKAGE_ITEM_MALL_QUIVER", "item\\etc\\mall_quiver.ddj" ),
+				offer( 13, "SN_PACKAGE_ITEM_COS_P_RABBIT_SCROLL", "item\\cos\\rabbit.ddj" )
+			]
+		}
+	};
+	const buy = ( packageId, extra = {} ) => ({
+		kind: "mall-buy",
+		request: { group: 1, shop: 2, tab: 3, slot: packageId % 10, quantity: 1, points: 0, packageId, ...extra }
+	});
+	assert.deepEqual( copilotCommand( buy( 11 ), mallState ), buy( 11 ) );
+	assert.deepEqual( copilotCommand( buy( 12 ), mallState ), buy( 12 ) );
+	assert.deepEqual( copilotCommand( buy( 13 ), mallState ), buy( 13 ), "a pet, as headless" );
+	assert.equal( copilotCommand( buy( 14 ), mallState ), null, "not in the catalogue" );
+	assert.equal( copilotCommand( buy( 11, { slot: 9 } ), mallState ), null, "not where the catalogue lists it" );
+	assert.equal( copilotCommand( buy( 11, { points: 5 } ), mallState ), null );
+	assert.equal( copilotCommand( buy( 11 ), null ), null, "no catalogue loaded" );
 	// Only a party's invitation may be accepted; any may be declined.
 	const invited = type => ({ social: { invitation: { type, gid: 9 } } });
 	assert.deepEqual( copilotCommand( { kind: "social-consent", accept: true }, invited( 2 ) ), {
@@ -275,6 +313,71 @@ test("each command is rebuilt from what its kind allows; the rest never reaches 
 		kind: "social-consent",
 		accept: false
 	} );
+	// Wearing: the double-click's whole-item move (quantity 0) only with its activation flag.
+	assert.deepEqual(
+		copilotCommand( { kind: "inventory-move", source: 20, destination: 6, quantity: 0, activation: true }, null ),
+		{ kind: "inventory-move", source: 20, destination: 6, quantity: 0, activation: true }
+	);
+	assert.equal( copilotCommand( { kind: "inventory-move", source: 20, destination: 6, quantity: 0 }, null ), null );
+	// The pick-up pet's bag: out of it and sold from it; nothing into it, no other companion.
+	const pets = { cosRecords: [ { gid: 40, band: 4 }, { gid: 41, band: 3 } ] };
+	assert.deepEqual( copilotCommand( { kind: "cos-transfer", gid: 40, toCos: false, source: 2, extra: 1 }, pets ), {
+		kind: "cos-transfer",
+		gid: 40,
+		toCos: false,
+		source: 2
+	} );
+	assert.equal( copilotCommand( { kind: "cos-transfer", gid: 40, toCos: true, source: 20 }, pets ), null );
+	assert.equal( copilotCommand( { kind: "cos-transfer", gid: 41, toCos: false, source: 2 }, pets ), null );
+	assert.equal( copilotCommand( { kind: "cos-transfer", gid: 40, toCos: false, source: 2 }, null ), null );
+	assert.deepEqual( copilotCommand( { kind: "cos-shop-sell", gid: 40, slot: 3, quantity: 1 }, pets ), {
+		kind: "cos-shop-sell",
+		gid: 40,
+		slot: 3,
+		quantity: 1
+	} );
+	assert.equal( copilotCommand( { kind: "cos-shop-sell", gid: 41, slot: 3, quantity: 1 }, pets ), null );
+});
+
+test("a watched AI sends everything it sends headless, each field checked", async () => {
+	const { copilotCommand } = await import( sourceFileUrl( "src/engine/runtime/copilot/copilot-commands.ts" ).href );
+	const same = command => assert.deepEqual( copilotCommand( command, cart ), command, command.kind );
+	const refused = ( command, why ) => assert.equal( copilotCommand( command, cart ), null, why );
+	const cart = { cosRecords: [ { gid: 50, band: 2 } ] };
+	// The premium package's daily resurrection and returns.
+	same( { kind: "premium-command", command: "resurrection" } );
+	same( { kind: "premium-command", command: "reverse-return", choice: 2 } );
+	refused( { kind: "premium-command", command: "gm" }, "not a premium command" );
+	// The account storage, items and gold.
+	same( { kind: "storage-open", gid: 9 } );
+	same( { kind: "storage-move", move: { type: 2, source: 13, destination: 0, quantity: 5, gold: 0 } } );
+	same( { kind: "storage-move", move: { type: 12, source: 0, destination: 0, quantity: 0, gold: 250000 } } );
+	refused( { kind: "storage-move", move: { type: 2, source: 13, destination: 0, quantity: 5, gold: -1 } } );
+	refused( { kind: "storage-open-guild", gid: 9 }, "guild storage never" );
+	// Alchemy, on the player's request.
+	same( { kind: "alchemy-open" } );
+	same( { kind: "alchemy-start", mode: "reinforce", slots: [ 13, 14, 15 ] } );
+	same( { kind: "alchemy-close" } );
+	refused( { kind: "alchemy-start", mode: "reinforce", slots: [ 13, 14, 15, 16, 17, 18 ] } );
+	refused( { kind: "alchemy-start", mode: "smash", slots: [ 13 ] } );
+	// Teleports, quests, jobs, the flag war, leaving a guild.
+	same( { kind: "travel-gate", gid: 9, type: 2, target: 3, minLevel: 20 } );
+	refused( { kind: "travel-gate", gid: 9, type: 7, target: 3 } );
+	same( { kind: "quest-abandon", refId: 12 } );
+	same( { kind: "job-join", gid: 9, job: 1 } );
+	same( { kind: "job-alias", gid: 9, mode: 1, alias: "Arrow14" } );
+	refused( { kind: "job-alias", gid: 9, mode: 1, alias: "ThisAliasIsTooLong" } );
+	same( { kind: "job-withdraw", gid: 9 } );
+	same( { kind: "flagwar-register" } );
+	same( { kind: "guild-leave", gid: 0 } );
+	// The character's own transport only.
+	same( { kind: "cos-shop-buy", gid: 50, tab: 0, slot: 2, quantity: 5 } );
+	same( { kind: "cos-clean", gid: 50 } );
+	refused( { kind: "cos-clean", gid: 51 }, "not this character's transport" );
+	// What the AI never sends stays out.
+	refused( { kind: "exchange-request", gid: 7 } );
+	refused( { kind: "item-drop", slot: 13 } );
+	refused( { kind: "guild-dissolve", gid: 9 } );
 });
 
 test("SHA-256 and HMAC match the published vectors", () => {

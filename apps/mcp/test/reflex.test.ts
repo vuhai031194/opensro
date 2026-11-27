@@ -12,12 +12,13 @@ mocked timers. No game server needed.
 */
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { buy, nearestPlace, potionCount, potionSlot, recallToTown } from "../src/actions";
-import { places } from "../src/names";
+import { buy, nearestPlace, potionCount, potionSlot, recallToTown, sell } from "../src/actions";
+import { masteryCost, places } from "../src/names";
 import type { HeadlessClient } from "../src/client";
 import { fromWorld } from "../src/geo";
+import { MASTERY } from "../src/guide";
 import { ChatGuard } from "../src/policy";
-import { Runtime, type HuntPlan } from "../src/runtime";
+import { Runtime, type HuntPlan, type RuntimeDeps } from "../src/runtime";
 
 const TICK_MS = 300;
 const PLAN = {
@@ -36,7 +37,7 @@ A client that is dead or alive as the test says, records its commands
 and notes, and travels to town when told.
 ================
 */
-function scriptedCharacter() {
+function scriptedCharacter( store: object | null = null ) {
 	const state = { dead: false, revision: 1, settled: true, at: { x: 6540, y: 1510 } };
 	const commands: { kind: string; choice?: number; slot?: number; }[] = [];
 	const notes: { kind: string; words: string; }[] = [];
@@ -51,6 +52,8 @@ function scriptedCharacter() {
 		eventsSince: ( seq: number ) => events.filter( e => e.seq > seq ),
 		lastEventSeq: () => events.length,
 		localGid: () => 1,
+		berserk: 0,
+		berserkGauge: () => client.berserk,
 		localVitals: () => undefined,
 		tracked: () => [],
 		localPosition: () => ({
@@ -80,7 +83,7 @@ function scriptedCharacter() {
 		client: client as unknown as HeadlessClient,
 		nav: null,
 		chat: new ChatGuard(),
-		store: null,
+		store: store as RuntimeDeps["store"],
 		character: "Tester"
 	} );
 	// A world without an Item Mall: supplies are bought with gold, as the
@@ -441,7 +444,7 @@ test("A hunt takes a clear target before one standing beside a champion it does 
 	assert.equal( inner.pickTarget( [ beside, champion ], here, h, 1 )?.gid, 1, "with no other, still a target" );
 });
 
-test("Something in the line of attack: the hunt steps up to the target, then takes another", () => {
+test("Something in the line of attack: the hunt steps up to the target, then takes another", async () => {
 	const { client, runtime, commands, notes } = scriptedCharacter();
 	runtime.startHunt( PLAN, false );
 	const target = { gid: 5, kind: "monster", name: "Scarecrow", pos: { x: 6550, y: 1520, dungeon: false }, raw: {} };
@@ -454,6 +457,8 @@ test("Something in the line of attack: the hunt steps up to the target, then tak
 	inner.lineBlocked();
 	assert.equal( commands.filter( c => c.kind === "move" ).length, 0, "once may be a passing body" );
 	inner.lineBlocked();
+	// The step asks the route service first (none here: a straight step).
+	await new Promise( resolve => setImmediate( resolve ) );
 	assert.equal( commands.filter( c => c.kind === "move" ).length, 1, "twice: step up to it" );
 	inner.lineBlocked();
 	inner.lineBlocked();
@@ -517,8 +522,7 @@ test("Hit on the way to a hunt, the character fights back, then walks on", () =>
 		hitAt: number;
 		underAttack(): boolean;
 		startDefence( plan: HuntPlan ): void;
-		afterDefence: HuntPlan | null;
-		hunt: { plan: HuntPlan; idleSince: number; };
+		hunt: { plan: HuntPlan; idleSince: number; returnTo: HuntPlan | null; } | null;
 		patrolTick( h: object, here: object, height: number, now: number ): void;
 	};
 	assert.equal( inner.underAttack(), false, "a monster near but no hit: walk on" );
@@ -528,18 +532,92 @@ test("Hit on the way to a hunt, the character fights back, then walks on", () =>
 	inner.startDefence( far );
 	assert.ok( notes.some( n => /Attacked on the way: fighting back/.test( n.words ) ) );
 	assert.equal( runtime.hunting(), true );
-	assert.equal( inner.hunt.plan.radius, 15, "a short fight where it stands" );
-	assert.ok( inner.hunt.plan.ranks.includes( "champion" ), "whatever hits back is fought" );
-	assert.equal( inner.afterDefence, far );
-	// Nothing left to fight: on to the hunt's own area (a walk, it is far).
+	assert.equal( inner.hunt?.plan.radius, 15, "a short fight where it stands" );
+	assert.ok( inner.hunt?.plan.ranks.includes( "champion" ), "whatever hits back is fought" );
+	assert.equal( inner.hunt?.returnTo, far );
+	assert.equal( runtime.lastPlan, far, "the fight is not the saved plan" );
+	assert.ok( !notes.some( n => /Hunt started: radius 15/.test( n.words ) ) );
+	// Nothing left to fight: on to the hunt's own area (a walk, it is far),
+	// without patrolling the fight's ring.
 	(client as unknown as Record<string, unknown>).tracked = () => [];
-	inner.hunt.idleSince = Date.now() - 10000;
-	inner.patrolTick( inner.hunt, { x: 6540, y: 1510, dungeon: false }, 0, Date.now() );
-	assert.equal( inner.afterDefence, null );
+	inner.hunt!.idleSince = Date.now() - 10000;
+	inner.patrolTick( inner.hunt!, { x: 6540, y: 1510, dungeon: false }, 0, Date.now() );
+	assert.ok( !notes.some( n => /patrolling/.test( n.words ) ) );
 	assert.match( runtime.task?.name ?? "", /walk to the hunting area/ );
 });
 
-test("A blocked line told only by the notice still moves the hunt on", () => {
+test("An errand during a fight on the way comes back to the plan, not to the fight", () => {
+	const { runtime } = scriptedCharacter();
+	const inner = runtime as unknown as { startDefence( plan: HuntPlan ): void; };
+	const far = { ...PLAN, center: { x: 7000, y: 1500, dungeon: false } };
+	inner.startDefence( far );
+	runtime.runTask( "an errand", () => new Promise( () => {} ) );
+	assert.equal( runtime.task?.plan, far );
+	runtime.cancelTask( "test over" );
+});
+
+test("A thin area widens the search step by step, and steps back when busy", () => {
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const { runtime, notes } = scriptedCharacter();
+		runtime.startHunt( { ...PLAN, radius: 30 }, false );
+		const inner = runtime as unknown as {
+			hunt: { reach: number; idleSince: number; target: number; windowAt: number; lastTickAt: number; };
+			widenTick( h: object, now: number, level: number ): boolean;
+		};
+		const h = inner.hunt;
+		const run = ( ms: number ) => {
+			for ( let t = 0; t < ms / TICK_MS; t++ ) {
+				mock.timers.tick( TICK_MS );
+				inner.widenTick( h, Date.now(), 10 );
+			}
+		};
+		// Nothing to fight for WIDEN_IDLE_MS: one step, and none sooner.
+		h.idleSince = Date.now();
+		run( 29000 );
+		assert.equal( h.reach, 30 );
+		run( 1500 );
+		assert.equal( h.reach, 45 );
+		assert.ok( notes.some( n => /Few monsters here: widening the search to radius 45/.test( n.words ) ) );
+		run( 60000 );
+		assert.equal( h.reach, 100, "two more steps, capped" );
+		// The window ends still thin at the widest, no farm spot remembered:
+		// the model is told once to choose another area.
+		run( 30000 );
+		assert.equal( notes.filter( n => /stays thin even at radius 100/.test( n.words ) ).length, 1 );
+		assert.ok( notes.some( n => /choose another area for level 10/.test( n.words ) ) );
+		// A busy window (a target all along) steps back towards the plan's.
+		h.idleSince = 0;
+		h.target = 9;
+		run( 120000 );
+		assert.ok( Math.abs( h.reach - 100 / 1.5 ) < 0.01 );
+		assert.ok( notes.some( n => /plentiful again: search radius back to 67/.test( n.words ) ) );
+		runtime.stopHunt( "test over" );
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+test("A fight on the way never widens", () => {
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const { runtime } = scriptedCharacter();
+		const inner = runtime as unknown as {
+			startDefence( plan: HuntPlan ): void;
+			hunt: { reach: number; idleSince: number; };
+			widenTick( h: object, now: number, level: number ): boolean;
+		};
+		inner.startDefence( { ...PLAN, center: { x: 7000, y: 1500, dungeon: false } } );
+		inner.hunt.idleSince = Date.now();
+		mock.timers.tick( 60000 );
+		inner.widenTick( inner.hunt, Date.now(), 10 );
+		assert.equal( inner.hunt.reach, 15 );
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+test("A blocked line told only by the notice still moves the hunt on", async () => {
 	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
 	try {
 		const { client, runtime, commands } = scriptedCharacter();
@@ -567,6 +645,7 @@ test("A blocked line told only by the notice still moves the hunt on", () => {
 		};
 		blocked();
 		blocked();
+		await new Promise( resolve => setImmediate( resolve ) );
 		assert.ok( commands.some( c => c.kind === "move" ), "stepped up to the target" );
 		blocked();
 		blocked();
@@ -599,4 +678,478 @@ test("Mall potion bags: the largest whose drink is at most half the pool, then s
 	assert.deepEqual( runtime.potionBagsWanted().filter( c => c.includes( "_HP_" ) ), [] );
 	assert.equal( potionSlot( client as unknown as HeadlessClient, "hp" ), 14 );
 	assert.equal( potionCount( client as unknown as HeadlessClient, "hp" ), 920 );
+});
+
+test("A pick-up pet out with its pickup on gets the drops it takes; the character leaves them", () => {
+	const { client, runtime } = scriptedCharacter();
+	runtime.startHunt( { ...PLAN, lootRadius: 25 }, false );
+	const drop = ( gid: number, codename: string, x: number ) => ({
+		gid,
+		kind: "item",
+		codename,
+		pos: { x, y: 1510, dungeon: false },
+		raw: { groundItem: {} }
+	});
+	const gold = drop( 1, "ITEM_ETC_GOLD_01", 6542 ), herb = drop( 2, "ITEM_ETC_HP_POTION_01", 6546 );
+	const inner = runtime as unknown as {
+		hunt: object;
+		nearestLoot( all: object[], here: object, h: object ): { gid: number; } | undefined;
+	};
+	const here = { x: 6540, y: 1510, dungeon: false };
+	const gameplay = client.gameplay as Record<string, unknown>;
+	assert.equal( inner.nearestLoot( [ gold, herb ], here, inner.hunt )?.gid, 1, "no pet: the nearest drop, gold" );
+	// Pickup on (0x80) for gold only: the character takes the herb.
+	gameplay.cosRecords = [ { band: 4, commandMode: 0x81 } ];
+	assert.equal( inner.nearestLoot( [ gold, herb ], here, inner.hunt )?.gid, 2 );
+	// Gold, equipment and other: nothing left for the character.
+	gameplay.cosRecords = [ { band: 4, commandMode: 0x87 } ];
+	assert.equal( inner.nearestLoot( [ gold, herb ], here, inner.hunt ), undefined );
+	// Pickup off: the character loots again.
+	gameplay.cosRecords = [ { band: 4, commandMode: 0x07 } ];
+	assert.equal( inner.nearestLoot( [ gold, herb ], here, inner.hunt )?.gid, 1 );
+});
+
+test("A full Berserk gauge fires into a crowd or at a ranked monster, and on a rule", () => {
+	const { client, runtime, commands, notes } = scriptedCharacter();
+	const monster = ( gid: number, x: number, rank?: string ) => ({
+		gid,
+		kind: "monster",
+		name: `M${gid}`,
+		hp: 50,
+		pos: { x, y: 1510, dungeon: false },
+		...(rank ? { rank } : {}),
+		raw: {}
+	});
+	const inner = runtime as unknown as { berserkTick( target: object, all: object[] ): void; berserkAt: number; };
+	const lone = monster( 1, 6550 );
+	client.berserk = 4;
+	inner.berserkTick( lone, [ lone, monster( 2, 6555 ), monster( 3, 6558 ) ] );
+	assert.equal( commands.filter( c => c.kind === "berserk" ).length, 0, "not full yet" );
+	client.berserk = 5;
+	inner.berserkTick( lone, [ lone ] );
+	assert.equal( commands.filter( c => c.kind === "berserk" ).length, 0, "one plain monster: keep it" );
+	inner.berserkTick( lone, [ lone, monster( 2, 6555 ), monster( 3, 6558 ) ] );
+	assert.equal( commands.filter( c => c.kind === "berserk" ).length, 1, "three around the target" );
+	assert.ok( notes.some( n => /Berserk: 3 monsters around M1/.test( n.words ) ) );
+	inner.berserkAt = 0;
+	const giant = monster( 9, 6550, "giant" );
+	inner.berserkTick( giant, [ giant ] );
+	assert.equal( commands.filter( c => c.kind === "berserk" ).length, 2, "a giant" );
+	// A rule fires it too, and says so when the gauge is short.
+	inner.berserkAt = 0;
+	client.berserk = 2;
+	runtime.rules = [ { name: "zerk", when: { hp_below: 101 }, do: { action: "berserk" } } ];
+	(runtime as unknown as { fire( rule: object ): void; }).fire( runtime.rules[0] );
+	assert.ok( notes.some( n => /Rule "zerk": the Berserk gauge is 2\/5/.test( n.words ) ) );
+});
+
+test("A monster hitting the character comes first, whatever the hunt had chosen", () => {
+	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
+	try {
+		const { client, runtime, commands, notes } = scriptedCharacter();
+		runtime.startHunt( PLAN, false );
+		runtime.start();
+		const monster = ( gid: number, x: number, level = 1 ) => ({
+			gid,
+			kind: "monster",
+			name: `M${gid}`,
+			level,
+			hp: 80,
+			maxHp: 80,
+			pos: { x, y: 1510, dungeon: false },
+			search: `m${gid}`,
+			raw: {}
+		});
+		// The far one is the hunt's target; the near one, outside the hunt's
+		// level limit, is the one striking.
+		const far = monster( 5, 6595 ), striker = monster( 7, 6552, 9 );
+		(client as unknown as Record<string, unknown>).tracked = () => [ far, striker ];
+		const inner = runtime as unknown as { hunt: { target: number; targetSince: number; }; };
+		inner.hunt.target = 5;
+		inner.hunt.targetSince = Date.now();
+		(client.gameplay as Record<string, unknown>).casts = [ { caster: 7, target: 1, token: 1, skill: 1 } ];
+		mock.timers.tick( TICK_MS );
+		assert.equal( inner.hunt.target, 7, "fights back" );
+		assert.deepEqual( commands.filter( c => c.kind === "attack" ).at( -1 ), { kind: "attack", gid: 7 } );
+		assert.ok( notes.some( n => /Attacked by M7: fighting back/.test( n.words ) ) );
+		runtime.stop();
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+test("A target whose line is walled counts its walk around, or is left when there is none", () => {
+	const { runtime } = scriptedCharacter();
+	runtime.startHunt( {
+		...PLAN,
+		radius: 100,
+		targets: [],
+		avoid: [],
+		ranks: [],
+		maxLevelAbove: 5,
+		avoidContested: false
+	}, false );
+	const monster = ( gid: number, x: number ) => ({
+		gid,
+		kind: "monster",
+		name: `M${gid}`,
+		level: 1,
+		hp: 50,
+		pos: { x, y: 1510, dungeon: false },
+		search: `m${gid}`,
+		raw: {}
+	});
+	const inner = runtime as unknown as {
+		hunt: object;
+		lines: Map<number, object>;
+		pickTarget( all: object[], here: object, h: object, level: number ): { gid: number; } | undefined;
+	};
+	const here = { x: 6540, y: 1510, dungeon: false };
+	const behind = monster( 1, 6548 ), open = monster( 2, 6570 );
+	// No verdict yet: the nearest.
+	assert.equal( inner.pickTarget( [ behind, open ], here, inner.hunt, 1 )?.gid, 1 );
+	// Walled with a walk of 60 around (more than the open one's 30): the open one.
+	inner.lines.set( 1, { clear: false, route: 20, at: Date.now(), from: here } );
+	assert.equal( inner.pickTarget( [ behind, open ], here, inner.hunt, 1 )?.gid, 1, "a short way round is fine" );
+	inner.lines.set( 1, { clear: false, route: 60, at: Date.now(), from: here } );
+	assert.equal( inner.pickTarget( [ behind, open ], here, inner.hunt, 1 )?.gid, 2, "too far round: left" );
+	inner.lines.set( 1, { clear: false, at: Date.now(), from: here } );
+	assert.equal( inner.pickTarget( [ behind ], here, inner.hunt, 1 ), undefined, "no way at all" );
+});
+
+test("Quickslots: what the hunt uses, from F1 key 1, written only where the bar differs", () => {
+	const { client, runtime, commands, notes } = scriptedCharacter();
+	const gameplay = client.gameplay as Record<string, unknown>;
+	gameplay.skills = [ 41, 107 ];
+	gameplay.skillCatalog = [
+		{ id: 41, level: 1, name: "SKILL_CH_SPEAR_PIERCE_A_01", group: 196, trainable: true, targetRequired: true },
+		{
+			id: 107,
+			level: 1,
+			name: "SKILL_CH_LIGHTNING_GIGONGTA_A_01",
+			group: 254,
+			trainable: true,
+			targetRequired: false
+		}
+	];
+	gameplay.inventory = [
+		{ slot: 13, codename: "ITEM_ETC_HP_POTION_01", quantity: 20 },
+		{ slot: 20, codename: "ITEM_ETC_SCROLL_RETURN_01", quantity: 2 }
+	];
+	// The player's own key 1 already holds the attack; their F4 binding stays theirs.
+	gameplay.quickSlots = [ { slot: 1, kind: 0x49, payload: 41 }, { slot: 31, kind: 0x49, payload: 999 } ];
+	const plan = { ...PLAN, skills: [ 41 ], buffs: [ 107 ] } as unknown as HuntPlan;
+	runtime.syncQuickslots( plan, true );
+	const sets = () =>
+		commands.filter( c => c.kind === "quickslot-set" ) as unknown as {
+			binding: { slot: number; kind: number; payload: number; };
+		}[];
+	assert.deepEqual( sets().map( c => c.binding ), [
+		{ slot: 2, kind: 0x49, payload: 107 },
+		{ slot: 3, kind: 0x46, payload: 0 },
+		{ slot: 4, kind: 0x46, payload: 7 }
+	], "key 1 already right; buff, HP potion and return scroll after it" );
+	assert.ok( notes.some( n => /^Quickslots: F1 1 .*, 2 .*, 3 .*, 4 /.test( n.words ) ) );
+	// The scroll is gone: its slot is cleared, as the AI wrote it; slot 31 is never touched.
+	gameplay.inventory = [ { slot: 13, codename: "ITEM_ETC_HP_POTION_01", quantity: 20 } ];
+	runtime.syncQuickslots( plan, true );
+	assert.deepEqual( sets().at( -1 )?.binding, { slot: 4, kind: 0, payload: 0 } );
+	assert.ok( !sets().some( c => c.binding.slot === 31 ) );
+});
+
+test("Dead with a resurrection scroll, the character revives where it fell; unanswered, in town", () => {
+	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
+	try {
+		const { client, runtime, state, commands, notes } = scriptedCharacter();
+		client.gameplay.inventory = [ { slot: 21, codename: "ITEM_MALL_RESURRECTION_100P_SCROLL", quantity: 1 } ];
+		runtime.startHunt( PLAN, false );
+		runtime.start();
+		state.dead = true;
+		mock.timers.tick( TICK_MS );
+		mock.timers.tick( 3000 );
+		assert.deepEqual( commands.filter( c => c.kind === "item-use" ), [ { kind: "item-use", slot: 21 } ] );
+		assert.equal( commands.filter( c => c.kind === "rebirth" ).length, 0, "no town revival yet" );
+		assert.ok( notes.some( n => /reading .* to revive here/.test( n.words ) ) );
+		// The scroll did nothing (refused): town after the wait.
+		mock.timers.tick( 6500 );
+		assert.equal( commands.filter( c => c.kind === "rebirth" ).length, 1 );
+		runtime.stop();
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+test("Between fights the hunt spends points by the saved build, and not again where it spent nothing", async () => {
+	const build = { key: "pacheon", masteries: [ MASTERY.pacheon ], stats: "str" };
+	const { client, runtime, commands, notes } = scriptedCharacter( {
+		loadPlaybook: () => undefined,
+		loadRecord: ( kind: string ) => kind === "builds" ? build : undefined
+	} );
+	masteryCost[9] ??= 100;
+	const price = masteryCost[9];
+	const progression = {
+		level: 10,
+		skillPoints: price + 5,
+		statPoints: 0,
+		masteries: [ { id: MASTERY.pacheon, level: 9 } ]
+	};
+	Object.assign( client.gameplay, { progression } );
+	// The server's answer: the mastery level up, its price paid.
+	client.command = ( command: { kind: string; id?: number; } ) => {
+		commands.push( command );
+		if ( command.kind === "mastery-train" ) {
+			progression.masteries = [ { id: MASTERY.pacheon, level: progression.masteries[0].level + 1 } ];
+			progression.skillPoints -= price;
+		}
+		return commands.length;
+	};
+	const inner = runtime as unknown as { buildTick( now: number ): void; building: boolean; buildCheckAt: number; };
+	const settle = async () => {
+		for ( let i = 0; i < 50 && inner.building; i++ ) await new Promise( r => setTimeout( r, 10 ) );
+	};
+	inner.buildTick( Date.now() );
+	await settle();
+	assert.deepEqual( commands.filter( c => c.kind === "mastery-train" ), [ {
+		kind: "mastery-train",
+		id: MASTERY.pacheon
+	} ] );
+	assert.ok( notes.some( n => n.words.endsWith( ` 9 -> 10 (${price} SP)` ) && n.words.startsWith( "Build: " ) ) );
+	// At the character level now: nothing to spend, and no check for 30 s.
+	inner.buildTick( Date.now() );
+	inner.buildCheckAt = 0;
+	inner.buildTick( Date.now() );
+	await settle();
+	assert.equal( commands.filter( c => c.kind === "mastery-train" ).length, 1 );
+	// The player holding the controls ends a run before its first step.
+	progression.level = 11;
+	masteryCost[10] ??= 120;
+	progression.skillPoints = masteryCost[10];
+	runtime.hold( "player" );
+	inner.buildCheckAt = 0;
+	inner.buildTick( Date.now() );
+	await settle();
+	assert.equal( commands.filter( c => c.kind === "mastery-train" ).length, 1, "held: nothing sent" );
+});
+
+test("A hunt keeps one imbue: the build's element, its highest learned line", () => {
+	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire, MASTERY.cold ], stats: "str" };
+	const { client, runtime, notes } = scriptedCharacter( {
+		loadPlaybook: () => undefined,
+		savePlaybook: () => undefined,
+		loadRecord: ( kind: string ) => kind === "builds" ? build : undefined
+	} );
+	const skill = ( id: number, name: string, mastery: number, need: number ) => ({
+		id,
+		name,
+		group: id,
+		level: 1,
+		masteries: [ { ID: mastery, Level: need } ]
+	});
+	Object.assign( client.gameplay, {
+		skills: [ 90, 1370, 1380 ],
+		skillCatalog: [
+			skill( 90, "SKILL_CH_COLD_GIGONGTA_A_01", MASTERY.cold, 1 ),
+			skill( 1370, "SKILL_CH_FIRE_GIGONGTA_A_02", MASTERY.fire, 1 ),
+			skill( 1380, "SKILL_CH_FIRE_GIGONGTA_B_01", MASTERY.fire, 12 ),
+			skill( 500, "SKILL_CH_COLD_SHIELD_A_01", MASTERY.cold, 1 )
+		]
+	} );
+	runtime.startHunt( { ...PLAN, buffs: [ 500, 1370, 90 ] } as unknown as HuntPlan, false );
+	assert.deepEqual( runtime.lastPlan?.buffs, [ 500, 1380 ], "Fire, the higher line; the shield stays" );
+	assert.ok( notes.some( n => /^Buffs: one imbue at a time; kept .*, dropped .*, .*/.test( n.words ) ) );
+	// One imbue already: nothing to say.
+	const said = notes.length;
+	runtime.startHunt( { ...PLAN, buffs: [ 500, 90 ] } as unknown as HuntPlan, false );
+	assert.deepEqual( runtime.lastPlan?.buffs, [ 500, 90 ] );
+	assert.equal(
+		notes.filter( n => n.words.startsWith( "Buffs:" ) ).length,
+		notes.slice( 0, said ).filter( n => n.words.startsWith( "Buffs:" ) ).length
+	);
+});
+
+test("A sale waits until the shop's open is answered: one sent meanwhile is dropped", async () => {
+	const { client, commands } = scriptedCharacter();
+	const g = client.gameplay as unknown as Record<string, unknown>;
+	Object.assign( g, {
+		shop: { npc: 9, offers: [] },
+		inventoryPending: true,
+		progression: { gold: "100" },
+		inventory: [ { slot: 20, codename: "ITEM_CH_M_LIGHT_01_CA_A", refObjId: 5, quantity: 1 } ]
+	} );
+	setTimeout( () => {
+		g.inventoryPending = false;
+	}, 100 );
+	const pendingAtSale: unknown[] = [];
+	client.command = ( command: { kind: string; } ) => {
+		commands.push( command );
+		if ( command.kind === "shop-sell" ) {
+			pendingAtSale.push( g.inventoryPending );
+			g.inventory = [];
+			g.progression = { gold: "160" };
+		}
+		return commands.length;
+	};
+	const sold = await sell( client as unknown as HeadlessClient, 20, 1 );
+	assert.deepEqual( pendingAtSale, [ false ] );
+	assert.equal( sold.earned, 60 );
+});
+
+test("A speed effect already on: the long walk reads no speed scroll", async () => {
+	const { client, runtime, commands } = scriptedCharacter();
+	const SPEED_SKILL = 5411, far = { x: 6540 + 1000, y: 1510 };
+	const g = client.gameplay as unknown as Record<string, unknown>;
+	g.inventory = [ { slot: 21, codename: "ITEM_MALL_MOVE_SPEED_UP_100", quantity: 1 } ];
+	g.skillCatalog = [ { id: SPEED_SKILL, speedBuff: { active: true } } ];
+	// Still on from before a revive or a new MCP process: speedUntil knows nothing of it.
+	g.buffSlots = [ { serial: 1, state: "active", secondary: false, effect: { skill: SPEED_SKILL, token: 1 } } ];
+	const r = runtime as unknown as { speedUp( goal: { x: number; y: number; } ): Promise<void>; };
+	await r.speedUp( far );
+	assert.deepEqual( commands, [] );
+	// The effect ran out: the scroll the bag holds is read.
+	g.buffSlots = [];
+	await r.speedUp( far );
+	assert.deepEqual( commands, [ { kind: "item-use", slot: 21 } ] );
+});
+
+test("Thin even at the widest, the hunt moves to a better farm spot it remembers", () => {
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const { runtime, notes } = scriptedCharacter();
+		const inner = runtime as unknown as {
+			spots: object[];
+			hunt: { idleSince: number; };
+			widenTick( h: object, now: number, level: number ): boolean;
+		};
+		inner.spots = [
+			{ x: 7140, y: 1510, radius: 70, level: 10, minutes: 20, kills: 100, deaths: 0, seenAt: "2026-11-27" }
+		];
+		runtime.startHunt( { ...PLAN, radius: 100 }, false );
+		const h = inner.hunt;
+		h.idleSince = Date.now();
+		let moved = false;
+		for ( let t = 0; t < 121000 / TICK_MS && !moved; t++ ) {
+			mock.timers.tick( TICK_MS );
+			moved = inner.widenTick( h, Date.now(), 10 );
+		}
+		assert.equal( moved, true );
+		assert.ok( notes.some( n => /moving to the remembered farm spot \(7140, 1510\) radius 70/.test( n.words ) ) );
+		assert.equal( runtime.lastPlan?.center.x, 7140 );
+		assert.equal( runtime.lastPlan?.radius, 70 );
+		assert.match( runtime.task?.name ?? "", /walk to the hunting area/ );
+		runtime.cancelTask( "test over" );
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+// A refused event as the client journals it (client.ts).
+function refuse( client: { events: { seq: number; kind: string; text: string; }[]; }, text: string ) {
+	client.events.push( { seq: client.events.length + 1, kind: "refused", text: `Game refused an action: ${text}` } );
+}
+
+type Refusing = {
+	lastCastSkill: number;
+	lastCastAt: number;
+	tick(): void;
+	useItem( slot: number ): boolean;
+	hunt: { target: number; skipped: Set<number>; } | null;
+};
+
+test("A skill refused for the worn gear waits until the weapon or shield changes", () => {
+	const { client, runtime, notes } = scriptedCharacter();
+	const g = client.gameplay as unknown as Record<string, unknown>;
+	g.skills = [ 900 ];
+	g.inventory = [ { slot: 6, refObjId: 100, codename: "ITEM_CH_BOW_01_A", quantity: 1, typeFlags: 6 << 11 } ];
+	const inner = runtime as unknown as Refusing;
+	inner.lastCastSkill = 900;
+	inner.lastCastAt = Date.now();
+	refuse( client, "Cast rejected: 13" );
+	inner.tick();
+	assert.equal( runtime.readySkill( [ 900 ] ), undefined );
+	assert.ok( notes.some( n => /leaving skill .* alone until the weapon or shield changes/.test( n.words ) ) );
+	g.inventory = [ { slot: 6, refObjId: 101, codename: "ITEM_CH_SWORD_01_A", quantity: 1, typeFlags: 2 << 11 } ];
+	assert.equal( runtime.readySkill( [ 900 ] ), 900 );
+});
+
+test("An item refused because its effect is on waits for the effects to change; the skill is not blamed", () => {
+	const { client, runtime, commands } = scriptedCharacter();
+	const g = client.gameplay as unknown as Record<string, unknown>;
+	g.skills = [ 900 ];
+	g.inventory = [ { slot: 21, codename: "ITEM_ETC_SCROLL_DAMAGE_UP_A", quantity: 3 } ];
+	const inner = runtime as unknown as Refusing;
+	inner.lastCastSkill = 900;
+	inner.lastCastAt = Date.now() - 5000;
+	assert.equal( inner.useItem( 21 ), true );
+	refuse( client, "Cast rejected: 12" );
+	refuse( client, "Inventory rejected: 5" );
+	inner.tick();
+	assert.equal( inner.useItem( 21 ), false, "benched" );
+	assert.equal( commands.filter( c => c.kind === "item-use" ).length, 1 );
+	assert.equal( runtime.readySkill( [ 900 ] ), 900, "the last skill pressed is not the one refused" );
+	g.buffSlots = [ { serial: 1, state: "active", secondary: false, effect: { skill: 77, token: 1 } } ];
+	assert.equal( inner.useItem( 21 ), true, "the effects changed" );
+});
+
+test("Refused three times in a row with no answer of its own: benched ten minutes, one alert", () => {
+	const { client, runtime, notes } = scriptedCharacter();
+	const g = client.gameplay as unknown as Record<string, unknown>;
+	g.skills = [ 900 ];
+	const inner = runtime as unknown as Refusing;
+	inner.lastCastSkill = 900;
+	for ( let i = 0; i < 3; i++ ) {
+		refuse( client, "Cast rejected: 8" );
+		inner.tick();
+	}
+	const alerts = notes.filter( n => n.kind === "alert" );
+	assert.equal( alerts.length, 1 );
+	assert.match( alerts[0].words, /^Refused 3× \(level too low for the skill\): stopped skill .* for 10 min$/ );
+	assert.equal( runtime.readySkill( [ 900 ] ), undefined );
+});
+
+test("A broken weapon sends a repair errand; a lost target is left for another", () => {
+	const { client, runtime } = scriptedCharacter();
+	const inner = runtime as unknown as Refusing;
+	runtime.startHunt( { ...PLAN, targets: [], avoid: [], ranks: [], maxLevelAbove: 5 }, false );
+	inner.hunt!.target = 55;
+	client.events.push( {
+		seq: client.events.length + 1,
+		kind: "target-lost",
+		text: "The server cannot find the target"
+	} );
+	inner.tick();
+	assert.equal( inner.hunt?.target, 0 );
+	assert.ok( inner.hunt?.skipped.has( 55 ) );
+	inner.lastCastSkill = 900;
+	refuse( client, "Cast rejected: 15" );
+	inner.tick();
+	assert.equal( runtime.task?.name, "repair the broken weapon" );
+	runtime.cancelTask( "test over" );
+});
+
+test("Too few arrows for a skill: the bag's stack tops the socket up at once", () => {
+	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
+	try {
+		const { client, runtime, commands } = scriptedCharacter();
+		const BOW = 6;
+		const g = client.gameplay as unknown as Record<string, unknown>;
+		g.inventory = [
+			{ slot: 6, typeFlags: BOW << 11, durability: 30, quantity: 1, codename: "ITEM_CH_BOW_01_A" },
+			{ slot: 7, codename: "ITEM_ETC_AMMO_ARROW_01", quantity: 2, typeFlags: 0, durability: 0 },
+			{ slot: 20, codename: "ITEM_ETC_AMMO_ARROW_01", quantity: 250, typeFlags: 0, durability: 0 }
+		];
+		runtime.startHunt( PLAN, false );
+		runtime.start();
+		mock.timers.tick( TICK_MS );
+		assert.equal( commands.filter( c => c.kind === "inventory-move" ).length, 0, "two loaded: shoot on" );
+		(runtime as unknown as Refusing).lastCastSkill = 900;
+		refuse( client, "Cast rejected: 14" );
+		mock.timers.tick( TICK_MS );
+		mock.timers.tick( TICK_MS );
+		assert.deepEqual( commands.filter( c => c.kind === "inventory-move" ), [
+			{ kind: "inventory-move", source: 20, destination: 7, quantity: 0, activation: true }
+		] );
+		runtime.stop();
+	} finally {
+		mock.timers.reset();
+	}
 });

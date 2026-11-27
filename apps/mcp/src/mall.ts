@@ -98,16 +98,16 @@ export async function purchase( c: HeadlessClient, m: MallState, o: MallOffer, w
 ================
 buyMallItem
 
-For the runtime's supplies: buy one package of the first codename, in
-the order given, that some mall offer holds (a potion bag, a quiver).
+For the runtime's supplies: buy quantity packages (one by default) of the
+first codename, in the order given, that some mall offer holds.
 Throws when the mall sells none of them or the purchase fails.
 ================
 */
-export async function buyMallItem( c: HeadlessClient, codenames: readonly string[] ): Promise<string> {
+export async function buyMallItem( c: HeadlessClient, codenames: readonly string[], quantity = 1 ): Promise<string> {
 	const m = await openMall( c );
 	for ( const codename of codenames ) {
 		const o = m.offers.find( offer => offer.itemIds.some( id => codenameForRef( id ) === codename ) );
-		if ( o ) return await purchase( c, m, o, 1 );
+		if ( o ) return await purchase( c, m, o, quantity );
 	}
 	throw new Error( `The Item Mall sells none of ${codenames.join( ", " )}.` );
 }

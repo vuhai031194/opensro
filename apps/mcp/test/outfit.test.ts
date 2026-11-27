@@ -1,0 +1,119 @@
+/*
+===========================================================================
+
+outfit.test.ts - the pick-up pet's bag and the junk rules (outfit.ts)
+
+The pet's potions, arrows and scrolls come into the bag while it keeps
+room for drops; gear never moves that way. Only plain equipment is ever
+junk. Driven with a scripted client: a transfer lands in the first free
+bag slot. No game server needed.
+
+===========================================================================
+*/
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { HeadlessClient } from "../src/client";
+import { junkNow, petSupplies, takeFromPet, unloadPet } from "../src/outfit";
+import { PICKUP_BAND } from "../src/pets";
+
+// typeFlags of plain rows: an expendable (not equipment) and a weapon.
+const EXPENDABLE = 0x3 << 1;
+const WEAPON = 0x2c | (6 << 11);
+
+function row( slot: number, codename: string, quantity = 1, typeFlags = EXPENDABLE ) {
+	return {
+		slot,
+		codename,
+		refObjId: 1000 + slot,
+		typeFlags,
+		quantity,
+		plus: 0,
+		durability: 0,
+		variance: "0",
+		magic: []
+	};
+}
+
+/*
+================
+scriptedOwner
+
+A character with a bag of bagSize slots and one pick-up pet out. A
+cos-transfer moves the pet's row into the first free bag slot.
+================
+*/
+function scriptedOwner( bagSize: number, bag: ReturnType<typeof row>[], petBag: ReturnType<typeof row>[] ) {
+	const pet = { gid: 77, refObjId: 5, band: PICKUP_BAND, hp: 1, mp: 0, status: 20, dead: false, inventory: petBag };
+	const commands: { kind: string; source?: number; }[] = [];
+	const gameplay = {
+		inventory: [ ...bag ],
+		inventorySlotCount: 13 + bagSize,
+		inventoryPending: false,
+		notices: [],
+		cosRecords: [ pet ]
+	};
+	const client = {
+		gameplay,
+		command( command: { kind: string; source?: number; } ) {
+			commands.push( command );
+			if ( command.kind === "cos-transfer" ) {
+				const item = pet.inventory.find( i => i.slot === command.source );
+				if ( !item ) return 0;
+				let slot = 13;
+				while ( gameplay.inventory.some( i => i.slot === slot ) ) slot++;
+				if ( slot >= gameplay.inventorySlotCount ) return 0;
+				pet.inventory = pet.inventory.filter( i => i !== item );
+				gameplay.inventory = [ ...gameplay.inventory, { ...item, slot } ];
+			}
+			return commands.length;
+		},
+		sleepUntil: async ( predicate: () => boolean ) => predicate()
+	};
+	return { client: client as unknown as HeadlessClient, commands, pet, gameplay };
+}
+
+test("The pet's potions, arrows and scrolls come into the bag; its gear and elixirs stay", async () => {
+	const { client, gameplay, pet } = scriptedOwner( 10, [], [
+		row( 0, "ITEM_ETC_HP_POTION_01", 30 ),
+		row( 1, "ITEM_CH_BOW_01_A", 1, WEAPON ),
+		row( 2, "ITEM_ETC_AMMO_ARROW_01", 250 ),
+		row( 3, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A_01", 2 ),
+		row( 4, "ITEM_ETC_SCROLL_RETURN_01", 1 )
+	] );
+	assert.deepEqual( petSupplies( client ).map( x => x.item.slot ), [ 0, 2, 4 ] );
+	const notes = await unloadPet( client );
+	assert.equal( notes.length, 3 );
+	assert.deepEqual( gameplay.inventory.map( i => i.codename ), [
+		"ITEM_ETC_HP_POTION_01",
+		"ITEM_ETC_AMMO_ARROW_01",
+		"ITEM_ETC_SCROLL_RETURN_01"
+	] );
+	assert.deepEqual( pet.inventory.map( i => i.slot ), [ 1, 3 ], "the bow and the elixir stay with the pet" );
+});
+
+test("Unloading the pet stops while the bag keeps two slots for drops", async () => {
+	const { client, gameplay } = scriptedOwner( 4, [ row( 13, "ITEM_ETC_MP_POTION_01", 5 ) ], [
+		row( 0, "ITEM_ETC_HP_POTION_01", 30 ),
+		row( 1, "ITEM_ETC_AMMO_ARROW_01", 250 )
+	] );
+	await unloadPet( client );
+	assert.equal( gameplay.inventory.length, 2, "3 free: one moved, then 2 left free" );
+});
+
+test("A transfer the bag has no room for is not taken", async () => {
+	const { client, pet } = scriptedOwner( 1, [ row( 13, "ITEM_ETC_MP_POTION_01", 5 ) ], [
+		row( 0, "ITEM_ETC_HP_POTION_01", 30 )
+	] );
+	assert.equal( await takeFromPet( client, pet, pet.inventory[0] ), undefined );
+	assert.equal( pet.inventory.length, 1 );
+});
+
+test("Only plain equipment is ever junk: potions, elixirs, scrolls and pet items stay", () => {
+	const { client } = scriptedOwner( 10, [
+		row( 13, "ITEM_ETC_HP_POTION_01", 30 ),
+		row( 14, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A_01", 2 ),
+		row( 15, "ITEM_ETC_SCROLL_RETURN_01", 1 ),
+		row( 16, "ITEM_COS_P_RABBIT_SCROLL", 1 )
+	], [ row( 0, "ITEM_ETC_AMMO_ARROW_01", 250 ) ] );
+	assert.deepEqual( junkNow( client, undefined, true ), [] );
+});

@@ -17,6 +17,8 @@ benchmark: tools/live/wave1.mjs
 | Under about 2 minutes on foot | `sro_move` (or let the hunt walk there) |
 | To another town or region | `sro_teleport`: the town's Dimensional Gate, a ferry or a soldier hop |
 | Back to town from the field | a return scroll (`sro_use_item name=return`), not a long walk |
+| Back to the field after a town errand | a Reverse Return Scroll (17 silk) to where the return scroll was read, instead of walking back (sro-mall) |
+| A long walk anyway (over about 400 units) | a speed scroll first: the runtime uses or buys one (+100%, 60 min) |
 
 ## Teleports
 

@@ -24,6 +24,7 @@ import {
 	searchKey,
 	text
 } from "./names";
+import { parseRefusal, refusalMeaning } from "./refusals";
 
 // The selected NPC's service bits (the targeting answer's capabilities).
 const NPC_SERVICES: readonly [number, string][] = [
@@ -43,6 +44,9 @@ const APPROACH_MS = 45000;
 export const BAG_FIRST_SLOT = 13;
 // A shop sale line carries at most this many (and each offer its own limit).
 const MAX_BUY_PER_LINE = 50;
+// Purchase refusals buy answers itself (refusals.ts INVENTORY_REFUSALS).
+const SHOP_CLOSED_REFUSAL = 0x02;
+const NO_GOLD_REFUSAL = 0x0f;
 const REPAIR_ALL_SLOTS = 2;
 const REPAIR_WAIT_MS = 5000;
 const SHOP_GOODS_MS = 4000;
@@ -63,7 +67,10 @@ const SHOP_SENT_MS = 1500;
 // items.return-scroll) beats the walk, and a town has every service. The
 // Thief Den scroll goes elsewhere and is never read for this.
 const RECALL_WALK = 600;
-const RETURN_SCROLL = /^ITEM_ETC_SCROLL_RETURN_(0\d|NEWBIE_\d+)$/;
+// The mall's Instant Return Scroll (ITEM_MALL_RETURN_SCROLL_HIGH_SPEED, 3
+// silk) is a return scroll too, and the quickest: read first.
+const RETURN_SCROLL = /^(ITEM_ETC_SCROLL_RETURN_(0\d|NEWBIE_\d+)|ITEM_MALL_RETURN_SCROLL_HIGH_SPEED)$/;
+const INSTANT_RETURN = "ITEM_MALL_RETURN_SCROLL_HIGH_SPEED";
 // The longest cast plus the travel to town; a refused scroll (a summoned
 // transport, a murderer) gives up after this and walks.
 const RECALL_WAIT_MS = 45000;
@@ -383,9 +390,10 @@ while a monster went on hitting the character, which died there
 export async function recallToTown( c: HeadlessClient ): Promise<boolean> {
 	for ( let attempt = 0; attempt < RECALL_TRIES; attempt++ ) {
 		if ( c.isDead() ) return false;
-		const scroll = (c.gameplay?.inventory ?? []).find( i =>
+		const scrolls = (c.gameplay?.inventory ?? []).filter( i =>
 			i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && !!i.codename && RETURN_SCROLL.test( i.codename )
 		);
+		const scroll = scrolls.find( i => i.codename === INSTANT_RETURN ) ?? scrolls[0];
 		if ( !scroll ) return false;
 		await standDown( c );
 		const before = c.travelState().revision, seq = c.lastEventSeq();
@@ -541,7 +549,7 @@ export async function buy(
 		quantity = Math.min( quantity, affordable );
 	}
 	const perLine = Math.max( 1, Math.min( offer.purchaseLimit ?? MAX_BUY_PER_LINE, MAX_BUY_PER_LINE ) );
-	let bought = 0;
+	let bought = 0, reopened = false;
 	while ( bought < quantity ) {
 		const n = Math.min( perLine, quantity - bought );
 		const gold = c.gameplay?.progression?.gold, errorBefore = c.gameplay?.error;
@@ -559,12 +567,24 @@ export async function buy(
 		const refusal = c.gameplay?.shop?.error ??
 			(c.gameplay?.error && c.gameplay.error !== errorBefore ? String( c.gameplay.error ) : undefined);
 		if ( !answered || refusal ) {
+			const r = refusal ? parseRefusal( refusal ) : undefined;
+			// The shop closed under the purchase (refusals.ts 0x02): open it
+			// again once and send the line again (owner, 2026-11-27: 56 lines
+			// refused this way, each one the end of a trip).
+			if ( r?.family === "inventory" && r.code === SHOP_CLOSED_REFUSAL && !reopened && shop.npc ) {
+				reopened = true;
+				if ( await reopenShop( c, shop.npc ) ) continue;
+			}
+			// Not enough gold for the line (0x0F): half the line, down to one.
+			if ( r?.family === "inventory" && r.code === NO_GOLD_REFUSAL && n > 1 ) {
+				quantity = bought + Math.floor( n / 2 );
+				continue;
+			}
 			if ( bought === 0 ) {
-				// Say what the game said; "Inventory rejected: 2" is the server's
-				// invalid request (most often a shop it no longer has open).
+				// Say what the game said, and what it means.
 				throw new Error(
-					`Purchase refused: ${
-						refusal ?? "no answer from the server"
+					`Purchase refused: ${refusal ?? "no answer from the server"}${
+						r ? ` (${refusalMeaning( r )})` : ""
 					}. Open the shop again (sro_shop_open) and retry; the bag has ${
 						freeBagSlots( c ) ?? "?"
 					} free slots and ${c.gameplay?.progression?.gold ?? "?"} gold.`
@@ -575,6 +595,27 @@ export async function buy(
 		bought += n;
 	}
 	return { bought, spent: goldStart - Number( c.gameplay?.progression?.gold ?? 0 ), name: offerName( offer ) };
+}
+
+/*
+================
+reopenShop
+
+Select the merchant again when another target took its place, and open
+its shop (openShop). True when the shop is open again with no error.
+================
+*/
+async function reopenShop( c: HeadlessClient, npc: number ): Promise<boolean> {
+	try {
+		if ( c.gameplay?.target !== npc ) {
+			c.command( { kind: "select", gid: npc } );
+			await c.sleepUntil( () => c.gameplay?.target === npc, SELECT_WAIT_MS );
+		}
+		await openShop( c );
+		return c.gameplay?.shop?.npc === npc && !c.gameplay.shop.error;
+	} catch {
+		return false;
+	}
 }
 
 /*
@@ -590,13 +631,26 @@ export async function sell(
 	if ( !c.gameplay?.shop ) throw new Error( "No shop open." );
 	const item = (c.gameplay.inventory ?? []).find( i => i.slot === slot );
 	if ( !item || item.slot < BAG_FIRST_SLOT ) throw new Error( "No such bag item (equipped items cannot be sold)." );
-	const gold = Number( c.gameplay.progression?.gold ?? 0 );
+	// The client drops a shop command sent while an item move (the shop's
+	// own open) is still pending: wait, or the sale silently did nothing
+	// (live run, 2026-11-27: five junk sales "for 0 gold" at a fresh shop).
+	if ( !await inventoryIdle( c ) ) {
+		throw new Error( "The bag is busy with another item move; try again in a moment." );
+	}
+	const gold = Number( c.gameplay?.progression?.gold ?? 0 );
 	c.command( { kind: "shop-sell", slot, quantity: Math.min( quantity, item.quantity ) } );
 	await c.sleepUntil(
 		() => Number( c.gameplay?.progression?.gold ?? 0 ) !== gold || !!c.gameplay?.shop?.error,
 		5000
 	);
 	if ( c.gameplay?.shop?.error ) throw new Error( `Sale refused: ${c.gameplay.shop.error}` );
+	if (
+		(c.gameplay?.inventory ?? []).some( i =>
+			i.slot === slot && i.refObjId === item.refObjId && i.quantity === item.quantity
+		)
+	) {
+		throw new Error( "The shop did not take the item (no answer from the server)." );
+	}
 	return { name: nameForCodename( item.codename ), earned: Number( c.gameplay?.progression?.gold ?? 0 ) - gold };
 }
 

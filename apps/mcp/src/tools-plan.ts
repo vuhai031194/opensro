@@ -71,6 +71,7 @@ const action = z.discriminatedUnion( "action", [
 	z.object( { action: z.literal( "revive" ), where: z.enum( [ "town", "here" ] ).optional() } ),
 	z.object( { action: z.literal( "chat" ), text: z.string().min( 1 ).max( 120 ) } ),
 	z.object( { action: z.literal( "notify" ), text: z.string().min( 1 ).max( 200 ) } ),
+	z.object( { action: z.literal( "berserk" ) } ),
 	z.object( { action: z.literal( "logout" ) } )
 ] );
 
@@ -254,7 +255,7 @@ export function registerPlanTools( ctx: Ctx ) {
 				...lines,
 				"",
 				"Conditions (all must hold): hp_below, hp_above, mp_below (percent); hp_potions_below, mp_potions_below, item_below {name,count}, free_slots_below; level_at_least, gold_at_least; players_within, strong_within (units); monsters_at_least {count,radius}; dead, hunting (true/false); event (kind).",
-				"Actions: stop_hunt, resume_hunt, restock {npc,item,quantity}, repair {npc}, use_item {name}, cast {skill}, move {x,y}, revive {where}, chat {text}, notify {text}, logout."
+				"Actions: stop_hunt, resume_hunt, restock {npc,item,quantity}, repair {npc}, use_item {name}, cast {skill}, move {x,y}, revive {where}, chat {text}, notify {text}, berserk (fire a full gauge), logout."
 			].join( "\n" ) );
 		} )
 	);

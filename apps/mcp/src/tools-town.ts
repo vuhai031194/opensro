@@ -177,9 +177,13 @@ export function registerTownTools( ctx: Ctx ) {
 				const { npc: who } = await goToNpc( c, ctx.nav, { name: npc }, TRIP_TIMEOUT_MS );
 				const cost = await repairAll( c );
 				closeNpc( c );
-				return cost ?
-					`${who.name} repaired everything for ${cost} gold` :
-					`nothing was worn down, so ${who.name} had nothing to repair`;
+				// The errand also sells the junk and buys gear upgrades (runtime.ts townOutfit).
+				return [
+					cost ?
+						`${who.name} repaired everything for ${cost} gold.` :
+						`Nothing was worn down, so ${who.name} had nothing to repair.`,
+					...await rt.townOutfit( npc )
+				].join( " " );
 			} );
 			return started ?
 				ok( `Going to ${npc} to repair; watch for task-done.` ) :
@@ -217,10 +221,11 @@ export function registerTownTools( ctx: Ctx ) {
 					`${gold} gold buys no ${a.item} (${price} gold each). Hunt for gold first, then restock.`
 				);
 			}
-			const started = rt.runTask(
-				`restock ${a.item}`,
-				() => restock( c, ctx.nav, a.npc, a.item, a.quantity, TRIP_TIMEOUT_MS )
-			);
+			const started = rt.runTask( `restock ${a.item}`, async () =>
+				[
+					await restock( c, ctx.nav, a.npc, a.item, a.quantity, TRIP_TIMEOUT_MS ),
+					...await rt.townOutfit( a.npc )
+				].join( " " ) );
 			return started ?
 				ok( `Supply trip started: ${a.quantity} x ${a.item} from ${a.npc}. Watch for task-done.` ) :
 				fail( `Busy with ${rt.task?.name}.` );

@@ -18,8 +18,10 @@ benchmark: tools/live/grind.mjs
 
 0. Quests first (sro-quest): when a quest you hold names monsters in your level window, hunt at the spawn
    it names (`sro_hunt_start targets=[...]` there): the kills pay twice. Otherwise:
-1. `sro_guide topic=hunt`. It ranks areas from the shard's spawn atlas for your level and checks the route.
-   Take the first area with a route unless `sro_notes` says it is bad.
+1. Look at the status line "Farm spots for level L: ..." first: the runtime remembers where this character
+   killed fastest (kills a minute over the minutes hunted, deaths counted against it). A proven spot for your
+   level beats a fresh guess. Otherwise `sro_guide topic=hunt`: it ranks areas from the shard's spawn atlas
+   for your level and checks the route. Take the first area with a route unless `sro_notes` says it is bad.
 2. Monsters from level - 2 to level + 2 are the window; slightly above your level pays more EXP a kill.
    The guide also weighs the walk to the nearest Herbalist (printed per area): every supply trip pays it.
 3. Tell the player the area, monster levels and walking time in one line.
@@ -27,7 +29,7 @@ benchmark: tools/live/grind.mjs
 ## Prepare (before leaving town)
 
 - sro-town-trip checklist: potions for the planned time, 2 return scrolls, repaired gear, free bag slots.
-- sro-pet: the pick-up pet out with pickup on. With the pet looting, hunt with `loot=false`.
+- sro-pet: the pick-up pet out with pickup on; the hunt then leaves the drops to the pet.
 - `sro_build action=apply` if there are points to spend.
 - `sro_goal kind=level target=<to_level>` so the time is measured.
 
@@ -45,6 +47,11 @@ benchmark: tools/live/grind.mjs
   starts by itself when it ends. Do not call it again: `sro_wait` (it returns on task-done / hunt), or
   `sro_hunt_stop` first if you want a different plan.
 - `sro_autopotion` at about 50% HP and 30% MP unless the player chose otherwise.
+- The hunt widens its own search when monsters are few: "Few monsters here: widening the search to radius R"
+  (up to 100), and narrows again with "Monsters are plentiful again". Leave it; do not restart the hunt
+  with a bigger radius yourself.
+- A fight on the way to the area ("fighting back on the way to the hunting area") is not the hunt: the
+  walk goes on by itself once the attackers are dead.
 - Watch with `sro_wait` 45 s. On `level-up`: `sro_build action=apply`, then `sro_guide topic=hunt`; when
   its first area is not this one, move there now (below level 10 a level takes minutes, and an area two
   levels down pays little: 24 EXP a kill on level-1 Ma Rơm at level 3).
@@ -61,6 +68,14 @@ benchmark: tools/live/grind.mjs
   units east to Ma Bia with the hunt on ended in a death on the way.
 - Monsters are 2 or more levels below you (EXP falls off), or the guide ranks another area first.
 - `sro_session_report` shows EXP/h in the last 15 minutes below 70% of what this area gave at first.
+- The hunt notes "Many targets here stand behind walls: move the hunt centre to open ground", or
+  "Cannot attack due to an obstacle" keeps coming: the area is walled - temple and tomb courtyards,
+  ledges, stairs. The hunt already prefers monsters it can reach, but a walled area leaves few of them.
+  Move to open ground; `sro_guide topic=hunt` says when an area's spawn points are behind walls and ranks
+  such areas lower.
+- The hunt says "This area stays thin even at radius 100": it moves to a remembered farm spot by itself
+  when it knows a better one; when it ends with "choose another area for level L (sro_guide topic=hunt)",
+  do that now - the hunt only keeps going there meanwhile.
 - You died twice here in 30 minutes (sro-recovery).
 - Other players crowd the area for more than 5 minutes.
 

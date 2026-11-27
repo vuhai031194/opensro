@@ -30,21 +30,47 @@ import {
 	goToNpc,
 	itemCount,
 	nearestPlace,
+	openShop,
 	potionBagCount,
 	potionCount,
 	potionSlot,
+	recallToTown,
 	repairAll,
 	restock,
 	BAG_FIRST_SLOT
 } from "./actions";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
-import type { HeadlessClient, TrackedEntity } from "./client";
+import { BERSERK_FULL, type HeadlessClient, type TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
-import { buyMallItem } from "./mall";
-import { type NavQuery, walkTo } from "./nav";
-import { itemSearch, nameForCodename, priceForCodename, skillSearch } from "./names";
+import { applyBuild, planFor, savedBuild } from "./growth";
+import { skillGearFits } from "./gear";
+import { buyMallItem, openMall } from "./mall";
+import { buyUpgrades, junkNow, petSupplies, sellJunk, unloadPet, upgradesNow, wearUpgrades } from "./outfit";
+import {
+	MODE_EQUIPMENT,
+	MODE_GOLD,
+	MODE_OTHER,
+	ownPets,
+	PET_SUMMON_LEVEL,
+	petLoots,
+	summonerRefusal,
+	summoners,
+	summonPickupPet
+} from "./pets";
+import { lineTo, type NavQuery, walkTo } from "./nav";
+import { codenameForRef, itemSearch, nameForCodename, nameForSkill, priceForCodename, skillSearch } from "./names";
 import type { ChatGuard } from "./policy";
 import { RULE_COOLDOWN_S, ruleMatches, type Rule, type RuleView } from "./rules";
+import {
+	Bench,
+	GENERIC_BENCH_MS,
+	parseRefusal,
+	type Refusal,
+	RefusalLedger,
+	refusalMeaning,
+	REFUSALS_TO_BENCH
+} from "./refusals";
+import { type FarmSpot, recordSpot, spotRate, spotsFor, spotText } from "./spots";
 import type { Playbook, SavedHunt, Store } from "./store";
 
 const TICK_MS = 300;
@@ -57,6 +83,8 @@ const PICKUP_WAIT_MS = 5000;
 const PICKUP_TRIES = 2;
 // The item refusals that settle a pickup: gone (3), another player's drop
 // (0x12 = 18), not pickable (0x39 = 57).
+// A gold drop on the ground (ITEM_ETC_GOLD_01..03).
+const GOLD_DROP = /^ITEM_ETC_GOLD_/;
 const PICKUP_REFUSED = /Inventory rejected: (3|18|57)\b/;
 // Drops land a moment after the kill: look for them before the next fight.
 const DROP_SETTLE_MS = 1500;
@@ -83,6 +111,32 @@ const AREA_WALK_PROGRESS = 50;
 // An HP drop within HIT_RECENT_MS with a monster that near is a hit.
 // (Playtest, 2026-11-27: a walk died to a monster it never answered.)
 const DEFEND_RADIUS = 15;
+// Self-defence in a hunt: an attacker this near comes first. One far too
+// strong (a giant or unique, or ESCAPE_LEVELS above) at under
+// ESCAPE_HP_PCT is escaped instead: Berserk for speed, a return scroll,
+// else the walk to town.
+const SELF_DEFENCE_RADIUS = 25;
+const ESCAPE_LEVELS = 5;
+const ESCAPE_HP_PCT = 40;
+const ESCAPE_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant", "unique", "titan" ] );
+// Berserk (Hwan): kills fill a gauge to BERSERK_FULL, and firing it doubles
+// damage and running speed for a minute (sro_facts combat.berserk). The
+// hunt fires it into a crowd of BERSERK_CROWD around its target, or at a
+// ranked monster; an escape fires it to get away (owner, 2026-11-27: the
+// AI never used it).
+export { BERSERK_FULL };
+const BERSERK_CROWD = 3;
+const BERSERK_CROWD_RADIUS = 15;
+const BERSERK_GAP_MS = 3000;
+const BERSERK_RANKS: ReadonlySet<string> = new Set( [
+	"champion",
+	"giant",
+	"elite",
+	"strong elite",
+	"party giant",
+	"unique",
+	"titan"
+] );
 const DEFEND_LEVELS = 99;
 const HIT_RECENT_MS = 2500;
 // Leaving for a hunt with fewer HP potions than this, the character
@@ -105,6 +159,8 @@ const REBIRTH_IN_TOWN = 1;
 const REBIRTH_IN_PLACE = 2;
 // A skill row's weapon kinds when any weapon will do.
 const ANY_WEAPON = 0xff;
+// The shield (or ammunition) equipment socket.
+const SHIELD_SOCKET = 7;
 // Out of HP potions below this share of HP, a hunt goes for more instead
 // of fighting on (playtest, 2026-11-27: a hunt fought on at 28% with none
 // and died to a level-1 monster). A playbook restock rule decides instead.
@@ -177,6 +233,93 @@ const MALL_RETRY_MS = 10 * 60000;
 // Within this of a Blacksmith the character is in town: ammunition is
 // bought there with gold; farther out, from the mall with silk (owner).
 const IN_TOWN_RADIUS = 150;
+// The quickslots the AI fills (owner, 2026-11-27): what the hunt uses, in
+// order - attacks in rotation order, buffs (imbues first), the HP potion
+// (a bag first), the MP potion, a return scroll, a resurrection scroll -
+// from F1 key 1 on, then F2 and F3 (hotbar slot = page * 10 + key, the
+// tenth key being "0"). Only slots that differ are rewritten, only slots
+// the AI wrote are ever cleared, and never while the player holds the
+// controls (the hunt is held then). Checked every QUICKSLOT_CHECK_MS.
+// The pick-up pet (owner, 2026-11-27): a hunt that holds a usable pick-up
+// pet summon item and has no pet out summons it and turns its pickup on,
+// as sro_pet summon does; the model kept forgetting. Tried at most every
+// PET_RETRY_MS, between fights (a summon is refused 20 s after a hit).
+const PET_RETRY_MS = 60000;
+// The build applied by the hunt (skills session request, 2026-11-27): a
+// level-10 character kept a one-level mastery gap (-10% EXP) with the SP
+// to close it, because nothing ran sro_build action=apply until the model
+// thought of it. Between fights, at most every BUILD_CHECK_MS, the hunt
+// spends what the saved build's plan says the points pay for now.
+const BUILD_CHECK_MS = 30000;
+// The imbues (skill codenames *_GIGONGTA_*), and the element each element
+// mastery imbues with (guide.ts MASTERY: cold 273, lightning 274, fire 275).
+const IMBUE = /_(FIRE|COLD|LIGHTNING)_GIGONGTA_/;
+const IMBUE_ELEMENTS: Readonly<Record<number, string>> = { 273: "COLD", 274: "LIGHTNING", 275: "FIRE" };
+// The gear the hunt keeps by itself (outfit.ts; owner, 2026-11-27: a level-10
+// archer wore its starter bow with a better one in the bag, its pet's bag
+// full of wearable gear and 100k gold unspent). Between fights it wears
+// upgrades and takes the pet's potions, arrows and scrolls into the bag, at
+// most every OUTFIT_CHECK_MS, or OUTFIT_SOON_MS after the bags changed (a
+// loot, a purchase). The player's window lets every command the AI sends
+// through (copilot-commands.ts; owner decision, 2026-11-27).
+const OUTFIT_CHECK_MS = 60000;
+const OUTFIT_SOON_MS = 5000;
+// Town errands sell junk where they are, then look for shop upgrades with
+// the gold above the supply reserve plus GEAR_KEEP_GOLD: each gear shop
+// once per character level (a new level opens a new degree's goods).
+const GEAR_KEEP_GOLD = 20000;
+const GEAR_SHOPS = [ "Blacksmith", "Protector Trader" ];
+// Resurrection in place (owner, 2026-11-27): dead with a resurrection scroll
+// in the bag (100% or 60%: it refunds that share of the EXP lost), or a
+// premium package's daily resurrection left, the character revives where
+// it fell instead of in town, on its own or in the player's window alike. Not answered in RESURRECT_WAIT_MS: town.
+const RESURRECTION_SCROLL = /^ITEM_.*RESURRECTION_(100|60)P_SCROLL$/;
+const RESURRECT_WAIT_MS = 6000;
+// Supplies the mall keeps in the bag at each hunt start (owner, 2026-11-27),
+// bought only with STOCK_MIN_SILK or more: one 100% resurrection scroll
+// (47 silk) unless a premium package hands one out daily, Instant Return
+// Scrolls (a package of eleven for 3 silk, bought below three) and a 20%
+// damage scroll (eleven for 15 silk).
+const STOCK_MIN_SILK = 100;
+const STOCK_RESURRECTION = "ITEM_MALL_RESURRECTION_100P_SCROLL";
+const STOCK_RETURNS = "ITEM_MALL_RETURN_SCROLL_HIGH_SPEED";
+const STOCK_RETURNS_KEEP = 3;
+const DAMAGE_SCROLL = "ITEM_MALL_DAMAGE_INC_20P_SCROLL";
+const DAMAGE_SCROLL_MS = 30 * 60000;
+const DAMAGE_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant", "unique", "titan" ] );
+const STOCK_RETRY_MS = 30 * 60000;
+// Premium Gold Time (owner, 2026-11-27): +100% EXP and SP for 28 days. A
+// hunt with no premium ticket running and PREMIUM_MIN_SILK silk buys the
+// package (250 silk) and uses it; a running ticket refuses another
+// (0x1894), so the board is read first. Premium tickets ride the param job
+// board (gameplay.paramJobs; param-job.ts GOLD_TIME_ITEM_TYPE).
+const PREMIUM_PACKAGE_ITEM = "ITEM_MALL_PREMIUM_GOLDTIME";
+// The package installs ITEM_PRE_GOLTAM_4W (its param: UIU1:ITEM_PRE_GOLTAM_4W).
+const PREMIUM_TICKET = /(GOLD_TIME|GOLDTIME|GOLTAM|SILVER_TIME|PREMIUM|^ITEM_PRE_)/;
+const PREMIUM_MIN_SILK = 300;
+const PREMIUM_RETRY_MS = 60 * 60000;
+const PREMIUM_WAIT_MS = 8000;
+const QUICKSLOT_PAGES = 3;
+const QUICKSLOT_KEYS = 10;
+const QUICKSLOT_EMPTY = 0;
+const QUICKSLOT_ITEM = 0x46;
+const QUICKSLOT_SKILL = 0x49;
+const QUICKSLOT_CHECK_MS = 5000;
+const IMBUE_SKILL = /_GIGONGTA_/;
+const RETURN_SCROLL_ITEM = /^(ITEM_ETC_SCROLL_RETURN_(0[0-9]|NEWBIE_[0-9]+)|ITEM_MALL_RETURN_SCROLL_HIGH_SPEED)$/;
+const RESURRECTION_ITEM = /RESURRECTION/;
+// A speed potion in the bag (bought, dropped or from an event) is drunk
+// before a walk longer than SPEED_WALK_MIN, once per SPEED_POTION_MS (its
+// 30 minutes). The runtime never buys one: the shop's +50% costs 91,150
+// gold, and Jangan's accessory shop is the alchemy shop on this shard.
+const SPEED_POTION = /(_POTION_SPEED_[0-9]+$|^ITEM_MALL_MOVE_SPEED_UP_)/;
+const SPEED_WALK_MIN = 400;
+const SPEED_POTION_MS = 30 * 60000;
+// The mall's speed scrolls (+100% first), on sale with SRO_MALL_EXTRA_GOODS.
+const SPEED_SCROLLS = [ "ITEM_MALL_MOVE_SPEED_UP_100", "ITEM_MALL_MOVE_SPEED_UP_50" ] as const;
+const SPEED_SCROLL_WAIT_MS = 5000;
+const SPEED_SCROLL_MS = 60 * 60000;
+const SPEED_SCROLL_RETRY_MS = 60 * 60000;
 const AMMO_SLOT = 7;
 // Three stacks: 250 arrows lasted about 28 kills, and each trip cost
 // about 4 minutes of walking (playtest, 2026-11-27). The trip buys what
@@ -196,8 +339,47 @@ const COOLDOWN_REFUSAL = 5;
 // hunt steps up to it; four times and it takes another (playtest,
 // 2026-11-27: nine refusals in 30 s against one monster).
 const BLOCKED_LINE_REFUSAL = 16;
+// Cast refusals answered for what they are (refusals.ts CAST_REFUSALS;
+// owner, 2026-11-27: the AI repeated refused actions hundreds of times).
+// Not learned, or refused for the worn gear: the skill waits until the
+// learned skills or the weapon and shield change (at most
+// CHANGE_BENCH_MS). A same or stronger effect on: until the effects
+// change (at most OVERLAP_BENCH_MS). No ammunition: reload at once
+// (reloadTick, AMMO_SHORT_MS) while the skill waits AMMO_BENCH_MS. A
+// broken weapon: a repair errand, at most every REPAIR_GAP_MS. A wrong
+// target: take another. The refusals of a passing state only rest it.
+const NOT_LEARNED_REFUSAL = 3;
+const WRONG_TARGET_REFUSAL = 6;
+const OVERLAP_REFUSAL = 12;
+const WRONG_GEAR_REFUSAL = 13;
+const NO_AMMO_REFUSAL = 14;
+const BROKEN_WEAPON_REFUSAL = 15;
+const PASSING_CAST_REFUSALS: ReadonlySet<number> = new Set( [ 4, 7, 9, 19 ] );
+const CHANGE_BENCH_MS = 30 * 60000;
+const OVERLAP_BENCH_MS = 10 * 60000;
+const AMMO_BENCH_MS = 20000;
+const AMMO_SHORT_MS = 10000;
+const REPAIR_GAP_MS = 10 * 60000;
+// An item's refusal comes this soon after its use ("Inventory rejected:
+// 5" with the 0x300C of its skill).
+const ITEM_REFUSAL_WINDOW_MS = 3000;
+const ITEM_EFFECT_ON_REFUSAL = 5;
+const WEAPON_SLOT = 6;
 const BLOCKED_STEP_AFTER = 2;
 const BLOCKED_SKIP_AFTER = 4;
+// Walls between the hunter and its targets (route service clip and route,
+// owner's report 2026-11-27: a bow at the Qin-Shi tomb entrance picked
+// monsters across ledges, one after another). The nearest LINE_CANDIDATES
+// get a line check, fresh for LINE_FRESH_MS or until the hunter moves
+// LINE_MOVED; a walled one counts its walk around, and one whose walk is
+// over LINE_DETOUR_MAX times the straight distance, or has none, is left.
+// WALLED_SKIPS left within WALLED_WINDOW_MS say the area is walled.
+const LINE_CANDIDATES = 5;
+const LINE_FRESH_MS = 5000;
+const LINE_MOVED = 10;
+const LINE_DETOUR_MAX = 3;
+const WALLED_SKIPS = 3;
+const WALLED_WINDOW_MS = 60000;
 // A pressed skill is not pressed again for its cooldown (at most this long)
 // unless the server refuses it: the client drops its cooldown stand-in
 // while the press waits behind an attack, and the second press drew
@@ -218,6 +400,26 @@ const PATROL_REACHED = 4;
 const PATROL_STEP = 22;
 // A ring point not approached for this long is skipped (a wall, a cliff).
 const PATROL_STUCK_MS = 6000;
+// A thin area widens the search (widenTick): after WIDEN_IDLE_MS with
+// nothing to fight, or a WIDEN_WINDOW_MS window more than WIDEN_IDLE_SHARE
+// without a target, by WIDEN_STEP up to WIDEN_MAX_RADIUS. The patrol ring
+// follows, so walls and cliffs are skipped as before (PATROL_STUCK_MS),
+// and a target behind a wall still counts its walk around. A window under
+// SHRINK_IDLE_SHARE steps back towards the plan's radius.
+const WIDEN_IDLE_MS = 30000;
+const WIDEN_WINDOW_MS = 120000;
+const WIDEN_IDLE_SHARE = 0.5;
+const SHRINK_IDLE_SHARE = 0.1;
+const WIDEN_STEP = 1.5;
+const WIDEN_MAX_RADIUS = 100;
+// Farm spots (spots.ts): a sample every SPOT_SAMPLE_MS. Thin even at the
+// widest (thinArea), the hunt moves to a remembered spot for its level
+// at least SPOT_FAR_ENOUGH away and at most SPOT_MOVE_MAX, that did
+// SPOT_BETTER times this hunt's kills a minute.
+const SPOT_SAMPLE_MS = 60000;
+const SPOT_FAR_ENOUGH = 150;
+const SPOT_MOVE_MAX = 2500;
+const SPOT_BETTER = 1.5;
 const FOLLOW_GAP_MS = 1200;
 
 export interface PotionRule {
@@ -269,6 +471,8 @@ interface HuntState {
 	lastCastAt: number;
 	lastBuffAt: number;
 	readonly skipped: Set<number>;
+	// Attackers already told ("Attacked by X"), once each.
+	readonly defending: Set<number>;
 	readonly pickupTries: Map<number, number>;
 	picking: number;
 	pickingSince: number;
@@ -278,6 +482,36 @@ interface HuntState {
 	patrolling: boolean;
 	patrolBest: number;
 	patrolBestAt: number;
+	// A fight on the way (startDefence): the plan it hands back to once
+	// nothing is left to fight. Such a hunt is never saved as the plan,
+	// never patrolled and never widened.
+	readonly returnTo: HuntPlan | null;
+	// The search radius now (widenTick): the plan's, or wider while the
+	// area is thin. The window being measured, its time with no target,
+	// the last tick, and the last change of reach.
+	reach: number;
+	windowAt: number;
+	windowIdleMs: number;
+	lastTickAt: number;
+	reachAt: number;
+	// Told once that even the widest search finds too little (thinArea).
+	thinTold: boolean;
+	// The farm-spot sample under way (spotTick): since when, kills then.
+	spotAt: number;
+	spotKills: number;
+}
+
+/*
+================
+workingPlan
+
+The plan a hunt works for: a fight on the way's own plan is only the
+moment's, the one it hands back to is what a hold, an errand or a death
+comes back to.
+================
+*/
+function workingPlan( h: HuntState ): HuntPlan {
+	return h.returnTo ?? h.plan;
 }
 
 export interface RuntimeDeps {
@@ -312,14 +546,56 @@ export class Runtime {
 	private warnedHeavyBurn = false;
 	private warnedBroke = false;
 	private warnedThinTrip = false;
+	// When Berserk was last fired (fireBerserk).
+	private berserkAt = 0;
 	// When the Item Mall may be asked again after a refusal (mallSupplies).
 	private mallRefusedUntil = 0;
+	// The quickslot layout last written, when it was last checked, and the
+	// slots the AI wrote (syncQuickslots).
+	// When a pet summon was last tried, and whether one is under way (petTick).
+	private petTriedAt = 0;
+	private petSummoning = false;
+	// When the premium package may be tried again (ensurePremium).
+	private premiumRetryAt = 0;
+	private premiumBuying = false;
+	// The mall stock check (ensureStock), and until when a damage scroll runs.
+	private stockRetryAt = 0;
+	private stocking = false;
+	private damageUntil = 0;
+	// The build check (buildTick): when next, whether a run is out, and the
+	// "level:SP:stat points" a run spent nothing at (not tried again there).
+	private buildCheckAt = 0;
+	private building = false;
+	private buildStuckAt = "";
+	// The gear check (outfitTick): when next, the bags it last saw, when it
+	// last ran, whether a run is out, the items the game refused (cleared at
+	// a level-up), and the level each gear shop was last looked at.
+	private outfitCheckAt = 0;
+	private outfitKey = "";
+	private outfitAt = 0;
+	private outfitting = false;
+	private outfitLevel = 0;
+	private readonly outfitFailed = new Set<string>();
+	private readonly gearShopLevel = new Map<string, number>();
+	private quickslotKey = "";
+	private quickslotsAt = 0;
+	private readonly quickslotsOwned = new Set<number>();
+	// Buffs skipped for the worn gear, noted once each ("plan buffs|id").
+	private readonly gearSkipped = new Set<string>();
+	// Until when the last speed potion or scroll runs (speedUp), and when the
+	// mall may be asked for a speed scroll again after it had none.
+	private speedUntil = 0;
+	private speedScrollRefusedUntil = 0;
 	// HP last tick and when it last fell (underAttack), and the hunt a fight
 	// on the way interrupted (startDefence).
 	private lastHp = 0;
 	private hitAt = 0;
-	private afterDefence: HuntPlan | null = null;
 	private defendPending = false;
+	// The search radius a thin area widened to (widenTick), kept across
+	// the hunt's restarts at the same centre (a supply trip, a hold).
+	private wide: { readonly x: number; readonly y: number; readonly reach: number; } | null = null;
+	// Where this character farmed and how it went (spots.ts).
+	private spots: FarmSpot[] = [];
 	// When the last supply trip set off, and how long the last one took to
 	// get back to the hunt (startHunt measures it).
 	private supplyTripAt = 0;
@@ -333,7 +609,7 @@ export class Runtime {
 	private resumePlan: HuntPlan | null = null;
 	// Deaths while hunting, and the hunt a death interrupted (deathReflex).
 	private deathTimes: number[] = [];
-	private recovery: { plan: HuntPlan | null; diedAt: number; askedAt: number; } | null = null;
+	private recovery: { plan: HuntPlan | null; diedAt: number; askedAt: number; scrollAt?: number; } | null = null;
 	// A restock the purse could not pay, and the gold then: the restock rule
 	// waits until there is more (restockAffordable).
 	private brokeFor: { item: string; gold: number; } | null = null;
@@ -344,6 +620,18 @@ export class Runtime {
 	// hunt it led back to does not start.
 	private taskAborted = false;
 	private lastAmmoMoveAt = 0;
+	// Refused actions left alone (refusals.ts) and refusals in a row per
+	// action; each bench said once per cause. The item used last and when
+	// the last skill was pressed tell an item's refusal from a skill's.
+	// A cast refused for want of ammunition, and the last repair errand a
+	// broken weapon sent (weaponBroken).
+	private readonly bench = new Bench();
+	private readonly ledger = new RefusalLedger();
+	private readonly benchTold = new Set<string>();
+	private lastItemUse: { readonly codename: string; readonly at: number; } | null = null;
+	private lastCastAt = 0;
+	private ammoShortAt = 0;
+	private repairAskedAt = 0;
 	// The skill last cast and the refusals and rests per skill (skillRefused).
 	private lastCastSkill = 0;
 	private readonly skillRefusals = new Map<number, number>();
@@ -353,6 +641,15 @@ export class Runtime {
 	// Blocked-line refusals against the current target (lineBlocked).
 	private blockedTarget = 0;
 	private blockedCount = 0;
+	// Line checks per monster gid (checkLines), the ones in flight, and when
+	// targets were left for walls (wallSkipped).
+	private readonly lines = new Map<
+		number,
+		{ clear: boolean; route?: number; corner?: WorldPoint; at: number; from: WorldPoint; }
+	>();
+	private readonly lineChecks = new Set<number>();
+	private wallSkips: number[] = [];
+	private warnedWalled = false;
 	// The automatic attack rotation and the learned skills it was built from.
 	private autoRotation: readonly number[] = [];
 	private autoRotationKey = "";
@@ -401,7 +698,7 @@ export class Runtime {
 	hold( reason: string ) {
 		if ( this.holds.has( reason ) ) return;
 		if ( !this.holds.size && this.hunt ) {
-			this.resumePlan = this.hunt.plan;
+			this.resumePlan = workingPlan( this.hunt );
 			this.hunt = null;
 		}
 		this.holds.add( reason );
@@ -434,6 +731,7 @@ export class Runtime {
 		this.rules = saved.rules ?? [];
 		if ( saved.potion ) this.potion = { ...saved.potion };
 		if ( saved.hunt ) this.lastPlan = { ...saved.hunt, center: { ...saved.hunt.center, dungeon: false } };
+		if ( Array.isArray( saved.spots ) ) this.spots = saved.spots;
 	}
 
 	save() {
@@ -452,7 +750,12 @@ export class Runtime {
 				avoidContested: this.lastPlan.avoidContested
 			} :
 			undefined;
-		this.deps.store?.savePlaybook( this.deps.character, { rules: this.rules, hunt, potion: this.potion } );
+		this.deps.store?.savePlaybook( this.deps.character, {
+			rules: this.rules,
+			hunt,
+			potion: this.potion,
+			spots: this.spots
+		} );
 	}
 
 	setRules( rules: Rule[] ) {
@@ -471,16 +774,55 @@ export class Runtime {
 
 	/*
 	================
+	oneImbue
+
+	One imbue is up at a time (the server refuses a second), so a plan's
+	buffs keep one: of the saved build's first element mastery (Fire for
+	most Chinese builds, Cold for force), its highest learned line, else
+	the first listed. The press of the other came back refused every buff
+	round (skills session, 2026-11-27: Fire and Cold imbues together).
+	================
+	*/
+	private oneImbue( plan: HuntPlan ): HuntPlan {
+		const g = this.client.gameplay, catalog = g?.skillCatalog ?? [];
+		const element = ( name: string | undefined ) => IMBUE.exec( name ?? "" )?.[1];
+		const of = ( id: number ) => element( catalog.find( s => s.id === id )?.name );
+		const imbues = plan.buffs.filter( id => of( id ) );
+		if ( imbues.length < 2 ) return plan;
+		const build = savedBuild( this.deps.store, this.deps.character );
+		const preferred = build?.masteries.map( id => IMBUE_ELEMENTS[id] ).find( e => !!e ) ?? of( imbues[0] );
+		const learned = new Set( g?.skills ?? [] );
+		const tier = ( row: { level: number; masteries: readonly { Level: number; }[]; } ) =>
+			Math.max( 0, ...row.masteries.map( m => m.Level ) ) * 1000 + row.level;
+		const best = catalog.filter( row => learned.has( row.id ) && element( row.name ) === preferred )
+			.sort( ( a, b ) => tier( b ) - tier( a ) )[0];
+		const keep = best?.id ?? imbues.find( id => of( id ) === preferred ) ?? imbues[0];
+		const at = plan.buffs.indexOf( imbues[0] );
+		const buffs = plan.buffs.filter( id => !of( id ) );
+		buffs.splice( Math.min( at, buffs.length ), 0, keep );
+		const label = ( id: number ) => nameForSkill( catalog.find( s => s.id === id )?.name );
+		this.client.note(
+			"hunt",
+			`Buffs: one imbue at a time; kept ${label( keep )}, dropped ${
+				imbues.filter( id => id !== keep ).map( label ).join( ", " )
+			}`
+		);
+		return { ...plan, buffs };
+	}
+
+	/*
+	================
 	startHunt
 
 	Far from the area (a resumed plan, a revival in town), the hunt first
 	walks there along a server route; approach=false is that walk's own
-	restart, so a blocked route cannot loop.
+	restart, so a blocked route cannot loop. returnTo makes it a fight on
+	the way (startDefence): the plan kept and saved stays returnTo.
 	================
 	*/
-	startHunt( plan: HuntPlan, approach = true ) {
+	startHunt( plan: HuntPlan, approach = true, returnTo: HuntPlan | null = null ) {
+		plan = this.oneImbue( plan );
 		this.recovery = null;
-		this.afterDefence = null;
 		const here = this.client.localPosition()?.point;
 		if ( approach && here && distance( here, plan.center ) > plan.radius + APPROACH_SLACK ) {
 			this.lastPlan = plan;
@@ -534,6 +876,7 @@ export class Runtime {
 			lastCastAt: 0,
 			lastBuffAt: 0,
 			skipped: new Set(),
+			defending: new Set(),
 			pickupTries: new Map(),
 			picking: 0,
 			pickingSince: 0,
@@ -542,21 +885,39 @@ export class Runtime {
 			patrolIndex: 0,
 			patrolling: false,
 			patrolBest: Infinity,
-			patrolBestAt: 0
+			patrolBestAt: 0,
+			returnTo,
+			reach: this.reachFor( plan, returnTo ),
+			windowAt: Date.now(),
+			windowIdleMs: 0,
+			lastTickAt: Date.now(),
+			reachAt: Date.now(),
+			thinTold: false,
+			spotAt: Date.now(),
+			spotKills: this.client.kills
 		};
-		this.lastPlan = plan;
+		void this.ensurePremium().then( () => this.ensureStock() );
+		// A fight on the way is no plan of its own: the plan to resume, to
+		// save and to come back to stays the one it interrupted (playtest,
+		// 2026-11-27: a radius-15 fight became the saved hunt, and the
+		// character patrolled that empty ring after the next errand).
+		this.lastPlan = returnTo ?? plan;
 		this.follow = null;
 		this.save();
+		if ( returnTo ) return;
 		this.client.note(
 			"hunt",
-			`Hunt started: radius ${plan.radius} around (${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})`
+			`Hunt started: radius ${plan.radius} around (${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})${
+				this.hunt.reach > plan.radius ?
+					`, searching to radius ${Math.round( this.hunt.reach )} (thin before)` :
+					""
+			}`
 		);
 	}
 
 	stopHunt( reason: string ) {
 		// The model stopping the hunt also stops a death's way back to it.
 		if ( this.recovery?.plan ) this.recovery = { ...this.recovery, plan: null };
-		this.afterDefence = null;
 		if ( !this.hunt ) return;
 		const minutes = (Date.now() - this.hunt.startedAt) / 60000;
 		const kills = this.client.kills - this.hunt.killsAtStart;
@@ -608,7 +969,8 @@ export class Runtime {
 		const g = this.client.gameplay;
 		const learned = g?.skills ?? [];
 		const weapon = equippedWeaponKind( g?.inventory ?? [] );
-		const key = `${weapon}|${plan.skills.join( "," )}|${learned.join( "," )}`;
+		const shield = g?.inventory?.find( i => i.slot === SHIELD_SOCKET )?.typeFlags ?? 0;
+		const key = `${weapon}|${shield}|${plan.skills.join( "," )}|${learned.join( "," )}`;
 		if ( key === this.autoRotationKey ) return this.autoRotation;
 		const catalog = g?.skillCatalog ?? [];
 		// Only skills the worn weapon can cast, by the rule the client's own
@@ -622,7 +984,9 @@ export class Runtime {
 			const row = catalog.find( s => s.id === id );
 			if ( row && (!row.targetRequired || row.targetSelf) ) return false;
 			const kinds = row?.admit?.weaponKinds;
-			return !kinds || kinds[0] === ANY_WEAPON && kinds[1] === ANY_WEAPON || kinds.includes( weapon );
+			const weaponFits = !kinds || kinds[0] === ANY_WEAPON && kinds[1] === ANY_WEAPON || kinds.includes( weapon );
+			// The row's item pairs too, such as a shield (gear.ts skillGearFits).
+			return weaponFits && skillGearFits( row, g?.inventory ?? [] );
 		};
 		const known = new Set( learned );
 		const named = plan.skills.length ?
@@ -658,6 +1022,7 @@ export class Runtime {
 		if ( this.task ) return `${this.task.name} (${((Date.now() - this.task.startedAt) / 1000).toFixed( 0 )} s)`;
 		const h = this.hunt;
 		if ( !h ) return this.follow ? `following ${this.follow.name}` : "idle";
+		if ( h.returnTo ) return "fighting back on the way to the hunting area";
 		const minutes = (Date.now() - h.startedAt) / 60000;
 		const target = h.target ? this.client.entities.get( h.target ) : undefined;
 		const doing = h.target ?
@@ -665,7 +1030,19 @@ export class Runtime {
 			h.patrolling ?
 			"patrolling for monsters" :
 			"looking for a target";
-		return `hunting (${minutes.toFixed( 1 )} min, ${this.client.kills - h.killsAtStart} kills, ${doing})`;
+		const wider = h.reach > h.plan.radius ? `, searching to radius ${Math.round( h.reach )}` : "";
+		return `hunting (${minutes.toFixed( 1 )} min, ${this.client.kills - h.killsAtStart} kills, ${doing}${wider})`;
+	}
+
+	/*
+	================
+	farmSpots
+
+	The farm spots proven for a level, best first, as lines (status).
+	================
+	*/
+	farmSpots( level: number, count = 3 ): string[] {
+		return spotsFor( this.spots, level ).slice( 0, count ).map( spotText );
 	}
 
 	// ============================================================================
@@ -681,7 +1058,7 @@ export class Runtime {
 	*/
 	runTask( name: string, work: () => Promise<string>, resumeHunt = true, after: HuntPlan | null = null ): boolean {
 		if ( this.task ) return false;
-		const plan = after ?? (resumeHunt ? this.hunt?.plan ?? null : null);
+		const plan = after ?? (resumeHunt && this.hunt ? workingPlan( this.hunt ) : null);
 		this.hunt = null;
 		this.task = { name, startedAt: Date.now(), plan };
 		this.taskAborted = false;
@@ -768,6 +1145,7 @@ export class Runtime {
 			return !!at && distance( at, plan.center ) <= plan.radius;
 		};
 		let best = Infinity;
+		await this.speedUp( plan.center );
 		for ( let walk = 0;; walk++ ) {
 			const r = await walkTo(
 				c,
@@ -821,22 +1199,25 @@ export class Runtime {
 		const here = this.client.localPosition()?.point;
 		if ( !here || this.client.isDead() ) return;
 		this.client.note( "hunt", "Attacked on the way: fighting back, then walking on" );
-		this.startHunt( {
-			...plan,
-			center: here,
-			radius: DEFEND_RADIUS,
-			targets: [],
-			avoid: [],
-			maxLevelAbove: DEFEND_LEVELS,
-			// A plan saved before ranks existed has none.
-			ranks: [
-				...new Set( [ ...(plan.ranks ?? []), "champion", "giant", "elite", "strong elite", "party giant" ] )
-			],
-			avoidContested: false,
-			stopAtLevel: undefined,
-			maxMinutes: undefined
-		}, false );
-		this.afterDefence = plan;
+		this.startHunt(
+			{
+				...plan,
+				center: here,
+				radius: DEFEND_RADIUS,
+				targets: [],
+				avoid: [],
+				maxLevelAbove: DEFEND_LEVELS,
+				// A plan saved before ranks existed has none.
+				ranks: [
+					...new Set( [ ...(plan.ranks ?? []), "champion", "giant", "elite", "strong elite", "party giant" ] )
+				],
+				avoidContested: false,
+				stopAtLevel: undefined,
+				maxMinutes: undefined
+			},
+			false,
+			plan
+		);
 	}
 
 	/*
@@ -867,15 +1248,22 @@ export class Runtime {
 		}
 		if ( !c.inWorld() || !c.gameplay ) return;
 		const fresh = c.eventsSince( this.eventCursor );
-		const refusal = fresh.find( e => e.kind === "refused" && /Cast rejected|Skill refused/.test( e.text ) );
-		const code = refusal ? Number( /Cast rejected: (\d+)/.exec( refusal.text )?.[1] ?? -1 ) : -1;
+		// Each refusal is answered for what it is (refusals.ts, answerRefusal).
 		// Blocked: the refusal the first time, the notice alone after that.
-		if ( code === BLOCKED_LINE_REFUSAL || fresh.some( e => e.kind === "blocked" ) ) this.lineBlocked();
-		else if ( refusal ) {
-			this.skillRefused( Date.now(), code );
-		} else if ( fresh.some( e => e.kind === "kill" ) ) {
-			this.skillRefusals.clear();
+		let blocked = fresh.some( e => e.kind === "blocked" ), refused = false;
+		for ( const e of fresh ) {
+			if ( e.kind !== "refused" ) continue;
+			const r = parseRefusal( e.text );
+			if ( r?.family === "cast" && r.code === BLOCKED_LINE_REFUSAL ) blocked = true;
+			else if ( r ) refused = this.answerRefusal( r, Date.now() ) || refused;
+			else if ( /Skill refused/.test( e.text ) ) {
+				this.skillRefused( Date.now(), -1 );
+				refused = true;
+			}
 		}
+		if ( blocked ) this.lineBlocked();
+		else if ( !refused && fresh.some( e => e.kind === "kill" ) ) this.skillRefusals.clear();
+		if ( fresh.some( e => e.kind === "target-lost" ) ) this.targetLost();
 		// A pickup the server refuses for good (gone, another player's, not
 		// pickable) is not tried again: one item drew five refusals in a row
 		// (playtest, 2026-11-27).
@@ -894,7 +1282,8 @@ export class Runtime {
 		if ( !this.task ) this.runRules( new Set( fresh.map( e => e.kind ) ) );
 		if ( c.isDead() ) {
 			if ( this.hunt ) {
-				const plan = this.hunt.plan;
+				const plan = workingPlan( this.hunt );
+				this.spotTick( this.hunt, Date.now(), 1 );
 				this.stopHunt( "character died" );
 				this.deathReflex( plan );
 			} else if ( this.task && !this.taskAborted && !this.recovery ) {
@@ -991,7 +1380,7 @@ export class Runtime {
 				Math.floor( gold * SUPPLY_KEEP_GOLD )
 			);
 			this.brokeFor = null;
-			return done;
+			return [ done, ...await this.townOutfit( npc ) ].join( " " );
 		} catch ( error ) {
 			if ( error instanceof Error && error.message.startsWith( "Not enough gold" ) ) {
 				this.brokeFor = { item, gold: Number( this.client.gameplay?.progression?.gold ?? 0 ) };
@@ -1068,7 +1457,7 @@ export class Runtime {
 		}
 		// Silk first: a bag of 1,000 drinks from the mall, no walk (owner).
 		const bags = this.potionBagsWanted();
-		if ( bags.length && Date.now() >= this.mallRefusedUntil ) {
+		if ( bags.length && this.mallUsable() ) {
 			return this.runTask( "potion bags from the Item Mall", () => this.mallSupplies( bags ) );
 		}
 		const own = this.rules.find( r => r.enabled !== false && r.do.action === "restock" )?.do;
@@ -1098,6 +1487,8 @@ export class Runtime {
 		);
 		this.supplyTripAt = Date.now();
 		this.warnedThinTrip = false;
+		// Leaving at low HP is an escape: a full Berserk doubles the speed.
+		if ( urgent && hpPct < SUPPLY_LEAVE_NOW_PCT ) this.fireBerserk( "to get away at low HP" );
 		this.client.note(
 			"task",
 			`${left} HP potion${left === 1 ? "" : "s"} left (about ${
@@ -1226,6 +1617,528 @@ export class Runtime {
 
 	/*
 	================
+	mallUsable
+
+	The Item Mall may be asked: not after a recent refusal. The player's
+	own window lets every purchase its catalogue lists through
+	(copilot-commands.ts, owner's decision 2026-11-27).
+	================
+	*/
+	private mallUsable(): boolean {
+		return Date.now() >= this.mallRefusedUntil;
+	}
+
+	/*
+	================
+	speedUp
+
+	Before a long walk: drink a speed potion the bag holds, unless one was
+	drunk within its time or a speed effect is on (speedRunning).
+	================
+	*/
+	private async speedUp( goal: { x: number; y: number; } ) {
+		const c = this.client, here = c.localPosition()?.point, now = Date.now();
+		if (
+			!here || distance( here, { ...goal, dungeon: false } ) < SPEED_WALK_MIN || now < this.speedUntil ||
+			this.speedRunning()
+		) {
+			return;
+		}
+		const held = () =>
+			(c.gameplay?.inventory ?? []).find( i =>
+				i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && SPEED_POTION.test( i.codename ?? "" )
+			);
+		// None held: a speed scroll from the mall, when it sells them
+		// (SRO_MALL_EXTRA_GOODS, owner 2026-11-27); a mall without them
+		// is not asked again for SPEED_SCROLL_RETRY_MS.
+		if ( !held() && this.mallUsable() && now >= this.speedScrollRefusedUntil ) {
+			try {
+				c.note( "task", await buyMallItem( c, SPEED_SCROLLS ) );
+				await c.sleepUntil( () => !!held(), SPEED_SCROLL_WAIT_MS );
+			} catch {
+				this.speedScrollRefusedUntil = now + SPEED_SCROLL_RETRY_MS;
+			}
+		}
+		const potion = held();
+		if ( !potion || !this.useItem( potion.slot ) ) return;
+		// A mall scroll lasts an hour, a potion half that.
+		this.speedUntil = Date.now() +
+			(SPEED_SCROLLS.some( s => s === potion.codename ) ? SPEED_SCROLL_MS : SPEED_POTION_MS);
+		c.note( "task", `Used ${nameForCodename( potion.codename )} for the long walk` );
+	}
+
+	/*
+	================
+	speedRunning
+
+	A movement speed effect is on the character: a potion's, a scroll's or
+	a bard's march. The catalogue marks those skills (speedBuff: hste or
+	hst2, client 6DE630). The server refuses another speed item meanwhile
+	("cannot be used together"), and the effect outlives a revive and a new
+	MCP process, which speedUntil does not (playtest, 2026-11-27: a scroll
+	bought for 20 silk right after a restart, then refused).
+	================
+	*/
+	private speedRunning(): boolean {
+		const g = this.client.gameplay;
+		const speed = new Set( (g?.skillCatalog ?? []).filter( s => s.speedBuff ).map( s => s.id ) );
+		return (g?.buffSlots ?? []).some( s => s.state === "active" && speed.has( s.effect.skill ) );
+	}
+
+	/*
+	================
+	premiumStatus
+
+	The premium ticket running on the board and its time left, or none.
+	================
+	*/
+	premiumStatus(): string {
+		const c = this.client, rows = c.gameplay?.paramJobs ?? [];
+		const ticket = rows.find( r => PREMIUM_TICKET.test( codenameForRef( r.itemRefObjId ) ?? "" ) );
+		if ( !ticket ) return "Premium: none";
+		const left = Math.max( 0, ticket.remainingSec - Math.max( 0, (c.simTimeMs - ticket.receivedAtMs) / 1000 ) );
+		const name = ticket.reference.name || nameForCodename( codenameForRef( ticket.itemRefObjId ) );
+		const days = Math.floor( left / 86400 ),
+			hours = Math.floor( (left % 86400) / 3600 ),
+			minutes = Math.floor( (left % 3600) / 60 );
+		return `Premium: ${name}, ${days ? `${days} d ` : ""}${hours}:${String( minutes ).padStart( 2, "0" )} left`;
+	}
+
+	/*
+	================
+	ensurePremium
+
+	No premium ticket running and silk enough: buy Premium Gold Time from the
+	mall and use it. Quiet on any refusal, retried after PREMIUM_RETRY_MS.
+	================
+	*/
+	private async ensurePremium() {
+		const c = this.client, now = Date.now();
+		if ( this.premiumBuying || now < this.premiumRetryAt || !this.mallUsable() ) return;
+		if ( this.premiumStatus() !== "Premium: none" ) return;
+		this.premiumBuying = true;
+		this.premiumRetryAt = now + PREMIUM_RETRY_MS;
+		try {
+			const m = await openMall( c );
+			if ( m.silk + m.earnedSilk < PREMIUM_MIN_SILK ) return;
+			const held = () =>
+				(c.gameplay?.inventory ?? []).find( i =>
+					i.slot >= BAG_FIRST_SLOT && i.codename === PREMIUM_PACKAGE_ITEM
+				);
+			if ( !held() ) {
+				await buyMallItem( c, [ PREMIUM_PACKAGE_ITEM ] );
+				await c.sleepUntil( () => !!held(), PREMIUM_WAIT_MS );
+			}
+			const item = held();
+			if ( !item || !this.useItem( item.slot ) ) return;
+			if ( await c.sleepUntil( () => this.premiumStatus() !== "Premium: none", PREMIUM_WAIT_MS ) ) {
+				c.note( "hunt", "Premium Gold Time on: +100% EXP/SP for 28 days (250 silk)" );
+			}
+		} catch {
+			// No silk, no offer, a full bag: the next try is in an hour.
+		} finally {
+			this.premiumBuying = false;
+		}
+	}
+
+	/*
+	================
+	bagItem / bagCount
+
+	A bag item by codename (or codename pattern), and how many the bag holds.
+	================
+	*/
+	private bagItem( pattern: RegExp | string ) {
+		return (this.client.gameplay?.inventory ?? []).find( i =>
+			i.slot >= BAG_FIRST_SLOT && i.quantity > 0 &&
+			(typeof pattern === "string" ? i.codename === pattern : pattern.test( i.codename ?? "" ))
+		);
+	}
+
+	private bagCount( codename: string ): number {
+		return (this.client.gameplay?.inventory ?? [])
+			.filter( i => i.slot >= BAG_FIRST_SLOT && i.codename === codename )
+			.reduce( ( sum, i ) => sum + i.quantity, 0 );
+	}
+
+	/*
+	================
+	premiumResurrections
+
+	The resurrections a premium package still hands out today (count jobs).
+	================
+	*/
+	private premiumResurrections(): number {
+		return (this.client.gameplay?.countJobs ?? [])
+			.filter( j => RESURRECTION_SCROLL.test( codenameForRef( j.itemRefObjId ) ?? "" ) )
+			.reduce( ( sum, j ) => sum + j.uses, 0 );
+	}
+
+	/*
+	================
+	resurrectInPlace
+
+	Dead: read a resurrection scroll from the bag, or use the premium
+	package's daily one. True when one was sent.
+	================
+	*/
+	private resurrectInPlace(): boolean {
+		const c = this.client, scroll = this.bagItem( RESURRECTION_SCROLL );
+		if ( scroll && this.useItem( scroll.slot ) ) {
+			c.note( "task", `Dead: reading ${nameForCodename( scroll.codename )} to revive here` );
+			return true;
+		}
+		if ( this.premiumResurrections() > 0 ) {
+			c.command( { kind: "premium-command", command: "resurrection" } );
+			c.note( "task", "Dead: using the premium package's daily resurrection to revive here" );
+			return true;
+		}
+		return false;
+	}
+
+	/*
+	================
+	ensureStock
+
+	Keep the mall supplies of STOCK_* in the bag, with silk to spare. Quiet
+	on a refusal, tried again after STOCK_RETRY_MS.
+	================
+	*/
+	private async ensureStock() {
+		const c = this.client, now = Date.now();
+		if ( this.stocking || now < this.stockRetryAt || !this.mallUsable() ) return;
+		this.stocking = true;
+		this.stockRetryAt = now + STOCK_RETRY_MS;
+		const bought: string[] = [];
+		try {
+			const m = await openMall( c );
+			if ( m.silk + m.earnedSilk < STOCK_MIN_SILK ) return;
+			if ( !this.bagItem( RESURRECTION_SCROLL ) && this.premiumResurrections() === 0 ) {
+				bought.push( await buyMallItem( c, [ STOCK_RESURRECTION ] ) );
+			}
+			// One package holds a stack of eleven: buy one when the bag runs low.
+			if ( this.bagCount( STOCK_RETURNS ) < STOCK_RETURNS_KEEP ) {
+				bought.push( await buyMallItem( c, [ STOCK_RETURNS ] ) );
+			}
+			if ( !this.bagItem( DAMAGE_SCROLL ) ) bought.push( await buyMallItem( c, [ DAMAGE_SCROLL ] ) );
+		} catch {
+			// No silk, no offer, a full bag: what was bought stays bought.
+		} finally {
+			this.stocking = false;
+			if ( bought.length ) c.note( "task", `Mall stock: ${bought.join( " " )}` );
+		}
+	}
+
+	/*
+	================
+	damageScroll
+
+	In a fight with a giant, unique, party monster or titan: read a 20%
+	damage scroll the bag holds, unless one still runs (30 minutes).
+	================
+	*/
+	private damageScroll( target: TrackedEntity ) {
+		const c = this.client, now = Date.now();
+		if ( !target.rank || !DAMAGE_RANKS.has( target.rank ) || now < this.damageUntil ) return;
+		const scroll = this.bagItem( DAMAGE_SCROLL );
+		if ( !scroll || !this.useItem( scroll.slot ) ) return;
+		this.damageUntil = now + DAMAGE_SCROLL_MS;
+		c.note(
+			"hunt",
+			`Read ${nameForCodename( scroll.codename )}: +20% damage against ${target.rank} ${target.name}`
+		);
+	}
+
+	/*
+	================
+	buildTick
+
+	Between fights, at most every BUILD_CHECK_MS: when the saved build's
+	plan has a step the points pay for (a level-up brought SP or stat
+	points, or the SP grew to the next price), spend them as sro_build
+	action=apply does, each change in a note. A run that spent nothing is
+	not tried again until the level or the points change. The player
+	taking the controls ends a run between steps.
+	================
+	*/
+	private buildTick( now: number ) {
+		const c = this.client, p = c.gameplay?.progression;
+		if ( this.building || !p || now < this.buildCheckAt || this.held() ) return;
+		this.buildCheckAt = now + BUILD_CHECK_MS;
+		const key = `${p.level}:${p.skillPoints}:${p.statPoints}`;
+		if ( key === this.buildStuckAt ) return;
+		const build = savedBuild( this.deps.store, this.deps.character );
+		if ( !build || !planFor( c, build ).length ) return;
+		this.building = true;
+		void applyBuild( c, build, () => this.held() || !c.inWorld() || c.isDead() ).then( result => {
+			for ( const change of result.changes ) {
+				c.note( "hunt", change.kind === "skill" ? change.text : `Build: ${change.text}` );
+			}
+			if ( result.refused ) c.note( "hunt", `Build: stopped, ${result.refused}` );
+			const after = c.gameplay?.progression;
+			this.buildStuckAt = result.changes.length || !after ?
+				"" :
+				`${after.level}:${after.skillPoints}:${after.statPoints}`;
+		} ).catch( () => {
+			// Out of the world mid-run: the next check starts over.
+		} ).finally( () => {
+			this.building = false;
+		} );
+	}
+
+	/*
+	================
+	bagsKey
+
+	A cheap fingerprint of the bag and the pets' bags: it changes with a
+	loot, a purchase or a move.
+	================
+	*/
+	private bagsKey(): string {
+		const c = this.client;
+		const rows = [
+			...(c.gameplay?.inventory ?? []),
+			...(c.gameplay?.cosRecords ?? []).flatMap( pet => pet.inventory ?? [] )
+		];
+		return `${rows.length}:${
+			rows.reduce( ( sum, i ) => (sum * 31 + i.refObjId + i.slot * 7 + i.quantity) % 1e9, 0 )
+		}`;
+	}
+
+	/*
+	================
+	outfitTick
+
+	Between fights: wear the upgrades the bag or a pick-up pet's bag holds
+	and take the pet's supplies into the bag (outfit.ts), each in a note.
+	Not while the player holds the controls.
+	================
+	*/
+	private outfitTick( now: number ) {
+		const c = this.client;
+		if ( this.outfitting || this.held() ) return;
+		const key = this.bagsKey();
+		const changed = key !== this.outfitKey;
+		if ( !changed && now < this.outfitCheckAt ) return;
+		if ( changed && now - this.outfitAt < OUTFIT_SOON_MS ) return;
+		this.outfitKey = key;
+		this.outfitAt = now;
+		this.outfitCheckAt = now + OUTFIT_CHECK_MS;
+		const level = c.gameplay?.progression?.level ?? 0;
+		if ( level !== this.outfitLevel ) {
+			this.outfitFailed.clear();
+			this.outfitLevel = level;
+		}
+		const build = savedBuild( this.deps.store, this.deps.character );
+		const wear = upgradesNow( c, build, true, this.outfitFailed ).length > 0;
+		if ( !wear && !petSupplies( c ).length ) return;
+		this.outfitting = true;
+		const stop = () => this.held() || !c.inWorld() || c.isDead();
+		void (async () => {
+			for ( const note of await wearUpgrades( c, build, true, this.outfitFailed, stop ) ) c.note( "hunt", note );
+			const taken = await unloadPet( c, stop );
+			if ( taken.length ) c.note( "hunt", taken.join( "; " ) );
+		})().catch( () => {
+			// Out of the world mid-run: the next check starts over.
+		} ).finally( () => {
+			this.outfitting = false;
+			this.outfitKey = this.bagsKey();
+		} );
+	}
+
+	/*
+	================
+	townOutfit
+
+	The gear part of a town errand, run after its own business: sell the
+	junk (outfit.ts junkNow) at the NPC just visited, then, with gold above
+	the supply reserve plus GEAR_KEEP_GOLD, buy each gear shop's upgrades,
+	wear them and sell what they replaced. Each gear shop is looked at once
+	per character level. Never fails the errand: a refusal is a note.
+	================
+	*/
+	async townOutfit( at: string | undefined ): Promise<string[]> {
+		const c = this.client;
+		const build = savedBuild( this.deps.store, this.deps.character );
+		const notes: string[] = [];
+		const visit = async ( npc: string ) => {
+			await goToNpc( c, this.deps.nav, { name: npc }, TRIP_TIMEOUT_MS, () => this.taskAborted );
+			await openShop( c );
+		};
+		const sellHere = async () => {
+			const sold = await sellJunk( c, build, true );
+			if ( sold.count ) notes.push( `Sold ${sold.count} items for ${sold.gold} gold.` );
+		};
+		try {
+			if ( at && junkNow( c, build, true ).length ) {
+				await visit( at );
+				await sellHere();
+				closeNpc( c );
+			}
+			const gold = Number( c.gameplay?.progression?.gold ?? 0 );
+			const keep = Math.floor( gold * SUPPLY_KEEP_GOLD ) + GEAR_KEEP_GOLD;
+			const level = c.gameplay?.progression?.level ?? 0;
+			for ( const npc of GEAR_SHOPS ) {
+				if ( this.taskAborted || Number( c.gameplay?.progression?.gold ?? 0 ) <= keep ) break;
+				if ( this.gearShopLevel.get( npc ) === level ) continue;
+				this.gearShopLevel.set( npc, level );
+				await visit( npc );
+				const bought = await buyUpgrades( c, build, keep, () => this.taskAborted );
+				notes.push( ...bought.map( line => `${line}.` ) );
+				if ( bought.length ) await sellHere();
+				closeNpc( c );
+			}
+		} catch ( error ) {
+			closeNpc( c );
+			notes.push( `Gear errand stopped: ${error instanceof Error ? error.message : String( error )}` );
+		}
+		for ( const line of notes ) c.note( "task", line );
+		return notes;
+	}
+
+	/*
+	================
+	petTick
+
+	Between fights with no pick-up pet out: summon one the bag can bring
+	out, pickup on for everything.
+	================
+	*/
+	private petTick() {
+		const c = this.client, now = Date.now();
+		if ( this.petSummoning || now - this.petTriedAt < PET_RETRY_MS || ownPets( c ).length ) return;
+		if ( (c.gameplay?.progression?.level ?? 0) < PET_SUMMON_LEVEL ) return;
+		if ( !summoners( c ).some( i => !summonerRefusal( i ) ) || this.attackers().size ) return;
+		this.petTriedAt = now;
+		this.petSummoning = true;
+		void summonPickupPet( c )
+			.then( r => {
+				if ( r.ok ) c.note( "hunt", "Summoned the pick-up pet (pickup on)" );
+			} )
+			.catch( () => undefined )
+			.finally( () => {
+				this.petSummoning = false;
+			} );
+	}
+
+	/*
+	================
+	usableBuffs
+
+	The plan's buffs at the levels learned, less those the worn gear cannot
+	cast (gear.ts skillGearFits: a shield buff beside a bow). Read afresh
+	each round, since the gear changes; each skipped buff is noted once per
+	plan.
+	================
+	*/
+	usableBuffs( plan: HuntPlan ): number[] {
+		const g = this.client.gameplay, inventory = g?.inventory ?? [];
+		const row = ( id: number ) => g?.skillCatalog?.find( s => s.id === id );
+		const out: number[] = [];
+		for ( const id of plan.buffs.map( b => this.currentSkill( b ) ) ) {
+			if ( skillGearFits( row( id ), inventory ) ) {
+				out.push( id );
+				continue;
+			}
+			const key = `${plan.buffs.join( "," )}|${id}`;
+			if ( this.gearSkipped.has( key ) ) continue;
+			this.gearSkipped.add( key );
+			this.client.note(
+				"hunt",
+				`Skipping ${
+					nameForSkill( row( id )?.name ) || `skill ${id}`
+				}: the worn gear cannot cast it (a shield buff needs a shield)`
+			);
+		}
+		return out;
+	}
+
+	/*
+	================
+	quickslotLayout
+
+	What the AI's quickslots should hold for plan, each with its hotbar
+	slot (F1 key 1 on) and a label for the note.
+	================
+	*/
+	quickslotLayout( plan: HuntPlan ): { slot: number; kind: number; payload: number; label: string; }[] {
+		const c = this.client, g = c.gameplay, inventory = g?.inventory ?? [];
+		const wanted: { kind: number; payload: number; label: string; }[] = [];
+		const add = ( kind: number, payload: number, label: string ) => {
+			if ( !wanted.some( w => w.kind === kind && w.payload === payload ) ) {
+				wanted.push( { kind, payload, label } );
+			}
+		};
+		const row = ( id: number ) => g?.skillCatalog?.find( s => s.id === id );
+		const skill = ( id: number ) => add( QUICKSLOT_SKILL, id, nameForSkill( row( id )?.name ) || `skill ${id}` );
+		const item = ( slot: number | undefined ) => {
+			const held = slot === undefined ? undefined : inventory.find( i => i.slot === slot );
+			if ( held ) add( QUICKSLOT_ITEM, held.slot - BAG_FIRST_SLOT, nameForCodename( held.codename ) );
+		};
+		for ( const id of this.attackSkills( plan ) ) skill( id );
+		const buffs = this.usableBuffs( plan );
+		const imbue = ( id: number ) => IMBUE_SKILL.test( row( id )?.name ?? "" ) ? 0 : 1;
+		for ( const id of [ ...buffs ].sort( ( a, b ) => imbue( a ) - imbue( b ) ) ) skill( id );
+		item( potionSlot( c, "hp" ) );
+		item( potionSlot( c, "mp" ) );
+		const bag = ( pattern: RegExp ) =>
+			inventory.find( i => i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && pattern.test( i.codename ?? "" ) )?.slot;
+		// The mall's Instant Return first: the quickest.
+		item( bag( /^ITEM_MALL_RETURN_SCROLL_HIGH_SPEED$/ ) ?? bag( RETURN_SCROLL_ITEM ) );
+		item( bag( RESURRECTION_ITEM ) );
+		return wanted.slice( 0, QUICKSLOT_PAGES * QUICKSLOT_KEYS ).map( ( w, i ) => ({
+			...w,
+			slot: Math.floor( i / QUICKSLOT_KEYS ) * QUICKSLOT_KEYS + (i % QUICKSLOT_KEYS) + 1
+		}) );
+	}
+
+	/*
+	================
+	syncQuickslots
+
+	Write the layout's slots that differ from the bar, clear the slots the
+	AI wrote before and no longer needs, and note the layout when it
+	changed. The player's own bindings elsewhere are never touched.
+	================
+	*/
+	syncQuickslots( plan: HuntPlan, force = false ) {
+		const c = this.client, now = Date.now();
+		if ( !force && now - this.quickslotsAt < QUICKSLOT_CHECK_MS ) return;
+		this.quickslotsAt = now;
+		const layout = this.quickslotLayout( plan );
+		const key = layout.map( w => `${w.slot}:${w.kind}:${w.payload}` ).join( ";" );
+		if ( key === this.quickslotKey ) return;
+		const bar = new Map( (c.gameplay?.quickSlots ?? []).map( q => [ q.slot, q ] ) );
+		for ( const w of layout ) {
+			const have = bar.get( w.slot );
+			if ( !have || have.kind !== w.kind || have.payload !== w.payload ) {
+				c.command( { kind: "quickslot-set", binding: { slot: w.slot, kind: w.kind, payload: w.payload } } );
+			}
+			this.quickslotsOwned.add( w.slot );
+		}
+		for ( const slot of [ ...this.quickslotsOwned ] ) {
+			if ( layout.some( w => w.slot === slot ) ) continue;
+			c.command( { kind: "quickslot-set", binding: { slot, kind: QUICKSLOT_EMPTY, payload: 0 } } );
+			this.quickslotsOwned.delete( slot );
+		}
+		this.quickslotKey = key;
+		if ( !layout.length ) return;
+		const pages: string[] = [];
+		for ( let page = 0; page < QUICKSLOT_PAGES; page++ ) {
+			const keys = layout.filter( w => Math.floor( (w.slot - 1) / QUICKSLOT_KEYS ) === page ).map( w =>
+				`${
+					(w.slot - 1) % QUICKSLOT_KEYS === QUICKSLOT_KEYS - 1 ?
+						0 :
+						(w.slot - 1) % QUICKSLOT_KEYS + 1
+				} ${w.label}`
+			);
+			if ( keys.length ) pages.push( `F${page + 1} ${keys.join( ", " )}` );
+		}
+		c.note( "hunt", `Quickslots: ${pages.join( "; " )}` );
+	}
+
+	/*
+	================
 	inTown
 
 	Within IN_TOWN_RADIUS of a Blacksmith.
@@ -1251,12 +2164,22 @@ export class Runtime {
 		const ammo = AMMUNITION[equippedWeaponKind( inventory )];
 		if ( !g || !ammo ) return false;
 		const loaded = inventory.find( i => i.slot === AMMO_SLOT );
-		if ( loaded && loaded.quantity > 0 && ammo.codename.test( loaded.codename ?? "" ) ) return false;
+		const ready = !!loaded && loaded.quantity > 0 && ammo.codename.test( loaded.codename ?? "" );
+		// A cast refused for want of ammunition (NO_AMMO_REFUSAL: none, or
+		// fewer than the skill shoots) with some still loaded: top the socket
+		// up from the bag at once, else shoot what is left first.
+		const short = now - this.ammoShortAt < AMMO_SHORT_MS;
+		if ( ready && !short ) return false;
 		if ( g.inventoryPending ) return true;
 		const stack = inventory.find( i =>
 			i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && ammo.codename.test( i.codename ?? "" )
 		);
+		if ( ready && !stack ) {
+			this.ammoShortAt = 0;
+			return false;
+		}
 		if ( stack ) {
+			this.ammoShortAt = 0;
 			if ( now - this.lastAmmoMoveAt >= AMMO_MOVE_GAP_MS ) {
 				this.client.command( {
 					kind: "inventory-move",
@@ -1271,7 +2194,7 @@ export class Runtime {
 			return true;
 		}
 		// In the field, a quiver from the mall: no walk back (owner).
-		if ( !this.inTown() && Date.now() >= this.mallRefusedUntil ) {
+		if ( !this.inTown() && this.mallUsable() ) {
 			return this.runTask(
 				`out of ${ammo.item}s: a quiver from the Item Mall`,
 				() => this.mallSupplies( [ ammo.mall ] )
@@ -1336,7 +2259,15 @@ export class Runtime {
 		const r = this.recovery, c = this.client, now = Date.now();
 		if ( !r ) return;
 		if ( c.isDead() ) {
-			if ( now - r.diedAt >= DEATH_REVIVE_DELAY_MS ) this.requestRevive( "town" );
+			if ( now - r.diedAt < DEATH_REVIVE_DELAY_MS ) return;
+			// A death on the way back to a hunt revives where it fell when it
+			// can (a scroll refunds EXP too); a second death goes to town.
+			if ( r.scrollAt === undefined && r.plan ) {
+				r.scrollAt = this.resurrectInPlace() ? now : 0;
+				if ( r.scrollAt ) return;
+			}
+			if ( r.scrollAt && now - r.scrollAt < RESURRECT_WAIT_MS ) return;
+			this.requestRevive( "town" );
 			return;
 		}
 		if ( !c.travelState().settled || !c.localPosition() ) return;
@@ -1433,19 +2364,7 @@ export class Runtime {
 				return;
 			}
 			case "repair":
-				this.runTask( "repair", async () => {
-					const { npc } = await goToNpc(
-						c,
-						this.deps.nav,
-						{ name: act.npc ?? "Blacksmith" },
-						TRIP_TIMEOUT_MS
-					);
-					const cost = await repairAll( c );
-					closeNpc( c );
-					return cost ?
-						`${npc.name} repaired everything for ${cost} gold` :
-						`nothing was worn down, so ${npc.name} had nothing to repair`;
-				} );
+				this.runTask( "repair", () => this.repairErrand( act.npc ?? "Blacksmith" ) );
 				return;
 			case "use_item": {
 				const wanted = act.name.toLowerCase();
@@ -1453,7 +2372,7 @@ export class Runtime {
 					i.slot >= BAG_FIRST_SLOT &&
 					itemSearch( i.codename ).includes( wanted )
 				);
-				if ( item ) c.command( { kind: "item-use", slot: item.slot } );
+				if ( item ) this.useItem( item.slot );
 				else c.note( "rule", `Rule "${rule.name}": no ${act.name} in the bag` );
 				return;
 			}
@@ -1480,6 +2399,11 @@ export class Runtime {
 			}
 			case "notify":
 				c.note( "alert", act.text );
+				return;
+			case "berserk":
+				if ( !this.fireBerserk( `rule ${rule.name}` ) ) {
+					c.note( "rule", `Rule "${rule.name}": the Berserk gauge is ${c.berserkGauge()}/${BERSERK_FULL}` );
+				}
 				return;
 			case "logout":
 				this.stopHunt( `rule ${rule.name}` );
@@ -1557,7 +2481,7 @@ export class Runtime {
 			const slot = potionSlot( this.client, "hp" );
 			if ( slot !== undefined ) {
 				if ( !this.coolingItem( slot ) ) {
-					this.client.command( { kind: "item-use", slot } );
+					this.useItem( slot, false );
 					this.lastHpPotionAt = now;
 					this.hpDrinks = [ ...this.hpDrinks.filter( t => now - t < BURN_WINDOW_MS ), now ];
 					// One line a potion: five vanished in three fights with no
@@ -1581,7 +2505,7 @@ export class Runtime {
 			if ( mpPct < rule.mpBelow && now - this.lastMpPotionAt > POTION_GAP_MS ) {
 				const slot = potionSlot( this.client, "mp" );
 				if ( slot !== undefined && !this.coolingItem( slot ) ) {
-					this.client.command( { kind: "item-use", slot } );
+					this.useItem( slot, false );
 					this.lastMpPotionAt = now;
 				}
 			}
@@ -1685,6 +2609,8 @@ export class Runtime {
 		const here = c.localPosition();
 		if ( !here ) return;
 		if ( this.supplyTick( h, now ) || this.reloadTick( now ) ) return;
+		this.syncQuickslots( h.plan );
+		if ( !h.target ) this.petTick();
 		const level = c.gameplay?.progression?.level;
 		if ( h.plan.stopAtLevel && level && level >= h.plan.stopAtLevel ) {
 			return this.stopHunt( `reached level ${level}` );
@@ -1704,11 +2630,39 @@ export class Runtime {
 			h.target = 0;
 			target = undefined;
 		}
+		this.spotTick( h, now );
+		if ( this.widenTick( h, now, level ?? 1 ) ) return;
+		// Self-defence first: a monster hitting the character (or its pet)
+		// is fought before anything the hunt chose, whatever the area,
+		// level or rank filters say (owner, 2026-11-27: a bow kept shooting
+		// far monsters while one beat on it).
+		const attacker = this.nearestAttacker( all, here.point );
+		if ( attacker && attacker.gid !== h.target && !(target && this.attackers().has( target.gid )) ) {
+			if ( this.escapeFrom( attacker, level ?? 1 ) ) return;
+			if ( !h.defending.has( attacker.gid ) ) {
+				h.defending.add( attacker.gid );
+				c.note( "hunt", `Attacked by ${attacker.name}: fighting back` );
+			}
+			h.target = attacker.gid;
+			h.targetSince = now;
+			h.idleSince = 0;
+			h.patrolling = false;
+			target = attacker;
+			c.command( { kind: "select", gid: attacker.gid } );
+			c.command( { kind: "attack", gid: attacker.gid } );
+			h.lastAttackAt = now;
+			return;
+		}
 
+		if ( !target ) {
+			this.buildTick( now );
+			this.outfitTick( now );
+		}
 		if ( !target && h.plan.loot && this.lootTick( h, all, here.point, now ) ) return;
 
 		if ( !target ) {
 			if ( this.buffTick( h, now ) ) return;
+			this.checkLines( all, here.point, h );
 			const next = this.pickTarget( all, here.point, h, level ?? 1 );
 			if ( !next ) {
 				this.patrolTick( h, here.point, here.height, now );
@@ -1724,6 +2678,7 @@ export class Runtime {
 			return;
 		}
 
+		this.berserkTick( target, all );
 		if ( now - h.lastCastAt > CAST_GAP_MS ) {
 			const skill = this.readySkill( this.attackSkills( h.plan ) );
 			if ( skill !== undefined ) {
@@ -1741,19 +2696,165 @@ export class Runtime {
 
 	/*
 	================
+	reachFor
+
+	The search radius a hunt starts with: the plan's, or what a thin area
+	widened it to before at the same centre (a supply trip, a hold).
+	================
+	*/
+	private reachFor( plan: HuntPlan, returnTo: HuntPlan | null ): number {
+		const w = this.wide;
+		if ( returnTo || !w || Math.hypot( w.x - plan.center.x, w.y - plan.center.y ) > 1 ) return plan.radius;
+		return Math.max( plan.radius, w.reach );
+	}
+
+	/*
+	================
+	widenTick
+
+	A thin area searches wider (owner, 2026-11-27: "mở rộng phạm vi quét
+	khi xung quanh không có hoặc tần suất quái rất ít"). WIDEN_IDLE_MS with
+	nothing to fight, or a WIDEN_WINDOW_MS window spent more than
+	WIDEN_IDLE_SHARE without a target, grows the search radius by
+	WIDEN_STEP up to WIDEN_MAX_RADIUS; a window under SHRINK_IDLE_SHARE
+	steps it back towards the plan's. At the widest and still thin:
+	thinArea. True when the hunt moved elsewhere.
+	================
+	*/
+	private widenTick( h: HuntState, now: number, level: number ): boolean {
+		const dt = Math.min( now - h.lastTickAt, 2 * TICK_MS );
+		h.lastTickAt = now;
+		if ( h.returnTo ) return false;
+		if ( !h.target ) h.windowIdleMs += dt;
+		const max = Math.max( h.plan.radius, WIDEN_MAX_RADIUS );
+		if (
+			h.idleSince && now - h.idleSince >= WIDEN_IDLE_MS && now - h.reachAt >= WIDEN_IDLE_MS && h.reach < max
+		) {
+			this.setReach( h, Math.min( max, h.reach * WIDEN_STEP ), now, "few monsters here" );
+			return false;
+		}
+		if ( now - h.windowAt < WIDEN_WINDOW_MS ) return false;
+		const share = h.windowIdleMs / (now - h.windowAt);
+		h.windowAt = now;
+		h.windowIdleMs = 0;
+		if ( share > WIDEN_IDLE_SHARE ) {
+			if ( h.reach < max ) {
+				this.setReach(
+					h,
+					Math.min( max, h.reach * WIDEN_STEP ),
+					now,
+					`few monsters here (no target ${Math.round( share * 100 )}% of the last ${
+						WIDEN_WINDOW_MS / 60000
+					} min)`
+				);
+				return false;
+			}
+			return this.thinArea( h, level );
+		}
+		if ( share < SHRINK_IDLE_SHARE && h.reach > h.plan.radius ) {
+			this.setReach( h, Math.max( h.plan.radius, h.reach / WIDEN_STEP ), now, "monsters are plentiful again" );
+		}
+		return false;
+	}
+
+	/*
+	================
+	setReach
+	================
+	*/
+	private setReach( h: HuntState, reach: number, now: number, why: string ) {
+		const wider = reach > h.reach;
+		h.reach = reach;
+		h.reachAt = now;
+		h.patrolBest = Infinity;
+		h.patrolBestAt = now;
+		this.wide = reach > h.plan.radius ? { x: h.plan.center.x, y: h.plan.center.y, reach } : null;
+		this.client.note(
+			"hunt",
+			wider ?
+				`${why[0].toUpperCase()}${why.slice( 1 )}: widening the search to radius ${Math.round( reach )}` :
+				`${why[0].toUpperCase()}${why.slice( 1 )}: search radius back to ${Math.round( reach )}`
+		);
+	}
+
+	/*
+	================
+	thinArea
+
+	Even the widest search finds too little. Move to the best farm spot
+	remembered for this level (spots.ts) when it did at least
+	SPOT_BETTER times this hunt's rate and lies within SPOT_MOVE_MAX;
+	else tell the model once to choose another area. True when the hunt
+	moved.
+	================
+	*/
+	private thinArea( h: HuntState, level: number ): boolean {
+		if ( h.thinTold ) return false;
+		h.thinTold = true;
+		const minutes = Math.max( (Date.now() - h.startedAt) / 60000, 1 );
+		const rate = (this.client.kills - h.killsAtStart) / minutes;
+		const here = h.plan.center;
+		const spot = spotsFor( this.spots, level ).find( p =>
+			Math.hypot( p.x - here.x, p.y - here.y ) > SPOT_FAR_ENOUGH &&
+			Math.hypot( p.x - here.x, p.y - here.y ) <= SPOT_MOVE_MAX && spotRate( p ) >= SPOT_BETTER * rate
+		);
+		const thin = `This area stays thin even at radius ${Math.round( h.reach )} (${rate.toFixed( 1 )} kills/min)`;
+		if ( !spot ) {
+			this.client.note(
+				"hunt",
+				`${thin}: choose another area for level ${level} (sro_guide topic=hunt); the hunt goes on here meanwhile`
+			);
+			return false;
+		}
+		this.client.note( "hunt", `${thin}: moving to the remembered farm spot ${spotText( spot )}` );
+		this.startHunt( { ...h.plan, center: { x: spot.x, y: spot.y, dungeon: false }, radius: spot.radius } );
+		return true;
+	}
+
+	/*
+	================
+	spotTick
+
+	Every SPOT_SAMPLE_MS of a hunt (and at a death, deaths 1), add the
+	minutes and kills since the last sample to the farm spot of the plan's
+	centre (spots.ts). A fight on the way is no spot.
+	================
+	*/
+	private spotTick( h: HuntState, now: number, deaths = 0 ) {
+		if ( h.returnTo || (!deaths && now - h.spotAt < SPOT_SAMPLE_MS) ) return;
+		const level = this.client.gameplay?.progression?.level;
+		const minutes = (now - h.spotAt) / 60000, kills = this.client.kills - h.spotKills;
+		h.spotAt = now;
+		h.spotKills = this.client.kills;
+		if ( !level ) return;
+		this.spots = recordSpot( this.spots, {
+			x: h.plan.center.x,
+			y: h.plan.center.y,
+			radius: h.reach,
+			level,
+			minutes,
+			kills,
+			deaths
+		}, new Date( now ).toISOString() );
+		this.save();
+	}
+
+	/*
+	================
 	patrolTick
 
 	Nothing to fight in sight: after a short wait, walk a ring of points
-	inside the hunting area, one short click at a time, so new monsters
-	come into view. The ring also keeps the hunter on its leash.
+	inside the search radius (widenTick), one short click at a time, so new
+	monsters come into view. The ring also keeps the hunter on its leash.
+	A fight on the way never patrols: it walks on to its plan.
 	================
 	*/
 	private patrolTick( h: HuntState, here: WorldPoint, height: number, now: number ) {
 		if ( !h.idleSince ) h.idleSince = now;
 		if ( now - h.idleSince < PATROL_IDLE_MS || this.client.gameplay?.moving ) return;
 		// Nothing left around after a fight on the way: walk on to the hunt.
-		if ( this.afterDefence ) {
-			this.startHunt( this.afterDefence );
+		if ( h.returnTo ) {
+			this.startHunt( h.returnTo );
 			return;
 		}
 		if ( !h.patrolling ) {
@@ -1761,7 +2862,7 @@ export class Runtime {
 			this.client.note( "hunt", "No monster in sight: patrolling the hunting area" );
 		}
 		const angle = (h.patrolIndex / PATROL_POINTS) * Math.PI * 2;
-		const ring = h.plan.radius * PATROL_RING;
+		const ring = h.reach * PATROL_RING;
 		const wp = { x: h.plan.center.x + Math.cos( angle ) * ring, y: h.plan.center.y + Math.sin( angle ) * ring };
 		const left = Math.hypot( wp.x - here.x, wp.y - here.y );
 		if ( left < h.patrolBest - 1 ) {
@@ -1794,7 +2895,7 @@ export class Runtime {
 		const active = new Set(
 			(this.client.gameplay?.buffSlots ?? []).filter( s => s.state === "active" ).map( s => s.effect.skill )
 		);
-		const missing = h.plan.buffs.map( id => this.currentSkill( id ) ).filter( id => !active.has( id ) );
+		const missing = this.usableBuffs( h.plan ).filter( id => !active.has( id ) );
 		const ready = this.readySkill( missing );
 		if ( ready === undefined ) return false;
 		this.pressSkill( ready );
@@ -1858,7 +2959,7 @@ export class Runtime {
 		let best: TrackedEntity | undefined, bestDistance = Infinity;
 		for ( const e of all ) {
 			if ( e.kind !== "monster" || e.hp === 0 || h.skipped.has( e.gid ) ) continue;
-			if ( distance( e.pos, h.plan.center ) > h.plan.radius ) continue;
+			if ( distance( e.pos, h.plan.center ) > h.reach ) continue;
 			if ( e.level !== undefined && e.level > level + h.plan.maxLevelAbove ) continue;
 			if ( e.rank && !h.plan.ranks.includes( e.rank ) ) continue;
 			const label = e.search;
@@ -1869,7 +2970,15 @@ export class Runtime {
 				if ( e.hp !== undefined && e.maxHp && e.hp < e.maxHp ) continue;
 			}
 			const crowded = shunned.some( r => distance( r.pos, e.pos ) <= SHUNNED_RANK_RADIUS );
-			const d = distance( e.pos, here ) + (crowded ? SHUNNED_RANK_PENALTY : 0);
+			// A walled target counts its walk around, or is left when the
+			// walk is far longer than the line or there is none.
+			const straight = distance( e.pos, here ), line = this.lines.get( e.gid );
+			let reach = straight;
+			if ( line && !line.clear ) {
+				if ( line.route === undefined || line.route > LINE_DETOUR_MAX * Math.max( straight, 1 ) ) continue;
+				reach = line.route;
+			}
+			const d = reach + (crowded ? SHUNNED_RANK_PENALTY : 0);
 			if ( d < bestDistance ) {
 				best = e;
 				bestDistance = d;
@@ -1879,10 +2988,18 @@ export class Runtime {
 	}
 
 	private nearestLoot( all: TrackedEntity[], here: WorldPoint, h: HuntState ): TrackedEntity | undefined {
+		// A pick-up pet out with its pickup on takes what its mode names: the
+		// character leaves those drops to it instead of running after them
+		// (owner, 2026-11-27: the character chased gold beside its rabbit).
+		const pet = petLoots( this.client.gameplay?.cosRecords );
 		let best: TrackedEntity | undefined, bestDistance = Infinity;
 		for ( const e of all ) {
 			if ( !e.raw.groundItem ) continue;
 			if ( (h.pickupTries.get( e.gid ) ?? 0) >= PICKUP_TRIES ) continue;
+			const gold = GOLD_DROP.test( e.codename ?? "" );
+			if ( gold ? pet & MODE_GOLD : (pet & (MODE_EQUIPMENT | MODE_OTHER)) === (MODE_EQUIPMENT | MODE_OTHER) ) {
+				continue;
+			}
 			const d = distance( e.pos, here );
 			if ( d <= h.plan.lootRadius && d < bestDistance ) {
 				best = e;
@@ -1919,12 +3036,242 @@ export class Runtime {
 		}
 		// Refused for another reason: the press started no cooldown.
 		this.pressHeldUntil.delete( id );
+		const row = this.client.gameplay?.skillCatalog?.find( s => s.id === id );
+		const key = `skill:${id}`, name = `skill ${nameForSkill( row?.name ) || id}`;
+		const meaning = code >= 0 ? refusalMeaning( { family: "cast", code } ) : "";
+		// Refusals that say what must change first: the skill waits for it.
+		switch ( code ) {
+			case NOT_LEARNED_REFUSAL:
+				return this.benchAction(
+					key,
+					name,
+					meaning,
+					now + CHANGE_BENCH_MS,
+					"skills",
+					"the learned skills change"
+				);
+			case OVERLAP_REFUSAL:
+				return this.benchAction( key, name, meaning, now + OVERLAP_BENCH_MS, "buffs", "the effects on change" );
+			case WRONG_GEAR_REFUSAL:
+				return this.benchAction(
+					key,
+					name,
+					meaning,
+					now + CHANGE_BENCH_MS,
+					"gear",
+					"the weapon or shield changes"
+				);
+			case NO_AMMO_REFUSAL:
+				// Reload at once (reloadTick); the skill waits a moment.
+				this.ammoShortAt = now;
+				this.bench.put( key, now + AMMO_BENCH_MS );
+				return;
+			case BROKEN_WEAPON_REFUSAL:
+				return this.weaponBroken( now );
+			case WRONG_TARGET_REFUSAL:
+				return this.targetLost();
+		}
 		const count = (this.skillRefusals.get( id ) ?? 0) + 1;
 		this.skillRefusals.set( id, count );
+		// A refusal of a passing state (MP, HP, range, a stun) only rests it.
+		if ( code >= 0 && !PASSING_CAST_REFUSALS.has( code ) ) {
+			const streak = this.ledger.count( key, `cast:${code}`, now );
+			if ( streak >= REFUSALS_TO_BENCH ) return this.genericBench( key, name, meaning, streak, now );
+		}
 		if ( count < SKILL_REFUSALS_TO_REST ) return;
 		this.skillRefusals.delete( id );
 		this.skillRestUntil.set( id, now + SKILL_REST_MS );
-		this.client.note( "hunt", `Skill ${id} keeps being refused: resting it for ${SKILL_REST_MS / 1000} s` );
+		this.client.note(
+			"hunt",
+			`${name[0].toUpperCase()}${name.slice( 1 )} keeps being refused${
+				meaning ? ` (${meaning})` : ""
+			}: resting it for ${SKILL_REST_MS / 1000} s`
+		);
+	}
+
+	/*
+	================
+	answerRefusal
+
+	One refusal from the server, answered for what it is. An item's skill
+	is refused as a cast (action/skillitemuse.go: 0x300C with the item-use
+	failure), so a refusal right after an item use, newer than the last
+	press, is the item's. Shops and pickups answer their own (actions.ts,
+	the pickup check in tick). True when it was a skill's or an item's.
+	================
+	*/
+	private answerRefusal( r: Refusal, now: number ): boolean {
+		const use = this.lastItemUse;
+		if ( use && now - use.at <= ITEM_REFUSAL_WINDOW_MS && use.at >= this.lastCastAt ) {
+			if ( r.family === "inventory" || r.code === OVERLAP_REFUSAL ) {
+				this.itemRefused( use.codename, r, now );
+				return true;
+			}
+		}
+		if ( r.family !== "cast" ) return false;
+		this.skillRefused( now, r.code );
+		return true;
+	}
+
+	/*
+	================
+	itemRefused
+
+	An item the runtime used was refused: one whose effect is already on
+	waits until the effects change; anything else refused again and again
+	is benched (genericBench). Items are asked through useItem, which
+	reads the bench.
+	================
+	*/
+	private itemRefused( codename: string, r: Refusal, now: number ) {
+		const key = `item:${codename}`, name = nameForCodename( codename ) ?? codename;
+		if (
+			(r.family === "cast" && r.code === OVERLAP_REFUSAL) ||
+			(r.family === "inventory" && r.code === ITEM_EFFECT_ON_REFUSAL)
+		) {
+			const meaning = refusalMeaning( { family: "cast", code: OVERLAP_REFUSAL } );
+			return this.benchAction( key, name, meaning, now + OVERLAP_BENCH_MS, "buffs", "the effects on change" );
+		}
+		const streak = this.ledger.count( key, `${r.family}:${r.code}`, now );
+		if ( streak >= REFUSALS_TO_BENCH ) this.genericBench( key, name, refusalMeaning( r ), streak, now );
+	}
+
+	/*
+	================
+	benchAction
+
+	Leave an action alone until condition's fingerprint changes (or until
+	the time), saying so once per action and cause.
+	================
+	*/
+	private benchAction(
+		key: string,
+		name: string,
+		meaning: string,
+		until: number,
+		condition: string,
+		change: string
+	) {
+		this.bench.put( key, until, { name: condition, fingerprint: this.fingerprint( condition ) } );
+		const told = `${key}:${condition}`;
+		if ( this.benchTold.has( told ) ) return;
+		this.benchTold.add( told );
+		this.client.note( "hunt", `Refused (${meaning}): leaving ${name} alone until ${change}` );
+	}
+
+	/*
+	================
+	genericBench
+
+	REFUSALS_TO_BENCH refusals in a row with one code and no answer of its
+	own: GENERIC_BENCH_MS on the bench, and one alert for the model and
+	the owner.
+	================
+	*/
+	private genericBench( key: string, name: string, meaning: string, streak: number, now: number ) {
+		this.bench.put( key, now + GENERIC_BENCH_MS );
+		this.ledger.clear( key );
+		this.client.note(
+			"alert",
+			`Refused ${streak}× (${meaning}): stopped ${name} for ${GENERIC_BENCH_MS / 60000} min`
+		);
+	}
+
+	/*
+	================
+	fingerprint
+
+	What a benched action waits on, as a string that changes when it
+	does: the weapon and shield worn, the effects on, the learned skills.
+	================
+	*/
+	private readonly fingerprint = ( condition: string ): string => {
+		const g = this.client.gameplay;
+		switch ( condition ) {
+			case "gear":
+				return (g?.inventory ?? []).filter( i => i.slot === WEAPON_SLOT || i.slot === AMMO_SLOT ).map( i =>
+					`${i.slot}:${i.refObjId}`
+				).sort().join( "," );
+			case "buffs":
+				return (g?.buffSlots ?? []).filter( s => s.state === "active" ).map( s => s.effect.skill ).sort().join(
+					","
+				);
+			case "skills":
+				return [ ...(g?.skills ?? []) ].sort().join( "," );
+		}
+		return "";
+	};
+
+	/*
+	================
+	useItem
+
+	Use a bag item for the runtime, unless a refusal benched it
+	(itemRefused). Potions pass benchable false: the bench never keeps
+	one from a character in danger. True when the use was sent.
+	================
+	*/
+	private useItem( slot: number, benchable = true ): boolean {
+		const item = (this.client.gameplay?.inventory ?? []).find( i => i.slot === slot );
+		const codename = item?.codename ?? "";
+		if ( benchable && codename && this.bench.benched( `item:${codename}`, Date.now(), this.fingerprint ) ) {
+			return false;
+		}
+		this.client.command( { kind: "item-use", slot } );
+		if ( codename ) this.lastItemUse = { codename, at: Date.now() };
+		return true;
+	}
+
+	/*
+	================
+	targetLost
+
+	The server cannot find the hunt's target ("Cannot find target", or a
+	cast refused for the target): leave it and take another.
+	================
+	*/
+	private targetLost() {
+		const h = this.hunt;
+		if ( !h?.target ) return;
+		h.skipped.add( h.target );
+		h.target = 0;
+	}
+
+	/*
+	================
+	weaponBroken
+
+	A cast refused for a broken weapon: a repair errand at the Blacksmith,
+	at most once per REPAIR_GAP_MS; the hunt resumes after it.
+	================
+	*/
+	private weaponBroken( now: number ) {
+		if ( this.task || now - this.repairAskedAt < REPAIR_GAP_MS ) return;
+		this.repairAskedAt = now;
+		this.client.note( "hunt", "The weapon is broken: going to the Blacksmith for a repair" );
+		this.runTask( "repair the broken weapon", () => this.repairErrand( "Blacksmith" ) );
+	}
+
+	/*
+	================
+	repairErrand
+
+	Walk to npc, repair everything worn, then the gear errand there
+	(townOutfit). The repair rule and a broken weapon both send it.
+	================
+	*/
+	private async repairErrand( npcName: string ): Promise<string> {
+		const c = this.client;
+		const { npc } = await goToNpc( c, this.deps.nav, { name: npcName }, TRIP_TIMEOUT_MS );
+		const cost = await repairAll( c );
+		closeNpc( c );
+		const outfit = await this.townOutfit( npcName );
+		return [
+			cost ?
+				`${npc.name} repaired everything for ${cost} gold.` :
+				`Nothing was worn down, so ${npc.name} had nothing to repair.`,
+			...outfit
+		].join( " " );
 	}
 
 	/*
@@ -1948,13 +3295,200 @@ export class Runtime {
 		this.pressHeldUntil.delete( this.lastCastSkill );
 		const target = c.tracked().find( e => e.gid === h.target ), here = c.localPosition();
 		if ( !target || !here || this.blockedCount >= BLOCKED_SKIP_AFTER ) {
-			h.skipped.add( h.target );
-			h.target = 0;
-			c.note( "hunt", `Something blocks the line to ${target?.name ?? "the target"}: taking another target` );
+			this.wallSkipped( h, h.target, target?.name );
 			return;
 		}
-		if ( this.blockedCount >= BLOCKED_STEP_AFTER ) {
-			c.command( { kind: "move", destination: fromWorld( target.pos.x, target.pos.y, here.height ) } );
+		if ( this.blockedCount >= BLOCKED_STEP_AFTER ) void this.stepAround( h, target );
+	}
+
+	/*
+	================
+	stepAround
+
+	A target behind something: walk the route service's way around (its
+	first corner), not a straight click into the wall; leave it at once when
+	there is no way or the way is far longer than the line.
+	================
+	*/
+	private async stepAround( h: HuntState, target: TrackedEntity ) {
+		const c = this.client, here = c.localPosition();
+		if ( !here ) return;
+		const line = await lineTo( c, this.deps.nav, target.pos ).catch( () => undefined );
+		if ( this.hunt !== h || h.target !== target.gid ) return;
+		const straight = distance( here.point, target.pos );
+		if (
+			line && !line.clear &&
+			(!line.corner || (line.route ?? Infinity) > LINE_DETOUR_MAX * Math.max( straight, 1 ))
+		) {
+			this.wallSkipped( h, target.gid, target.name );
+			return;
+		}
+		const to = line && !line.clear && line.corner ? line.corner : target.pos;
+		c.command( { kind: "move", destination: fromWorld( to.x, to.y, here.height ) } );
+	}
+
+	/*
+	================
+	wallSkipped
+
+	Leave a target for a wall; WALLED_SKIPS of them within WALLED_WINDOW_MS
+	say the hunting area itself is walled.
+	================
+	*/
+	private wallSkipped( h: HuntState, gid: number, name?: string ) {
+		const now = Date.now();
+		h.skipped.add( gid );
+		if ( h.target === gid ) h.target = 0;
+		this.client.note( "hunt", `Something blocks the line to ${name ?? "the target"}: taking another target` );
+		this.wallSkips = [ ...this.wallSkips.filter( t => now - t < WALLED_WINDOW_MS ), now ];
+		if ( this.wallSkips.length >= WALLED_SKIPS && !this.warnedWalled ) {
+			this.warnedWalled = true;
+			this.client.note(
+				"hunt",
+				"Many targets here stand behind walls: move the hunt centre to open ground (sro_guide topic=hunt)"
+			);
+		}
+	}
+
+	/*
+	================
+	checkLines
+
+	Start line checks for the nearest LINE_CANDIDATES monsters in the area
+	whose verdict is missing or stale; pickTarget reads the verdicts.
+	================
+	*/
+	private checkLines( all: readonly TrackedEntity[], here: WorldPoint, h: HuntState ) {
+		if ( !this.deps.nav?.available() ) return;
+		const now = Date.now();
+		const near = all
+			.filter( e =>
+				e.kind === "monster" && e.hp !== 0 && !h.skipped.has( e.gid ) &&
+				distance( e.pos, h.plan.center ) <= h.reach
+			)
+			.sort( ( a, b ) => distance( a.pos, here ) - distance( b.pos, here ) )
+			.slice( 0, LINE_CANDIDATES );
+		for ( const e of near ) {
+			const known = this.lines.get( e.gid );
+			if ( known && now - known.at < LINE_FRESH_MS && distance( known.from, here ) < LINE_MOVED ) continue;
+			if ( this.lineChecks.has( e.gid ) ) continue;
+			this.lineChecks.add( e.gid );
+			void lineTo( this.client, this.deps.nav, e.pos )
+				.then( line => {
+					if ( line ) this.lines.set( e.gid, { ...line, at: Date.now(), from: here } );
+				} )
+				.catch( () => undefined )
+				.finally( () => this.lineChecks.delete( e.gid ) );
+		}
+	}
+
+	/*
+	================
+	attackers
+
+	The gids whose casts now in flight strike the character or one of its
+	pets (gameplay.casts: caster, target and the results' targets).
+	================
+	*/
+	attackers(): Set<number> {
+		const g = this.client.gameplay, me = this.client.localGid();
+		const pets = new Set( (g?.cosRecords ?? []).map( r => r.gid ) );
+		const mine = ( gid: number ) => gid === me || pets.has( gid );
+		const out = new Set<number>();
+		for ( const cast of g?.casts ?? [] ) {
+			if ( !cast.caster || mine( cast.caster ) ) continue;
+			if ( mine( cast.target ) || (cast.results ?? []).some( r => mine( r.target ) ) ) out.add( cast.caster );
+		}
+		return out;
+	}
+
+	/*
+	================
+	nearestAttacker
+
+	The nearest live monster striking the character or its pet, within
+	SELF_DEFENCE_RADIUS.
+	================
+	*/
+	private nearestAttacker( all: readonly TrackedEntity[], here: WorldPoint ): TrackedEntity | undefined {
+		const striking = this.attackers();
+		if ( !striking.size ) return undefined;
+		let best: TrackedEntity | undefined, bestDistance = Infinity;
+		for ( const e of all ) {
+			if ( e.kind !== "monster" || e.hp === 0 || !striking.has( e.gid ) ) continue;
+			const d = distance( e.pos, here );
+			if ( d <= SELF_DEFENCE_RADIUS && d < bestDistance ) {
+				best = e;
+				bestDistance = d;
+			}
+		}
+		return best;
+	}
+
+	/*
+	================
+	escapeFrom
+
+	An attacker far too strong while HP runs low: stop the hunt and get
+	away (Berserk for speed, a return scroll, else the walk to the nearest
+	Herbalist's town). True when the escape took over.
+	================
+	*/
+	private escapeFrom( attacker: TrackedEntity, level: number ): boolean {
+		const me = this.client.localVitals();
+		if ( !me?.maxHp || ((me.hp ?? me.maxHp) / me.maxHp) * 100 >= ESCAPE_HP_PCT ) return false;
+		const tooStrong = (!!attacker.rank && ESCAPE_RANKS.has( attacker.rank )) ||
+			(attacker.level ?? 0) >= level + ESCAPE_LEVELS;
+		if ( !tooStrong ) return false;
+		const plan = this.hunt ? workingPlan( this.hunt ) : null;
+		this.stopHunt( `escaping ${attacker.rank ? `${attacker.rank} ` : ""}${attacker.name} at low HP` );
+		if ( plan ) this.lastPlan = plan;
+		this.fireBerserk( `escaping ${attacker.name}` );
+		return this.runTask( `get away from ${attacker.name}`, async () => {
+			if ( await recallToTown( this.client ) ) return "read a return scroll to town";
+			const town = nearestPlace( this.client, "Herbalist" );
+			if ( !town ) return "no town known to run to";
+			const r = await walkTo( this.client, this.deps.nav, town.at, TRIP_TIMEOUT_MS, () => this.taskAborted );
+			return r.arrived ? `ran to ${town.name}` : `ran as far as (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})`;
+		}, false );
+	}
+
+	/*
+	================
+	fireBerserk
+
+	Fire a full Berserk gauge, saying why; false when it is not full (or
+	was just fired, or the character is dead).
+	================
+	*/
+	fireBerserk( why: string ): boolean {
+		const c = this.client, now = Date.now();
+		if ( c.berserkGauge() < BERSERK_FULL || now - this.berserkAt < BERSERK_GAP_MS || c.isDead() ) return false;
+		c.command( { kind: "berserk" } );
+		this.berserkAt = now;
+		c.note( "hunt", `Berserk: ${why}` );
+		return true;
+	}
+
+	/*
+	================
+	berserkTick
+
+	In a fight with a full gauge: fire into a crowd around the target, or
+	at a ranked target.
+	================
+	*/
+	private berserkTick( target: TrackedEntity, all: readonly TrackedEntity[] ) {
+		this.damageScroll( target );
+		if ( this.client.berserkGauge() < BERSERK_FULL ) return;
+		const crowd =
+			all.filter( e =>
+				e.kind === "monster" && e.hp !== 0 && distance( e.pos, target.pos ) <= BERSERK_CROWD_RADIUS
+			).length;
+		if ( crowd >= BERSERK_CROWD ) {
+			this.fireBerserk( `${crowd} monsters around ${target.name}` );
+		} else if ( target.rank && BERSERK_RANKS.has( target.rank ) ) {
+			this.fireBerserk( `${target.rank} ${target.name}` );
 		}
 	}
 
@@ -1969,6 +3503,7 @@ export class Runtime {
 	private pressSkill( id: number, gid?: number ) {
 		this.client.command( gid === undefined ? { kind: "skill", skillId: id } : { kind: "skill", skillId: id, gid } );
 		this.lastCastSkill = id;
+		this.lastCastAt = Date.now();
 		const cooldown = this.client.gameplay?.skillCatalog?.find( s => s.id === id )?.cooldownMs ?? 0;
 		if ( cooldown > 0 ) this.pressHeldUntil.set( id, Date.now() + Math.min( cooldown, PRESS_HOLD_MAX_MS ) );
 	}
@@ -2008,7 +3543,8 @@ export class Runtime {
 		for ( const id of rotation ) {
 			if (
 				!learned.has( id ) || cooling.has( id ) || (this.skillRestUntil.get( id ) ?? 0) > wallNow ||
-				(this.pressHeldUntil.get( id ) ?? 0) > wallNow
+				(this.pressHeldUntil.get( id ) ?? 0) > wallNow ||
+				this.bench.benched( `skill:${id}`, wallNow, this.fingerprint )
 			) continue;
 			const meta = g.skillCatalog?.find( s => s.id === id );
 			if ( meta?.mp !== undefined && meta.mp > mp ) continue;

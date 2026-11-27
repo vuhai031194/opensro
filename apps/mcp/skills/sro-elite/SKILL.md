@@ -7,7 +7,7 @@ wave: 3
 priority: P2
 stages: [T2, T3, T4]
 roles: [melee, ranged, magic, support]
-tools: [sro_look, sro_hunt_start, sro_hunt_stop, sro_attack, sro_cast, sro_use_item, sro_wait, sro_status, sro_party, sro_notes]
+tools: [sro_look, sro_hunt_start, sro_hunt_stop, sro_attack, sro_cast, sro_berserk, sro_use_item, sro_wait, sro_status, sro_party, sro_notes]
 benchmark: tools/live/combat.mjs
 ---
 # Elites, giants and uniques
@@ -29,7 +29,9 @@ Ordinary hunts skip giants, elites and uniques. Allow them only on purpose.
 
 1. Test: attack it (`sro_attack`, or a hunt with `ranks=["giant"]` and `targets=[<name>]`). After 10
    seconds, if your HP is above 70% and the monster's HP dropped clearly, keep going.
-2. Use every attack skill; keep buffs up.
+2. Use every attack skill; keep buffs up. With a full berserk gauge, `sro_berserk` once the fight is on
+   (double damage for 60 s); the hunt reads a 20% damage scroll by itself against giants, uniques and
+   titans (sro-mall), and it stacks with berserk.
 3. Leave when your HP is under 40% and potions are gone, or the monster heals faster than you hurt it:
    return scroll, then tell the player.
 4. In a party: the melee holds it, ranged and magic attack from distance, support heals (sro-party).

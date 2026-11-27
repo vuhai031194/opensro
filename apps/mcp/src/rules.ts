@@ -46,6 +46,7 @@ export type RuleAction =
 	| { readonly action: "revive"; readonly where?: "town" | "here"; }
 	| { readonly action: "chat"; readonly text: string; }
 	| { readonly action: "notify"; readonly text: string; }
+	| { readonly action: "berserk"; }
 	| { readonly action: "logout"; };
 
 export interface Rule {

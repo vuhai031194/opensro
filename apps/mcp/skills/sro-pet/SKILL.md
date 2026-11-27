@@ -29,7 +29,8 @@ items into the pet's bag. It never hungers and monsters ignore it. It needs leve
   for 20 s after the last hit; the tool keeps trying across that window, so call it right after `sro_hunt_stop`.
   If it still fails, a monster is still on you: finish it or step away, then summon.
 - The pet comes back by itself after a teleport, death or new login; check `sro_pet` at session start.
-- With the pet looting, hunt with `loot=false` so the character does not walk after drops itself.
+- With the pet out and pickup on, the hunt leaves the pet's drops (gold too, when its mode takes gold) to the
+  pet by itself; `loot=false` is no longer needed.
 - Pickup choices: `sro_pet action=pickup equipment=false` if the player does not want white gear.
 
 ## Upkeep

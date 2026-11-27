@@ -17,6 +17,8 @@ Pure functions only; tools-guide.ts fetches and acts.
 
 ===========================================================================
 */
+import type { PressAdmit } from "@/engine/foundation/gameplay/press-admission";
+import { BUILD_WEAPONS, needsShield, shieldFits } from "./gear";
 import { distance, toWorld, type WorldPoint } from "./geo";
 
 // ============================================================================
@@ -101,6 +103,8 @@ export interface HuntArea {
 	readonly radius: number;
 	readonly regionId: number;
 	readonly anchors: number;
+	// The spawn anchors themselves (world points), for a wall check against the centre.
+	readonly points: readonly WorldPoint[];
 	readonly species: readonly AreaSpecies[];
 	readonly minLevel: number;
 	readonly maxLevel: number;
@@ -299,6 +303,7 @@ export function huntAreas( atlas: readonly AtlasEntry[], q: HuntQuery, skipped?:
 			radius,
 			regionId: [ ...regions ].sort( ( a, b ) => b[1] - a[1] )[0][0],
 			anchors: members.length,
+			points: members.map( m => m.point ),
 			species,
 			minLevel: Math.min( ...species.map( s => s.level ) ),
 			maxLevel: Math.max( ...species.map( s => s.level ) ),
@@ -452,6 +457,9 @@ export interface SkillRowView {
 	readonly passive?: boolean;
 	readonly targetRequired: boolean;
 	readonly targetSelf?: boolean;
+	// The client's cast gate inputs (skill-catalog.ts): weapon kinds and
+	// item pairs such as a shield.
+	readonly admit?: PressAdmit;
 	readonly masteries: readonly { readonly ID: number; readonly Level: number; }[];
 }
 
@@ -490,26 +498,102 @@ export function statSplit( style: StatStyle, points: number ): { str: number; in
 }
 
 const KIND_ORDER: Record<SkillKind, number> = { attack: 0, buff: 1, passive: 2 };
+// Cold, Lightning and Fire: the masteries with an imbue line (codename GIGONGTA).
+const ELEMENT_MASTERIES: ReadonlySet<number> = new Set( [ MASTERY.cold, MASTERY.lightning, MASTERY.fire ] );
+const IMBUE_LINE = /GIGONGTA/;
+// A skill line's generation: SKILL_CH_BOW_CRITICAL_A_02 is generation A of
+// BOW_CRITICAL; B opens later (mastery 27) and supersedes it. Chain steps
+// (SWORD_CHAIN_A_1S_01) and variants (SMASH_C2) keep their letter.
+const LINE_GENERATION = /^(SKILL_[A-Z]+_[A-Z]+_[A-Z]+)_([A-Z])\d*(?:_\d+S)?_\d+$/;
+
+/*
+================
+lineGeneration
+
+The line family and generation letter of a skill codename, or undefined
+for a name without one (a passive, a base attack, a test row).
+================
+*/
+export function lineGeneration( codename: string ): { family: string; letter: string; } | undefined {
+	const m = LINE_GENERATION.exec( codename );
+	return m ? { family: m[1], letter: m[2] } : undefined;
+}
+
+/*
+================
+buildRowFilter
+
+The rows of the build worth SP: trainable rows of the build's masteries,
+but not a second element's imbue and not an older generation of a line a
+newer generation has replaced, and not a row that needs a shield when the
+build's weapons are all two-handed. `levels` is read live, so a raise the
+plan makes counts at once.
+================
+*/
+export function buildRowFilter(
+	build: SavedBuild,
+	learnable: readonly SkillRowView[],
+	levels: ReadonlyMap<number, number>
+): ( row: SkillRowView ) => boolean {
+	const buildSet = new Set( build.masteries );
+	// One imbue only: the server refuses a second while one runs, so only the
+	// build's first element's imbue line is worth SP (playtest, 2026-11-27: a
+	// bow build learned and pressed both Fire and Cold imbues).
+	const imbueElement = build.masteries.find( id => ELEMENT_MASTERIES.has( id ) );
+	const spareImbue = ( row: SkillRowView ) =>
+		IMBUE_LINE.test( row.name ) && !row.masteries.some( m => m.ID === imbueElement );
+	// A newer generation of a line supersedes the older one: SP for the older
+	// generation's tiers is wasted once the newer is learned (a tier row of it
+	// is offered) or open (the community's "do not spread SP": ranks for
+	// mastery 61-90 are about 85% of a tree's SP).
+	const superseded = ( row: SkillRowView ) => {
+		const gen = lineGeneration( row.name );
+		if ( !gen ) return false;
+		return learnable.some( other => {
+			const o = lineGeneration( other.name );
+			if ( !o || o.family !== gen.family || o.letter <= gen.letter ) return false;
+			return other.level > 1 ||
+				other.masteries.every( m => !m.ID || (levels.get( m.ID ) ?? 0) >= m.Level );
+		} );
+	};
+	// A shield row (the Fire Shield line) is never cast beside a bow or a
+	// spear (playtest, 2026-11-27: a bow build learned Fire Shield - Phoenix
+	// and had it refused every buff round).
+	const shields = shieldFits( undefined, BUILD_WEAPONS[build.key] );
+	return row =>
+		row.trainable && row.masteries.length > 0 && row.masteries.every( m => !m.ID || buildSet.has( m.ID ) ) &&
+		!spareImbue( row ) && !superseded( row ) && (shields || !needsShield( row ));
+}
 
 /*
 ================
 planBuild
 
-The next steps for a saved build with the points the character holds:
+The next steps for a saved build with the points the character holds.
+
+The server's mastery gap (action/reward.go masteryGapProgressionRates)
+measures the character level against the HIGHEST mastery only: each
+level of gap moves 10% of the kill EXP into skill EXP. The kill SP of a
+level at no gap pays about three mastery levels of that level
+(leveldata: income ~ expRequired / (4 * monster EXP basis), against the
+mastery price), so raising all three masteries every level leaves
+nothing for skills. Hence the order:
 
 	1. stat points by the build's style;
-	2. the first build mastery that may still rise (the caller's rule
-	   says which may: price, level cap, total cap), first to last in the
-	   build's order, while SP lasts;
-	3. skills of the build's masteries the client's rules allow now,
-	   attacks first, then buffs, then passives; within a kind, the
-	   higher level first (an upgrade of a known line before a new
-	   level-1 skill), then the cheaper.
+	2. new lines of the build's masteries open now (cheap, the most
+	   value per SP: a first heal, an attack, the imbue);
+	3. the first mastery up to the character level (no gap: full EXP),
+	   each raise followed by the lines it opens;
+	4. a reserve: the price of the first mastery's next level stays
+	   unspent, so the gap never opens at the next level-up;
+	5. from what is left above the reserve: upgrades of known lines,
+	   attacks first, then buffs; then the other masteries, raised only
+	   as far as a line or upgrade the raise opens, learned at once;
+	6. passives last, from what is still left above the reserve.
 
-Masteries come before skills: a mastery level raises every skill of the
-mastery and unlocks the next ones. A skill that the SP left after the
-masteries cannot pay waits for the next call, so SP never piles up past
-the price of the next step.
+A secondary mastery raised for nothing buys neither EXP nor SP; it only
+spends SP (owner, 2026-11-27: "only raise what the weapon and force
+skills need, never spend at random").
 ================
 */
 export function planBuild(
@@ -525,58 +609,289 @@ export function planBuild(
 
 	let sp = state.skillPoints;
 	const levels = new Map( state.masteries.map( m => [ m.id, m.level ] ) );
-	const buildSet = new Set( build.masteries );
-	const usable = ( row: SkillRowView ) =>
-		row.trainable && row.masteries.length > 0 &&
-		row.masteries.every( m => !m.ID || buildSet.has( m.ID ) ) &&
-		row.masteries.every( m => !m.ID || (levels.get( m.ID ) ?? 0) >= m.Level );
-	// New skill lines of the build's masteries come before mastery levels, the
-	// first mastery's first: a healer's first heal, a fighter's next attack or
-	// the second mastery's imbue is worth more than one more mastery level
-	// (playtest 2026-11-27: a level-5 Force spent its 6 SP on levels and a buff
-	// and had no heal; a level-5 nuker had neither imbue).
+	const inBuild = buildRowFilter( build, learnable, levels );
+	const opened = ( row: SkillRowView ) => row.masteries.every( m => !m.ID || (levels.get( m.ID ) ?? 0) >= m.Level );
 	const learned = new Set<number>();
 	const rank = ( row: SkillRowView ) => {
 		const i = build.masteries.findIndex( id => row.masteries.some( m => m.ID === id ) );
 		return i < 0 ? build.masteries.length : i;
 	};
-	const learnFirstLines = () => {
+	const learn = ( row: SkillRowView ) => {
+		sp -= row.spCost;
+		learned.add( row.id );
+		steps.push( { kind: "skill", id: row.id, cost: row.spCost, what: skillKind( row ) } );
+	};
+	// New lines (level 1) that are open now, the first mastery's first. A new
+	// line is learned even from the reserve: one SP-cheap first heal or attack
+	// is worth more than keeping the next mastery level paid (playtest
+	// 2026-11-27: a level-5 Force had no heal, a level-5 nuker no imbue).
+	const learnFirstLines = ( keep: number ) => {
 		const open = learnable
-			.filter( row => row.level === 1 && !row.passive && !learned.has( row.id ) && usable( row ) )
+			.filter( row =>
+				row.level === 1 && !row.passive && !learned.has( row.id ) && inBuild( row ) && opened( row )
+			)
 			.sort( ( a, b ) => rank( a ) - rank( b ) || a.spCost - b.spCost );
 		for ( const row of open ) {
-			if ( row.spCost > sp ) continue;
-			sp -= row.spCost;
-			learned.add( row.id );
-			steps.push( { kind: "skill", id: row.id, cost: row.spCost, what: skillKind( row ) } );
+			if ( row.spCost <= sp - keep ) learn( row );
 		}
 	};
-	learnFirstLines();
-	// Raise masteries one level at a time, the build's first mastery up to the
-	// character level before the next one moves. A line a raise opens is learned
-	// before the next raise (playtest: a level-7 Heuksal spent 8 SP on levels and
-	// could not afford the area attack its own raise had opened).
-	for ( const id of build.masteries ) {
+	learnFirstLines( 0 );
+
+	// The first mastery to the character level: no gap, full EXP.
+	const first = build.masteries[0];
+	if ( first !== undefined ) {
 		for ( let guard = 0; guard < 200; guard++ ) {
-			const now = levels.get( id ) ?? 0;
+			const now = levels.get( first ) ?? 0;
 			if ( now >= state.level ) break;
-			const rule = masteryRule( id, now );
+			const rule = masteryRule( first, now );
 			if ( rule.reason || rule.cost > sp ) break;
 			sp -= rule.cost;
-			levels.set( id, now + 1 );
-			steps.push( { kind: "mastery", id, toLevel: now + 1, cost: rule.cost } );
-			learnFirstLines();
+			levels.set( first, now + 1 );
+			steps.push( { kind: "mastery", id: first, toLevel: now + 1, cost: rule.cost } );
+			learnFirstLines( 0 );
 		}
 	}
-	const candidates = learnable
-		.filter( row => !learned.has( row.id ) && usable( row ) )
-		.sort( ( a, b ) =>
-			KIND_ORDER[skillKind( a )] - KIND_ORDER[skillKind( b )] || b.level - a.level || a.spCost - b.spCost
-		);
-	for ( const row of candidates ) {
-		if ( row.spCost > sp ) continue;
-		sp -= row.spCost;
-		steps.push( { kind: "skill", id: row.id, cost: row.spCost, what: skillKind( row ) } );
+
+	// The reserve: the first mastery's next level, paid at the next level-up.
+	const firstNow = first === undefined ? 0 : levels.get( first ) ?? 0;
+	const nextFirst = first === undefined ? undefined : masteryRule( first, firstNow );
+	const reserve = nextFirst && !nextFirst.reason && nextFirst.cost < Number.MAX_SAFE_INTEGER ? nextFirst.cost : 0;
+
+	// Upgrades of known lines that are open now: attacks, then buffs.
+	const upgrades = () =>
+		learnable
+			.filter( row => row.level > 1 && !row.passive && !learned.has( row.id ) && inBuild( row ) && opened( row ) )
+			.sort( ( a, b ) =>
+				KIND_ORDER[skillKind( a )] - KIND_ORDER[skillKind( b )] || rank( a ) - rank( b ) ||
+				a.spCost - b.spCost
+			);
+	for ( const row of upgrades() ) {
+		if ( row.spCost <= sp - reserve ) learn( row );
+	}
+
+	// The other masteries: raised only as far as a row they would open, and
+	// only when the raise and the row both fit above the reserve.
+	for ( let guard = 0; guard < 200; guard++ ) {
+		let best: { row: SkillRowView; id: number; to: number; cost: number; } | undefined;
+		for ( const row of learnable ) {
+			if ( row.passive || learned.has( row.id ) || !inBuild( row ) || opened( row ) ) continue;
+			let cost = 0, id = 0, to = 0, blocked = false;
+			for ( const m of row.masteries ) {
+				if ( !m.ID ) continue;
+				const now = levels.get( m.ID ) ?? 0;
+				if ( now >= m.Level ) continue;
+				if ( m.ID === first || m.Level > state.level || id ) {
+					blocked = true;
+					break;
+				}
+				for ( let l = now; l < m.Level; l++ ) {
+					const rule = masteryRule( m.ID, l );
+					if ( rule.reason ) {
+						blocked = true;
+						break;
+					}
+					cost += rule.cost;
+				}
+				id = m.ID;
+				to = m.Level;
+			}
+			if ( blocked || !id ) continue;
+			const total = cost + row.spCost;
+			if ( total > sp - reserve ) continue;
+			const better = !best || KIND_ORDER[skillKind( row )] < KIND_ORDER[skillKind( best.row )] ||
+				(KIND_ORDER[skillKind( row )] === KIND_ORDER[skillKind( best.row )] &&
+					total < best.cost + best.row.spCost);
+			if ( better ) best = { row, id, to, cost };
+		}
+		if ( !best ) break;
+		for ( let l = levels.get( best.id ) ?? 0; l < best.to; l++ ) {
+			const rule = masteryRule( best.id, l );
+			sp -= rule.cost;
+			steps.push( { kind: "mastery", id: best.id, toLevel: l + 1, cost: rule.cost } );
+		}
+		levels.set( best.id, best.to );
+		learn( best.row );
+		learnFirstLines( reserve );
+		for ( const row of upgrades() ) {
+			if ( row.spCost <= sp - reserve ) learn( row );
+		}
+	}
+
+	// Passives last, from what is left above the reserve.
+	const passives = learnable
+		.filter( row => row.passive && !learned.has( row.id ) && inBuild( row ) && opened( row ) )
+		.sort( ( a, b ) => rank( a ) - rank( b ) || a.spCost - b.spCost );
+	for ( const row of passives ) {
+		if ( row.spCost <= sp - reserve ) learn( row );
 	}
 	return steps;
+}
+
+// ============================================================================
+// SP forecast
+
+// The server's skill EXP period (progression/levelup.go SkillExpPerSP).
+const SKILL_EXP_PER_SP = 400;
+// The mastery-gap rates' clamp (action/reward.go clampRewardRate).
+const GAP_RATE_MIN = 0.1;
+const GAP_RATE_MAX = 1.9;
+// The Chinese mastery total (progression.TotalMasteryCapChina).
+const MASTERY_TOTAL_CAP = 300;
+
+export interface CatalogueRow extends SkillRowView {
+	// The skill line: rows of one group are its levels (tiers).
+	readonly group?: number;
+}
+
+export interface LevelEconomy {
+	readonly expRequired: number;
+	readonly masteryCost: number;
+	readonly monsterExpBasis: number;
+}
+
+export interface ForecastQuery {
+	readonly build: SavedBuild;
+	readonly level: number;
+	readonly skillPoints: number;
+	readonly masteries: readonly { readonly id: number; readonly level: number; }[];
+	readonly learned: readonly number[];
+	readonly catalogue: readonly CatalogueRow[];
+	readonly economy: ( level: number ) => LevelEconomy | undefined;
+	// Levels to look ahead.
+	readonly levels: number;
+	// A gap held on purpose: the first mastery stays this many levels behind.
+	readonly holdGap?: number;
+	// Skill EXP per level against the plain rate: 2 with a skill-EXP ticket running
+	// the whole level. EXP tickets that raise EXP and skill EXP alike leave it at 1.
+	readonly spMultiplier?: number;
+}
+
+export interface ForecastLevel {
+	readonly level: number;
+	// SP held when the level is reached, before spending.
+	readonly spAtLevel: number;
+	readonly spent: number;
+	readonly bought: readonly number[];
+	readonly firstMastery: number;
+	// Open rows of the build (new lines and next tiers, passives aside) the SP did not pay for.
+	readonly waiting: number;
+	readonly waitingRows: readonly number[];
+	// SP the kills of this level pay (to the next level).
+	readonly income: number;
+}
+
+export interface Forecast {
+	readonly steps: readonly ForecastLevel[];
+	// Levels reached with the first mastery behind (a gap that costs EXP).
+	readonly gapLevels: readonly number[];
+}
+
+/*
+================
+levelSkillPoints
+
+The SP the kills of one level pay at a gap, from the server's own formulas:
+both EXP and skill EXP carry the same monster factors, so per level the SP
+is the level's EXP times 100 / basis / 400, times the gap's skill-EXP rate
+over its EXP rate (a gap slows the level and pays more SP a kill).
+================
+*/
+export function levelSkillPoints( economy: LevelEconomy, gap: number, multiplier = 1 ): number {
+	const clamp = ( v: number ) => Math.min( GAP_RATE_MAX, Math.max( GAP_RATE_MIN, v ) );
+	const base = economy.expRequired * 100 / economy.monsterExpBasis / SKILL_EXP_PER_SP;
+	return base * clamp( 1 + 0.1 * gap ) / clamp( 1 - 0.1 * gap ) * multiplier;
+}
+
+/*
+================
+forecastBuild
+
+Replays planBuild level by level for the next `levels` levels, earning
+each level's kill SP in between, so the SP a level needs is known before
+the level is reached: which rows each level buys, which wait, and where the
+first mastery falls behind (owner, 2026-11-27: "the best state is having
+enough SP at the level-up, not counting after it").
+
+A row is open to the plan when it is the first level of its line or the
+line's previous level is learned, the way the client's training rules
+gate it. Kill SP only: quests and parties add more.
+================
+*/
+export function forecastBuild( q: ForecastQuery ): Forecast {
+	const masteries = new Map( q.masteries.map( m => [ m.id, m.level ] ) );
+	const learned = new Set( q.learned );
+	const byGroupLevel = new Map<string, number>();
+	for ( const row of q.catalogue ) {
+		if ( row.group !== undefined ) byGroupLevel.set( `${row.group}:${row.level}`, row.id );
+	}
+	const buildSet = new Set( q.build.masteries );
+	const first = q.build.masteries[0];
+	let sp = q.skillPoints;
+	const steps: ForecastLevel[] = [];
+	const gapLevels: number[] = [];
+	for ( let level = q.level; level < q.level + q.levels; level++ ) {
+		const economy = q.economy( level );
+		if ( !economy ) break;
+		const learnable = q.catalogue.filter( row => {
+			if ( !row.trainable || learned.has( row.id ) ) return false;
+			if ( !row.masteries.length || !row.masteries.every( m => !m.ID || buildSet.has( m.ID ) ) ) return false;
+			if ( row.level <= 1 || row.group === undefined ) return true;
+			const previous = byGroupLevel.get( `${row.group}:${row.level - 1}` );
+			return previous === undefined || learned.has( previous );
+		} );
+		const total = () => [ ...masteries.values() ].reduce( ( s, l ) => s + l, 0 );
+		const cap = first === undefined ? level : level - (q.holdGap ?? 0);
+		const spAtLevel = sp;
+		const plan = planBuild(
+			q.build,
+			{
+				level,
+				skillPoints: sp,
+				statPoints: 0,
+				masteries: [ ...masteries ].map( ( [id, l] ) => ({ id, level: l }) )
+			},
+			learnable,
+			( id, now ) => {
+				if ( id === first && now >= cap ) return { cost: 0, reason: "held gap" };
+				if ( total() >= MASTERY_TOTAL_CAP ) return { cost: 0, reason: "mastery total" };
+				const e = q.economy( now );
+				return { cost: now === 0 ? 0 : e ? e.masteryCost : Number.MAX_SAFE_INTEGER };
+			}
+		);
+		const bought: number[] = [];
+		let spent = 0;
+		for ( const step of plan ) {
+			if ( step.kind === "mastery" ) {
+				masteries.set( step.id, step.toLevel );
+				spent += step.cost;
+			} else if ( step.kind === "skill" ) {
+				learned.add( step.id );
+				bought.push( step.id );
+				spent += step.cost;
+			}
+		}
+		sp -= spent;
+		const firstLevel = first === undefined ? level : masteries.get( first ) ?? 0;
+		if ( firstLevel < level - (q.holdGap ?? 0) ) gapLevels.push( level );
+		// What the build would still learn now: open non-passive rows it could not pay for.
+		const wanted = buildRowFilter( q.build, learnable, masteries );
+		const waitingRows = learnable.filter( row =>
+			!learned.has( row.id ) && !row.passive && wanted( row ) &&
+			row.masteries.every( m => !m.ID || (masteries.get( m.ID ) ?? 0) >= m.Level )
+		);
+		const highest = Math.max( 0, ...masteries.values() );
+		const income = levelSkillPoints( economy, Math.max( 0, level - highest ), q.spMultiplier ?? 1 );
+		steps.push( {
+			level,
+			spAtLevel,
+			spent,
+			bought,
+			firstMastery: firstLevel,
+			waiting: waitingRows.reduce( ( s, r ) => s + r.spCost, 0 ),
+			waitingRows: waitingRows.map( r => r.id ),
+			income
+		} );
+		sp += income;
+	}
+	return { steps, gapLevels };
 }

@@ -23,13 +23,14 @@ the codename part in the table (`search=` is matched against names and codenames
 | --- | --- | --- | --- |
 | HP / MP Recovery Potion (`SUPERSET`) | 5-25 | a bag of 1,000 drinks, sized by max HP/MP | at once; the runtime rebuys (sro-play "Potions and arrows from the Item Mall") |
 | Arrows (`QUIVER`), Bolt for crossbows (`MALL_BOLT`) | 8 | 10,000 arrows | bow users, at once |
-| Premium Gold Time (4 weeks) (`PREMIUM_GOLDTIME`) | 250 | +100% EXP and skill EXP from kills for 3 hours of online play a day, +5% damage and +5% absorb, plus daily free scrolls | the best buy for levelling: use it at once (`sro_use_item`) |
-| Gold Time Service Ticket 1-day / 4-week (`GOLD_TIME_SERVICE`) | 15 / 130 | +100% EXP and skill EXP from kills, 3 online hours a day | only if Premium is not wanted |
+| Premium Gold Time (4 weeks) (`PREMIUM_GOLDTIME`) | 250 | +100% EXP and skill EXP from kills for 3 hours of online play a day, +5% damage and +5% absorb, plus a daily free 100% resurrection, 3 reverse returns and 3 instant returns | the best buy for levelling: the hunt buys and uses it by itself when the status shows "Premium: none" |
+| Gold Time Service Ticket 1-day / 4-week (`GOLD_TIME_SERVICE`) | 15 / 130 | +100% EXP and skill EXP from kills, 3 online hours a day | only if Premium is not wanted; a second ticket is refused while one runs (the skill-only Skill Gold Time ticket too) |
 | Pick-up pet (`sro_mall action=pets`) | 88 | loots for you, 28-day lease from the first summon | at level 5 (sro-pet) |
 | Instant Return Scroll (`RETURN_SCROLL_HIGH_SPEED`) | 3 | back to town at once (1 s cast) | keep 3; instead of walking back |
 | Reverse Return Scroll (`REVERSE_RETURN`) | 17 | back to where the last return scroll was used, or where you last died | after a town visit: return scroll to town, shop, reverse return to the hunt |
-| 100% / 60% Resurrection Scroll (`RESURRECTION`) | 47 / 23 | revive where you died, full HP and MP, and get back 100% / 60% of the EXP the death cost | keep 1-2 for hard areas, giants, uniques |
-| 20% Damage Increase / Absorption Scroll (`DAMAGE_INC` / `DAMAGE_ABS`) | 15 each | +20% damage dealt / -20% damage taken for 30 minutes of online time | before a giant, unique or a party boss (sro-elite) |
+| 100% / 60% Resurrection Scroll (`RESURRECTION`) | 47 / 23 | revive where you died, full HP and MP, and get back 100% / 60% of the EXP the death cost | the hunt keeps one (unless the premium gives one daily) and reads it on death |
+| 20% Damage Increase / Absorption Scroll (`DAMAGE_INC` / `DAMAGE_ABS`) | 15 each (11 a package) | +20% damage dealt / -20% damage taken for 30 minutes of online time | the hunt keeps a package and reads one against giants, uniques and titans |
+| Speed scroll +100% / +50% (`MOVE_SPEED_UP`) | 20 / 10 | faster running for 60 minutes | the runtime uses one before long walks |
 | Repair Hammer (`REPAIR_HAMMER`) | 5 | repairs every worn and bag item anywhere; not used up if nothing is worn | when gear wears down far from a Blacksmith |
 | Inventory expansion (`INVENTORY_ADDITION`) | 199 | +32 bag slots, once per character | when the bag fills before the hunt ends |
 | Storage expansion (`WAREHOUSE_ADDITION`) | 150 | +30 storage slots, twice per account | when storage is full |
@@ -45,9 +46,13 @@ the codename part in the table (`search=` is matched against names and codenames
 
 ## Not from the mall
 
-- Movement speed: no mall shelf sells a speed item. Every town's accessory shop (tab 3) sells speed
-  potions for gold (+50% or +100% for 30 minutes), worth it before a long walk.
-- Vehicles (1 silk) triple run speed, but the AI cannot ride yet: do not buy them.
+- Movement speed: this shard's mall sells speed scrolls (`search=MOVE_SPEED_UP`): +100% for 20 silk or
+  +50% for 10 silk, 60 minutes each. The runtime uses one before a walk of more than 400 units to a hunt
+  area (it buys one if none is held). The accessory shops' speed potions (91,150 / 258,180 gold) are not
+  worth it. Berserk doubles speed for 60 s when you must run.
+- While the player watches in their co-pilot window, the mall buys whatever it would on its own (pets
+  included); what silk goes on is still decided by this skill.
+- Vehicles (1 silk) triple run speed, but the hunt and its walks do not ride them yet: do not buy them.
 - Attack pets (wolf, bear, fox, ... 99 silk) fight beside you from level 5; buy one only if the player asks.
 
 ## Never, unless the player asks

@@ -272,6 +272,11 @@ func (game *gameplayPlane) register(hub *transport.Hub, loadQuests questDefiniti
 		growth, deps := stats.Growth, game.deps
 		game.items.PetExpPace = func(ownerLevel int64) float64 { return growth.ExpPace(deps.LevelData(), ownerLevel) }
 		game.items.PartyShareFloor = true
+	} else if rate := progression.DropRateFromEnv(); rate > 1 {
+		// Port-only, not native (owner 2026-11-27): the drops alone, at
+		// the beta's drop passes; EXP, skill EXP and gold stay native.
+		game.items.DropPassRate = rate
+		log.Infof("loot: drop-only rate ON (%s): a kill rolls each of its drops %d times; EXP, skill EXP and gold stay native", progression.EnvDropRate, rate)
 	}
 	// Port-only, not native, beta balance (owner 2026-10-13): degree-9
 	// alchemy goods only from the shop.

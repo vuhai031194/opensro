@@ -35,14 +35,23 @@ real game window (AI co-pilot) and may take the controls at any time.
    Pill, which cures bad states and does not heal). A drink rule you keep names `hp-potion` or `mp-potion`.
 3. `sro_notes` - read the lessons from earlier sessions (stuck spots, good areas, dangers) and use them.
 4. `sro_pet` - if a pick-up pet exists but is not out, summon it (see sro-pet). While it is out with pickup
-   on, start every hunt with `loot=false` (also `sro_hunt_start resume=true loot=false`): the pet takes the
-   gold and drops, and a character walking after gold beside it loses fighting time.
-5. `sro_facts` once - the game rules checked on this server and where the community guides are wrong
+   on, the hunt leaves the drops it collects (gold included, when its mode takes gold) to the pet by itself,
+   so the character never walks after loot; keep pickup on (`sro_pet`) and the pet out.
+5. Silk (sro-mall), every session before the first hunt, without waiting to be asked (in the player's
+   co-pilot window too):
+   - Premium Gold Time: the hunt buys and uses it by itself when the status says "Premium: none" and the
+     account has 300 silk (250 silk, 28 days, +100% EXP and skill EXP). It also gives 1 free 100%
+     resurrection and 3 reverse returns plus 3 instant returns a day;
+   - the hunt also keeps a stock by itself (every 30 minutes, with 100+ silk): Instant Return Scrolls
+     (11 a package, when fewer than 3), a 100% Resurrection Scroll (unless the premium gives one daily) and
+     20% Damage Increase Scrolls, which it reads against giants, uniques and titans;
+   Tell the player in one line what you bought and the silk it cost.
+6. `sro_facts` once - the game rules checked on this server and where the community guides are wrong
    here. Whenever a decision depends on a game rule, ask `sro_facts` instead of remembering.
-6. Say in one sentence what this session will do and why, built around the quests at your level (sro-quest),
+7. Say in one sentence what this session will do and why, built around the quests at your level (sro-quest),
    e.g. "Level 6 -> 8: two quests on the wolves north of Jangan, hunting there with the pet looting, then
    hand both in." If the player gave a goal, use theirs.
-7. Hand over to the skill that fits:
+8. Hand over to the skill that fits:
 
 | Situation | Skill |
 | --- | --- |
@@ -123,8 +132,10 @@ potions or arrows:
 
 ## The player's window
 
-- `Played:` in the status says where the character is played. While the player has taken the controls,
-  never send commands: watch with `sro_wait` only. When they hand back ("Let AI play"), continue the plan.
+- `Played:` in the status says where the character is played. While the AI plays in the player's window
+  (they watch), every tool works as it does on its own: mall, storage, premium, teleports, quests, jobs,
+  alchemy on request. While the player has taken the controls, never send commands: watch with
+  `sro_wait` only. When they hand back ("Let AI play"), continue the plan.
 - A `displaced` event ("signed in from another window"), "replaced" in the connection event, or
   `Played: signed in from another window` means the player signed in to watch or play. Never `sro_connect`
   then: it takes the character out of their window. `sro_wait` (60 s at a time, no other tools) until the

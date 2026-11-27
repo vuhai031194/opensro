@@ -49,8 +49,28 @@ export interface Place {
 export const places: Place[] = [];
 const masteryNameCode = new Map<number, string>();
 const levelExp = new Map<number, number>();
+// leveldata column 5: the monster EXP basis the server divides skill EXP by
+// (action/reward.go: SEXP = ExpToGive * grade * 100 / basis * factors).
+const monsterExpBasis = new Map<number, number>();
 // Mastery training SP by current mastery level (the client's masteryCosts shape).
 export const masteryCost: Record<number, number> = {};
+
+/*
+================
+levelEconomy
+
+What a level costs and pays: the EXP to the next level, the SP of one
+mastery level trained at this level, and the monster EXP basis the
+server's skill EXP is divided by. Undefined past the level table.
+================
+*/
+export function levelEconomy(
+	level: number
+): { expRequired: number; masteryCost: number; monsterExpBasis: number; } | undefined {
+	const exp = levelExp.get( level ), basis = monsterExpBasis.get( level ), cost = masteryCost[level];
+	if ( exp === undefined || basis === undefined || cost === undefined ) return undefined;
+	return { expRequired: exp, masteryCost: cost, monsterExpBasis: basis };
+}
 
 /*
 ================
@@ -131,10 +151,11 @@ export function loadNames( dir: string, lang: Language ): string {
 	const levels = join( dir, "leveldata.txt" );
 	if ( existsSync( levels ) ) {
 		for ( const row of readUtf16Rows( levels ) ) {
-			const level = Number( row[0] ), exp = Number( row[1] ), sp = Number( row[2] );
+			const level = Number( row[0] ), exp = Number( row[1] ), sp = Number( row[2] ), basis = Number( row[5] );
 			if ( !Number.isInteger( level ) ) continue;
 			if ( Number.isFinite( exp ) ) levelExp.set( level, exp );
 			if ( Number.isFinite( sp ) ) masteryCost[level] = sp;
+			if ( Number.isFinite( basis ) && basis > 0 ) monsterExpBasis.set( level, basis );
 		}
 	}
 	// Mastery ids and their UI name codes (skillmasterydata.txt: id, name, code).

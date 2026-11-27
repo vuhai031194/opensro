@@ -18,7 +18,7 @@ import type { WorldPoint } from "./geo";
 import { experienceToLevel, zoneName } from "./names";
 import type { NavQuery } from "./nav";
 import type { ChatGuard } from "./policy";
-import { describeGoal, potionName, type Runtime } from "./runtime";
+import { BERSERK_FULL, describeGoal, potionName, type Runtime } from "./runtime";
 import type { Store } from "./store";
 
 export interface Session {
@@ -189,6 +189,16 @@ export function statusText( c: HeadlessClient, rt: Runtime ): string {
 	];
 	const ammo = rt.ammoStatus();
 	if ( ammo ) lines.push( ammo );
+	lines.push( rt.premiumStatus() );
+	// The farm spots this character proved at about its level (spots.ts).
+	const spots = typeof p?.level === "number" ? rt.farmSpots( p.level ) : [];
+	if ( spots.length ) lines.push( `Farm spots for level ${p?.level}: ${spots.join( "; " )}` );
+	const berserk = c.berserkGauge();
+	lines.push(
+		`Berserk: ${berserk}/${BERSERK_FULL}${
+			berserk >= BERSERK_FULL ? " (ready: sro_berserk, or the hunt fires it)" : ""
+		}`
+	);
 	if ( statLine ) lines.splice( 2, 0, `Stats: ${statLine}` );
 	if ( c.presence ) lines.push( `Played: ${c.presence}` );
 	if ( rt.goals.length ) {

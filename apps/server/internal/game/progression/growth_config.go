@@ -31,7 +31,7 @@ func ParseBetaGrowthSetting(env, raw string) (int64, error) {
 	maximum := int64(math.MaxInt64)
 	switch env {
 	case EnvBetaSkillExpRate:
-	case EnvBetaDropRate:
+	case EnvBetaDropRate, EnvDropRate:
 		maximum = maxBetaDropRate
 	case EnvBetaDropCap:
 		minimum = 0

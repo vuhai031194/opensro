@@ -15,6 +15,22 @@ benchmark: tools/live/wave1.mjs
 The game decides what the character may wear (level, mastery, gender, race, armour class); the tools use
 the client's own rules and numbers, so trust them over memory.
 
+## What the runtime does by itself
+
+Between fights and on every town errand (supply, ammo, repair trips), on its own or in the player's
+co-pilot window alike:
+
+- it wears any upgrade it finds in the bag or the pick-up pet's bag - the build's weapon kind, the worn
+  armour class, only what the character can wear now ("Equipped X instead of Y");
+- it moves potions, arrows and scrolls the pet picked up into the bag;
+- it sells junk at the NPC it visits (plain gear that would never beat the worn piece; never quest items,
+  elixirs, stones, blue or rare gear, ammo, potions or scrolls) - "Sold N items for G gold";
+- once per character level it visits the Blacksmith and the Protector Trader and buys the upgrades the
+  character can wear now, weapon first, keeping 25% of the gold plus 20,000 ("Bought and equipped X").
+
+So use the steps below by hand only for what the runtime does not do: a class switch, a build change, or a
+buy the player asked for.
+
 ## Compare
 
 1. `sro_guide topic=gear` - worn items with a score, better items already in the bag, and, when a shop is

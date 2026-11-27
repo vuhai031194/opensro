@@ -20,7 +20,7 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { npcRefusesWalk } from "@/engine/foundation/gameplay/npc-click-refusal";
 import type { HeadlessClient } from "./client";
-import { fromWorld, toWorld, type WirePose, type WorldPoint } from "./geo";
+import { distance, fromWorld, toWorld, type WirePose, type WorldPoint } from "./geo";
 
 const ARRIVE = 2.5;
 const POLL_MS = 250;
@@ -105,6 +105,9 @@ interface NavAnswer {
 	readonly status?: string;
 	readonly points?: readonly NavPose[];
 	readonly height?: number;
+	// clip: whether a straight click from `from` reaches `to`, and where it stops.
+	readonly clear?: boolean;
+	readonly rest?: NavPose;
 }
 
 // ============================================================================
@@ -185,6 +188,40 @@ export class NavQuery {
 
 function navPose( p: WirePose ): NavPose {
 	return { region: p.regionId, x: p.x, y: p.y, z: p.z };
+}
+
+/*
+================
+lineTo
+
+Whether a straight line from the character reaches goal (the route
+service's clip: a wall, a ledge or a cliff stops it), and when it does
+not, the planned walk around: its length and its first corner. Undefined
+without the route service or a known position.
+================
+*/
+export async function lineTo(
+	c: HeadlessClient,
+	nav: NavQuery | null,
+	goal: { x: number; y: number; }
+): Promise<{ clear: boolean; route?: number; corner?: WorldPoint; } | undefined> {
+	const here = c.localPosition();
+	if ( !here || !nav?.available() ) return undefined;
+	const target = fromWorld( goal.x, goal.y, here.height );
+	const ground = await nav.ask( { op: "height", at: navPose( target ) } );
+	const to = { ...navPose( target ), y: ground.ok && ground.height !== undefined ? ground.height : here.height };
+	const clip = await nav.ask( { op: "clip", from: navPose( here.wire ), to } );
+	if ( !clip.ok ) return undefined;
+	if ( clip.clear ) return { clear: true };
+	const route = await nav.ask( { op: "route", smooth: true, from: navPose( here.wire ), to } );
+	if ( !route.ok || !route.points?.length ) return { clear: false };
+	let length = 0, at: WorldPoint = here.point;
+	const points = route.points.map( p => toWorld( p.region, p.x, p.z ) );
+	for ( const p of points ) {
+		length += distance( at, p );
+		at = p;
+	}
+	return { clear: false, route: length, corner: points[0] };
 }
 
 // ============================================================================

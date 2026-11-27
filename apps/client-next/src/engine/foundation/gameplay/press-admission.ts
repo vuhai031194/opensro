@@ -382,10 +382,12 @@ equipmentRefusal
 
 Skill_ValidateEquipmentRequirements (58D480): reqi pairs alone decide when
 present, else the primary weapon's TID4 against the row's two kinds; a
-broken primary weapon is 0x300F whatever the kind said.
+broken primary weapon is 0x300F whatever the kind said. Exported for the
+Silkroad MCP (apps/mcp gear.ts skillGearFits), which keeps the AI off rows
+its worn gear cannot cast.
 ================
 */
-function equipmentRefusal( admit: PressAdmit, equipped: Equipped ): number {
+export function equipmentRefusal( admit: PressAdmit, equipped: Equipped ): number {
 	if ( admit.reqi ) return reqiRefusal( admit.reqi, equipped );
 	const [first, second] = admit.weaponKinds;
 	if ( first === ANY_WEAPON && second === ANY_WEAPON ) return 0;

@@ -4145,6 +4145,25 @@ export function createUi( ports: UiPorts ) {
 			id = "item-mall";
 		}
 		if ( id === "item-mall" ) {
+			// LOCAL VSRO PATCH (vsro-local): a VSRO base has no classic mall
+			// layout, only the renewal one (import_vsro_renewal_mall.py). With
+			// neither the window draws nothing, and an open mall owns every key
+			// and click: the whole UI went dead after one press of the icon
+			// (owner, 2026-11-27). Say so instead.
+			const mallData = hud.data();
+			if (
+				!mallData?.renewalMall && (!mallData?.root.GDR_ITEM_MALL || !mallData?.windows.ifitemmall)
+			) {
+				sendGameplay( {
+					kind: "local-notice",
+					notice: {
+						key: "",
+						value: 0,
+						text: "The Item Mall window is not available on this client; your AI can still buy from it."
+					}
+				} );
+				return;
+			}
 			if ( view?.gameplay && !view.gameplay.inventoryPending ) sendGameplay( { kind: "mall-open" } );
 			itemMall.open();
 			dirty = true;
@@ -29117,14 +29136,16 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					6
 				);
 			}
-			// LOCAL VSRO PATCH (vsro-local): a VSRO extraction can lack the
+			// LOCAL VSRO PATCH (vsro-local): a VSRO extraction lacks the
 			// classic mall window's layout (root GDR_ITEM_MALL, windows
 			// ifitemmall); drawing it then threw every frame and the whole UI
-			// failed. Without that layout the mall stays usable through its
-			// packets (the AI co-pilot buys this way) but draws no window.
+			// failed. The desktop renewal window needs none of it, so a VSRO
+			// base with the renewal import draws that; with neither the mall
+			// draws no window (and its icon does not open it).
+			const classicMall = !!hud.data()?.root.GDR_ITEM_MALL && !!hud.data()?.windows.ifitemmall;
 			if (
-				worldVisible && game && itemMall.isOpen() && hud.data()?.root.GDR_ITEM_MALL &&
-				hud.data()?.windows.ifitemmall
+				worldVisible && game && itemMall.isOpen() &&
+				(classicMall || !compact && !!hud.data()?.renewalMall)
 			) {
 				const data = hud.data()!;
 				// Port-only (#3257): the Experimental mall categories row
@@ -29140,10 +29161,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				itemMall.setRenewal( renewalMall !== null );
 				itemMall.setNames( data.strings );
 				let state = itemMall.read( game.itemMall );
+				// Absent on a renewal-only (VSRO) base: only the classic and
+				// compact branches read them, and those need classicMall.
 				const root = data.windows.ifitemmall!;
 				const frame = data.root.GDR_ITEM_MALL!;
-				const ox = Math.floor( (w - frame.rect[2]) / 2 );
-				const oy = Math.floor( (h - frame.rect[3]) / 2 );
+				const ox = classicMall ? Math.floor( (w - frame.rect[2]) / 2 ) : 0;
+				const oy = classicMall ? Math.floor( (h - frame.rect[3]) / 2 ) : 0;
 				// Underlying windows retain state while the mall is open; CGWndBase
 				// input dispatch (9FEC50 -> CGInterface_OnWorldMessage 67CCA0) still
 				// forwards world pointer events outside CIFItemMall's bounds.

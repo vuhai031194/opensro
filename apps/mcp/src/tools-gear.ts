@@ -13,123 +13,14 @@ goods, using the client's own wear rules and tooltip numbers (gear.ts).
 */
 import { z } from "zod";
 import type { InventoryItem } from "@/engine/contracts/gameplay";
-import { equipmentSocket, itemActivation } from "@/engine/foundation/gameplay/item-activation";
-import { itemEquipmentOverlay } from "@/engine/foundation/ui/item-equipment-overlay";
+import { equipmentSocket } from "@/engine/foundation/gameplay/item-activation";
 import { BAG_FIRST_SLOT } from "./actions";
 import type { HeadlessClient } from "./client";
 import { fail, guard, ok, requireWorld, type Ctx } from "./context";
-import {
-	BUILD_WEAPONS,
-	degreeOf,
-	findUpgrades,
-	gearScore,
-	SOCKET_NAMES,
-	WEAPON_KINDS,
-	weaponKind,
-	type StatStyleLike
-} from "./gear";
+import { BUILD_WEAPONS, findUpgrades, gearScore, SOCKET_NAMES } from "./gear";
 import type { SavedBuild } from "./guide";
-import { itemSearch, masteryName, nameForCodename, nameForRef, text } from "./names";
-
-const MOVE_WAIT_MS = 5000;
-
-function itemLabel( item: InventoryItem ): string {
-	const name = item.codename ? nameForCodename( item.codename ) : nameForRef( item.refObjId, item.name ?? "" );
-	const degree = degreeOf( item );
-	const kind = weaponKind( item );
-	return `${name}${item.plus ? ` +${item.plus}` : ""}${degree ? ` (D${degree}` : ""}${
-		kind !== undefined && WEAPON_KINDS[kind] ? `${degree ? ", " : " ("}${WEAPON_KINDS[kind]}` : ""
-	}${degree || kind !== undefined ? ")" : ""}`;
-}
-
-function canWear( c: HeadlessClient ): ( item: InventoryItem ) => boolean {
-	const g = c.gameplay;
-	const progression = g?.progression ?? { masteries: [] };
-	const identity = { country: g?.guide?.country, sex: g?.localSex };
-	return item => itemEquipmentOverlay( item, progression, identity, g?.inventory ?? [] ) !== "icon_disable";
-}
-
-/*
-================
-wearNeeds
-
-What an item asks that the character lacks, read from the item's own
-requirement rows the way the client greys its icon (item-equipment-
-overlay): the game's refusal names no level or mastery (playtest,
-2026-11-27: a D2 spear at level 7). Empty when nothing is known.
-================
-*/
-function wearNeeds( c: HeadlessClient, item: InventoryItem ): string[] {
-	const f = item.tooltip?.fields as Record<string, number | undefined> | undefined;
-	if ( !f ) return [];
-	const p = c.gameplay?.progression;
-	const needs: string[] = [];
-	for ( let i = 1; i <= 4; i++ ) {
-		const type = f[`reqLevelType${i}`] ?? 0, required = f[`requiredLevel${i === 1 ? "" : i}`] ?? 0;
-		if ( !type || !required ) continue;
-		if ( type === 1 ) {
-			if ( p?.level !== undefined && p.level < required ) needs.push( `level ${required} (now ${p.level})` );
-		} else if ( type > 10 ) {
-			// A mastery the character never trained does not count (native rule).
-			const have = p?.masteries.find( m => m.id === type )?.level;
-			if ( have !== undefined && have < required ) {
-				needs.push( `${masteryName( type )} mastery ${required} (now ${have})` );
-			}
-		}
-	}
-	const str = p?.stats?.strength, int = p?.stats?.intellect;
-	if ( str !== undefined && (f.reqStr ?? 0) > str ) needs.push( `${f.reqStr} STR (now ${str})` );
-	if ( int !== undefined && (f.reqInt ?? 0) > int ) needs.push( `${f.reqInt} INT (now ${int})` );
-	return needs;
-}
-
-function lastRefusal( c: HeadlessClient, before: number ): string {
-	const notices = c.gameplay?.notices ?? [];
-	const fresh = notices.slice( before ).map( n => {
-		const r = n as unknown as Record<string, unknown>;
-		const key = typeof r.key === "string" ? r.key : "";
-		return (typeof r.text === "string" && r.text) || (key && (text( key ) ?? key)) || "";
-	} ).filter( Boolean );
-	return fresh.at( -1 ) ?? (c.gameplay?.error ? String( c.gameplay.error ) : "");
-}
-
-/*
-================
-moveAndWait
-
-One inventory move, then wait for the server's answer: the pending flag
-clears and the item has left its slot, or a refusal arrives.
-================
-*/
-async function moveAndWait( c: HeadlessClient, source: number, destination?: number ): Promise<string | undefined> {
-	const g = c.gameplay;
-	if ( !g ) return "The inventory is not known yet.";
-	if ( g.inventoryPending ) return "Another item move is still pending; try again in a moment.";
-	const command = destination !== undefined ?
-		{ kind: "inventory-move" as const, source, destination, quantity: 0, activation: true } :
-		itemActivation( source, g.inventory ?? [], g.inventorySlotCount, g.inventoryPending );
-	if ( !command || command.kind !== "inventory-move" ) {
-		return source < BAG_FIRST_SLOT ? "No free bag slot to take it off into." : "That item is not equipment.";
-	}
-	const before = g.inventory?.find( i => i.slot === source );
-	const notices = g.notices?.length ?? 0;
-	const errorBefore = g.error;
-	c.command( command );
-	await c.sleepUntil( () => {
-		const now = c.gameplay;
-		if ( !now || now.inventoryPending ) return false;
-		const there = now.inventory?.find( i => i.slot === source );
-		return there?.refObjId !== before?.refObjId || (now.notices?.length ?? 0) > notices ||
-			now.error !== errorBefore;
-	}, MOVE_WAIT_MS );
-	const after = c.gameplay?.inventory?.find( i => i.slot === command.destination );
-	if ( after?.refObjId === before?.refObjId ) return undefined;
-	return lastRefusal( c, notices ) || "The game did not move the item.";
-}
-
-function buildStyle( build: SavedBuild | undefined ): StatStyleLike {
-	return build?.stats ?? "str";
-}
+import { itemSearch } from "./names";
+import { buildStyle, itemLabel, judge, moveAndWait, wearNeeds } from "./outfit";
 
 /*
 ================
@@ -153,7 +44,8 @@ export function gearGuide( c: HeadlessClient, build: SavedBuild | undefined ): s
 	const empty = [ 0, 1, 2, 3, 4, 5, 6 ].filter( s => !worn.some( i => i.slot === s ) );
 	if ( empty.length ) lines.push( `  empty: ${empty.map( s => SOCKET_NAMES[s] ).join( ", " )}` );
 	const kinds = build ? BUILD_WEAPONS[build.key] : undefined;
-	const wearable = canWear( c );
+	// The runtime's rules: the client's wear rules within the worn armour class.
+	const wearable = judge( c, build ).wearable;
 	const bag = g.inventory.filter( i => i.slot >= BAG_FIRST_SLOT );
 	const fromBag = findUpgrades( worn, bag, style, wearable, kinds );
 	lines.push( fromBag.length ? "Better items in the bag (wear them):" : "Nothing in the bag beats what is worn." );

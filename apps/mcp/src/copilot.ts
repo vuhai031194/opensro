@@ -41,7 +41,7 @@ import type { Duplex } from "node:stream";
 import type { GameplayState } from "@/engine/contracts/gameplay";
 import type { SessionState } from "@/engine/contracts/session";
 import type { EntityState, WorldEvent } from "@/engine/contracts/world";
-import type { AiEvent, HeadlessClient, WindowSnapshot } from "./client";
+import { type AiEvent, BERSERK_FULL, type HeadlessClient, type WindowSnapshot } from "./client";
 import type { Ctx } from "./context";
 import type { Runtime } from "./runtime";
 import { acceptWebSocket, CLOSE_PROTOCOL, refuseUpgrade, type WebSocketPeer } from "./websocket";
@@ -260,7 +260,10 @@ export function readSnapshot( m: Record<string, unknown>, character: string ): W
 		entities: m.entities.filter( isEntity ),
 		hp,
 		dead: Array.isArray( m.dead ) ? m.dead.filter( ( gid ): gid is number => typeof gid === "number" ) : [],
-		simTimeMs: typeof m.simTimeMs === "number" ? m.simTimeMs : 0
+		simTimeMs: typeof m.simTimeMs === "number" ? m.simTimeMs : 0,
+		berserk: Number.isInteger( m.berserk ) && (m.berserk as number) >= 0 && (m.berserk as number) <= BERSERK_FULL ?
+			m.berserk as number :
+			0
 	};
 }
 

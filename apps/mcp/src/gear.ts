@@ -14,6 +14,7 @@ and weighs them for a build.
 */
 import type { InventoryItem } from "@/engine/contracts/gameplay";
 import { equipmentSocket } from "@/engine/foundation/gameplay/item-activation";
+import { equipmentRefusal, type PressAdmit, WRONG_WEAPON } from "@/engine/foundation/gameplay/press-admission";
 import { itemTooltipStats } from "@/engine/foundation/ui/item-tooltip-stats";
 
 export type StatStyleLike = "str" | "int" | "hybrid";
@@ -51,6 +52,23 @@ export const WEAPON_KINDS: Record<number, string> = {
 	14: "harp",
 	15: "one-handed staff"
 };
+
+// Weapons held in both hands (weaponKind): nothing goes in the shield
+// socket beside them, where the bow and the crossbow keep their arrows and
+// bolts (playtest, 2026-11-27: a bow user kept swapping its arrows for a
+// shield, its bow came off, and every skill was refused). The server
+// decides by itemdata column 93 (twoHanded, enterworld/itemrefs.go;
+// action/equipment_pair.go puts the weapon back in the bag when a shield
+// comes in). On the shard's itemdata it is set for every weapon of these
+// TypeID4 kinds and no other: the dagger (13) and the fortress siege
+// weapon (16) included. The client's CIFEquipment_SetEquipSlotItem
+// (596190) blocks slot 7 under the same kinds less the bow and crossbow,
+// whose ammunition sits there.
+// The equipment sockets (0..12); the bag starts after them.
+const WORN_SOCKETS = 13;
+// A reqi pair of kind 4 names the shield socket (press-admission.ts reqiCase).
+const REQI_SHIELD = 4;
+const TWO_HANDED_KINDS: ReadonlySet<number> = new Set( [ 4, 5, 6, 8, 9, 11, 12, 13, 14, 16 ] );
 
 // The weapon kinds each build fights with (guide.ts BUILDS).
 export const BUILD_WEAPONS: Record<string, readonly number[]> = {
@@ -132,11 +150,59 @@ export interface Upgrade {
 
 /*
 ================
+shieldFits
+
+Whether a shield belongs in socket 7: beside the worn weapon when there is
+one, else beside any of the build's weapon kinds. Unknown both ways: yes.
+================
+*/
+export function shieldFits( wornKind: number | undefined, buildKinds: readonly number[] | undefined ): boolean {
+	if ( wornKind !== undefined ) return !TWO_HANDED_KINDS.has( wornKind );
+	if ( buildKinds?.length ) return buildKinds.some( k => !TWO_HANDED_KINDS.has( k ) );
+	return true;
+}
+
+/*
+================
+skillGearFits
+
+Whether the worn gear lets a skill row be cast, by the client's own gate
+(press-admission.ts equipmentRefusal): the weapon kinds, or the row's
+item pairs, such as the Fire Shield line's shield (playtest, 2026-11-27:
+a bow user's Fire Shield - Phoenix was refused every buff round, "You
+wear equipment which prohibits you from using the selected skill"). Only
+the wrong-equipment answer counts: a broken weapon is the repair's
+business. A row without admission inputs fits.
+================
+*/
+export function skillGearFits(
+	row: { readonly admit?: PressAdmit; } | undefined,
+	inventory: readonly InventoryItem[]
+): boolean {
+	if ( !row?.admit ) return true;
+	return equipmentRefusal( row.admit, inventory.filter( i => i.slot < WORN_SOCKETS ) ) !== WRONG_WEAPON;
+}
+
+/*
+================
+needsShield
+
+A row whose item pairs ask for a shield (a reqi kind-4 pair,
+press-admission.ts reqiCase "secondary").
+================
+*/
+export function needsShield( row: { readonly admit?: PressAdmit; } ): boolean {
+	return row.admit?.reqi?.pairs.some( ( [kind] ) => kind === REQI_SHIELD ) === true;
+}
+
+/*
+================
 findUpgrades
 
 Candidates that beat what the socket holds (or fill an empty socket),
 best gain first, one per socket. wearable answers the client's overlay;
-weapons keep to the build's kinds, or to the worn weapon's kind.
+weapons keep to the build's kinds, or to the worn weapon's kind; a shield
+only beside a one-handed weapon (shieldFits).
 ================
 */
 export function findUpgrades(
@@ -149,12 +215,14 @@ export function findUpgrades(
 	const bySocket = new Map( worn.filter( i => i.slot < 13 ).map( i => [ i.slot, i ] ) );
 	const wornWeaponKind = bySocket.get( 6 ) ? weaponKind( bySocket.get( 6 )! ) : undefined;
 	const kinds = weaponKinds?.length ? weaponKinds : wornWeaponKind !== undefined ? [ wornWeaponKind ] : undefined;
+	const shields = shieldFits( wornWeaponKind, weaponKinds );
 	const best = new Map<number, Upgrade>();
 	for ( const item of candidates ) {
 		let socket = equipmentSocket( item.typeFlags );
 		if ( socket === null || socket === 8 ) continue;
 		// Ammunition rides in the shield socket but is not compared.
 		if ( socket === 7 && ((item.typeFlags >>> 5) & 3) === 3 ) continue;
+		if ( socket === 7 && !shields ) continue;
 		if ( socket === 6 && kinds && !kinds.includes( weaponKind( item )! ) ) continue;
 		if ( !wearable( item ) ) continue;
 		const score = gearScore( item, style );

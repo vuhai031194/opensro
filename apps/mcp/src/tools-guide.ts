@@ -11,28 +11,27 @@ facts about this shard rather than from memories of other versions.
 ===========================================================================
 */
 import { z } from "zod";
-import { createSkillTrainingContext, masteryTrainingReason } from "@/engine/foundation/gameplay/skill-catalog";
 import { placePoints } from "./actions";
 import { MODE_GOLD, PICKUP_BAND, pickupOn } from "./pets";
 import type { HeadlessClient } from "./client";
 import { fail, fmtPoint, guard, ok, requireWorld, type Ctx } from "./context";
 import { direction, fromWorld } from "./geo";
+import { applyBuild, planFor, savedBuild, stepText } from "./growth";
 import {
 	BUILDS,
 	buildByKey,
+	type CatalogueRow,
+	forecastBuild,
+	type ForecastQuery,
 	huntAreas,
 	type HuntSkips,
 	parseAtlas,
-	planBuild,
 	type AtlasEntry,
-	type BuildStep,
 	type HuntArea,
 	type SavedBuild,
-	type SkillRowView,
 	type StatStyle
 } from "./guide";
-import { masteryCost, masteryName, masterySearch, nameForRef, nameForSkill, text, zoneName } from "./names";
-import type { Runtime } from "./runtime";
+import { levelEconomy, masteryName, masterySearch, nameForRef, nameForSkill, text, zoneName } from "./names";
 import { gearGuide } from "./tools-gear";
 import type { QuestCatalog } from "./quests";
 import { questGuide } from "./tools-quest";
@@ -44,12 +43,19 @@ const ROUTE_CHECKS = 3;
 // about areas within ROUTE_CHECK_MAX, a walk it answers in time.
 const DEFAULT_MAX_DISTANCE = 3000;
 const ROUTE_CHECK_MAX = 2000;
+// The wall check: a straight line from an area's centre to each of its spawn
+// points, through the route service's clip. An area whose monsters stand
+// behind walls or ledges keeps the hunt shooting at what it cannot reach
+// (playtest, 2026-11-27: the Qin-Shi Tomb entrance, "Cannot attack due to
+// an obstacle" over and over). The best WALL_CHECKS areas are checked, at
+// most WALL_CHECK_POINTS points each.
+const WALL_CHECKS = 6;
+const WALL_CHECK_POINTS = 10;
+// Spawn points behind walls cut the score by this much per share blocked.
+const WALL_PENALTY = 0.9;
 const WALK_SPEED = 5;
 // Where supply trips buy potions: the hunt guide weighs each area's walk to the nearest one.
 const SUPPLY_NPC = "Herbalist";
-const STAT_PRESS_GAP_MS = 150;
-const TRAIN_WAIT_MS = 6000;
-const APPLY_ROUNDS = 4;
 
 let atlasCache: { url: string; entries: AtlasEntry[]; } | null = null;
 
@@ -110,6 +116,37 @@ async function routeCheck( ctx: Ctx, c: HeadlessClient, area: HuntArea ): Promis
 
 /*
 ================
+wallShare
+
+The share of an area's spawn points (up to WALL_CHECK_POINTS) that a
+straight line from its centre does not reach: walls, ledges, closed
+gates. Undefined when the route service cannot answer.
+================
+*/
+async function wallShare( ctx: Ctx, area: HuntArea ): Promise<number | undefined> {
+	const ground = async ( p: { x: number; y: number; } ) => {
+		const wire = fromWorld( p.x, p.y, 0 );
+		const pose = { region: wire.regionId, x: wire.x, y: 0, z: wire.z };
+		const h = await ctx.nav.ask( { op: "height", at: pose } );
+		return h.ok && h.height !== undefined ? { ...pose, y: h.height } : undefined;
+	};
+	const from = await ground( area.center );
+	if ( !from ) return undefined;
+	const points = area.points.slice( 0, WALL_CHECK_POINTS );
+	let checked = 0, blocked = 0;
+	for ( const p of points ) {
+		const to = await ground( p );
+		if ( !to ) continue;
+		const clip = await ctx.nav.ask( { op: "clip", from, to } );
+		if ( !clip.ok ) continue;
+		checked++;
+		if ( clip.clear === false ) blocked++;
+	}
+	return checked ? blocked / checked : undefined;
+}
+
+/*
+================
 huntGuide
 ================
 */
@@ -137,11 +174,28 @@ async function huntGuide(
 	const atlas = await loadAtlas( c );
 	const maxDistance = a.max_distance ?? DEFAULT_MAX_DISTANCE;
 	const skipped: HuntSkips = { stronger: 0, sparse: 0, far: 0 };
-	const areas = huntAreas(
+	const ranked = huntAreas(
 		atlas,
-		{ level, from, below: a.below, above: a.above, limit: a.limit, maxDistance, supply: placePoints( SUPPLY_NPC ) },
+		{
+			level,
+			from,
+			below: a.below,
+			above: a.above,
+			limit: Math.max( a.limit, WALL_CHECKS ),
+			maxDistance,
+			supply: placePoints( SUPPLY_NPC )
+		},
 		skipped
 	);
+	const walls = new Map<HuntArea, number>();
+	if ( ctx.nav.available() ) {
+		for ( const area of ranked.slice( 0, WALL_CHECKS ) ) {
+			const share = await wallShare( ctx, area );
+			if ( share !== undefined ) walls.set( area, share );
+		}
+	}
+	const walled = ( area: HuntArea ) => area.score * (1 - WALL_PENALTY * (walls.get( area ) ?? 0));
+	const areas = [ ...ranked ].sort( ( x, y ) => walled( y ) - walled( x ) ).slice( 0, a.limit );
 	const lo = Math.max( 1, level - a.below );
 	if ( !areas.length ) {
 		return `No hunting area within ${maxDistance} units holds monsters of level ${lo}-${
@@ -175,6 +229,12 @@ async function huntGuide(
 			} (about ${seconds < 90 ? `${seconds} s` : `${Math.round( seconds / 60 )} min`} on foot${route})${
 				area.supplyDistance !== undefined ?
 					`; ${SUPPLY_NPC} ${Math.round( area.supplyDistance )} units from it` :
+					""
+			}${
+				(walls.get( area ) ?? 0) >= 0.3 ?
+					`; ${
+						Math.round( (walls.get( area ) ?? 0) * 100 )
+					}% of its spawn points are behind walls or ledges from the centre` :
 					""
 			}.`,
 			`   sro_hunt_start center_x=${Math.round( area.center.x )} center_y=${
@@ -246,82 +306,6 @@ function skillsGuide( c: HeadlessClient ): string {
 // ============================================================================
 // builds
 
-function savedBuild( ctx: Ctx, rt: Runtime ): SavedBuild | undefined {
-	const saved = ctx.store.loadRecord<SavedBuild>( "builds", rt.character );
-	if ( !saved || !Array.isArray( saved.masteries ) || !saved.masteries.length ) return undefined;
-	// A catalogue build saved before it gained a mastery keeps what it has and
-	// gains the new one at the end (2026-11-27: the Chinese builds went from two
-	// masteries to the community's three). Any other change waits for the player.
-	const def = buildByKey( saved.key );
-	if (
-		def && def.masteries.length > saved.masteries.length &&
-		saved.masteries.every( ( id, i ) => def.masteries[i] === id )
-	) {
-		return { ...saved, masteries: def.masteries };
-	}
-	return saved;
-}
-
-/*
-================
-learnableNow
-
-The catalogue rows the client's rules allow with this progression, or
-would allow with more SP or a higher mastery (the plan raises masteries
-before it looks at skills).
-================
-*/
-function learnableNow( c: HeadlessClient ): SkillRowView[] {
-	const g = c.gameplay, p = g?.progression;
-	if ( !g || !p ) return [];
-	const learned = g.skills ?? [];
-	const context = createSkillTrainingContext( learned, g.skillCatalog ?? [] );
-	const out: SkillRowView[] = [];
-	for ( const row of g.skillCatalog ?? [] ) {
-		if ( !row.trainable || learned.includes( row.id ) ) continue;
-		const reason = context.reason( row, p );
-		if ( reason === null || reason === "Insufficient skill points" || reason === "Mastery level is too low" ) {
-			out.push( row );
-		}
-	}
-	return out;
-}
-
-function planFor( c: HeadlessClient, build: SavedBuild ): BuildStep[] {
-	const p = c.gameplay?.progression;
-	if ( !p ) return [];
-	return planBuild(
-		build,
-		{
-			level: p.level ?? 1,
-			skillPoints: p.skillPoints ?? 0,
-			statPoints: p.statPoints ?? 0,
-			masteries: p.masteries
-		},
-		learnableNow( c ),
-		( id, levelNow ) => {
-			// Judge the raise against a progression with the planned levels so far.
-			const masteries = p.masteries.map( m => m.id === id ? { ...m, level: levelNow } : m );
-			const reason = masteryTrainingReason(
-				id,
-				{ ...p, masteries, skillPoints: Number.MAX_SAFE_INTEGER },
-				masteryCost
-			);
-			return {
-				cost: levelNow === 0 ? 0 : masteryCost[levelNow] ?? Number.MAX_SAFE_INTEGER,
-				reason: reason ?? undefined
-			};
-		}
-	);
-}
-
-function stepText( c: HeadlessClient, s: BuildStep ): string {
-	if ( s.kind === "stat" ) return `${s.points} stat point(s) on ${s.stat.toUpperCase()}`;
-	if ( s.kind === "mastery" ) return `${masteryName( s.id )} to level ${s.toLevel} (${s.cost} SP)`;
-	const row = c.gameplay?.skillCatalog?.find( r => r.id === s.id );
-	return `learn ${nameForSkill( row?.name )} lv${row?.level ?? "?"} [${s.what}] (id ${s.id}, ${s.cost} SP)`;
-}
-
 function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 	const p = c.gameplay?.progression;
 	const lines: string[] = [];
@@ -358,77 +342,6 @@ function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 	return lines.join( "\n" );
 }
 
-/*
-================
-applyBuild
-
-Spend points by the plan, a few rounds, since a learned skill or a
-mastery level opens the next step. Each command waits for the server's
-answer; a refusal ends the run with the reason.
-================
-*/
-async function applyBuild( c: HeadlessClient, build: SavedBuild ): Promise<string> {
-	const done: string[] = [];
-	for ( let round = 0; round < APPLY_ROUNDS; round++ ) {
-		const steps = planFor( c, build );
-		if ( !steps.length ) break;
-		let progressed = false;
-		for ( const s of steps ) {
-			const p = c.gameplay?.progression;
-			if ( !p ) break;
-			if ( s.kind === "stat" ) {
-				const before = p.statPoints ?? 0;
-				const n = Math.min( s.points, before );
-				for ( let i = 0; i < n; i++ ) {
-					c.command( { kind: "stat-increase", stat: s.stat } );
-					await c.sleepUntil( () => false, STAT_PRESS_GAP_MS );
-				}
-				await c.sleepUntil( () => (c.gameplay?.progression?.statPoints ?? 0) <= before - n, 3000 );
-				const spent = before - (c.gameplay?.progression?.statPoints ?? 0);
-				if ( spent > 0 ) {
-					done.push( `${spent} point(s) on ${s.stat.toUpperCase()}` );
-					progressed = true;
-				}
-			} else if ( s.kind === "mastery" ) {
-				const before = p.masteries.find( m => m.id === s.id )?.level ?? 0;
-				if ( before >= s.toLevel ) continue;
-				c.command( { kind: "mastery-train", id: s.id } );
-				const ok = await c.sleepUntil(
-					() =>
-						(c.gameplay?.progression?.masteries.find( m => m.id === s.id )?.level ?? 0) > before ||
-						!!c.gameplay?.trainingError,
-					TRAIN_WAIT_MS
-				);
-				if ( !ok || c.gameplay?.trainingError ) {
-					done.push(
-						`stopped: ${masteryName( s.id )} refused${
-							c.gameplay?.trainingError ? ` (${String( c.gameplay.trainingError )})` : ""
-						}`
-					);
-					return done.join( "; " );
-				}
-				done.push( `${masteryName( s.id )} -> ${before + 1}` );
-				progressed = true;
-			} else {
-				if ( (c.gameplay?.skills ?? []).includes( s.id ) ) continue;
-				c.command( { kind: "skill-train", id: s.id } );
-				const ok = await c.sleepUntil(
-					() => (c.gameplay?.skills ?? []).includes( s.id ) || !!c.gameplay?.trainingError,
-					TRAIN_WAIT_MS
-				);
-				if ( !ok || c.gameplay?.trainingError ) {
-					// The plan is a guess at the server's rules: skip the row and go on.
-					continue;
-				}
-				done.push( `learned ${stepText( c, s ).replace( /^learn /, "" )}` );
-				progressed = true;
-			}
-		}
-		if ( !progressed ) break;
-	}
-	return done.length ? done.join( "; " ) : "Nothing was spent.";
-}
-
 function resolveMasteryId( c: HeadlessClient, value: number | string ): number | undefined {
 	const masteries = c.gameplay?.progression?.masteries ?? [];
 	if ( typeof value === "number" || /^\d+$/.test( String( value ) ) ) {
@@ -440,6 +353,87 @@ function resolveMasteryId( c: HeadlessClient, value: number | string ): number |
 }
 
 // ============================================================================
+
+// The forecast's scenarios: how far a held gap or a skill-EXP ticket moves it.
+const FORECAST_GAPS = [ 1, 2, 3 ];
+const SKILL_TICKET_MULTIPLIER = 2;
+
+/*
+================
+forecastText
+
+The SP forecast for the next levels in words: each level's SP at the
+level-up, what the plan buys, what waits; then what a skill-EXP ticket
+or a held gap would change. Kill SP only (quests and parties add more).
+================
+*/
+function forecastText( c: HeadlessClient, build: SavedBuild, levels: number ): string {
+	const g = c.gameplay, p = g?.progression;
+	if ( !g || !p ) return "The progression is not known yet.";
+	const query: ForecastQuery = {
+		build,
+		level: p.level ?? 1,
+		skillPoints: p.skillPoints ?? 0,
+		masteries: p.masteries,
+		learned: g.skills ?? [],
+		catalogue: (g.skillCatalog ?? []) as readonly CatalogueRow[],
+		economy: levelEconomy,
+		levels
+	};
+	const base = forecastBuild( query );
+	if ( !base.steps.length ) return "No level data to forecast from.";
+	const names = new Map( query.catalogue.map( row => [ row.id, row.name ] ) );
+	const name = ( id: number ) => nameForSkill( names.get( id ) ) || `skill ${id}`;
+	const lines = [
+		`SP forecast, level ${query.level} to ${
+			query.level + base.steps.length
+		} (kill SP only; quests and parties add more):`
+	];
+	for ( const s of base.steps ) {
+		const firstName = masteryName( build.masteries[0] );
+		const behind = s.firstMastery < s.level ?
+			` (${firstName} ${s.firstMastery}: ${s.level - s.firstMastery} behind, -${
+				(s.level - s.firstMastery) * 10
+			}% EXP)` :
+			"";
+		const bought = s.bought.length ?
+			`learns ${s.bought.slice( 0, 4 ).map( name ).join( ", " )}${
+				s.bought.length > 4 ? ` +${s.bought.length - 4}` : ""
+			}` :
+			"learns nothing";
+		lines.push(
+			`  lv${s.level}: ${Math.floor( s.spAtLevel )} SP at the level-up, spends ${s.spent}${behind}; ${bought}${
+				s.waiting ? `; ${s.waitingRows.length} open skill(s) wait (${s.waiting} SP)` : ""
+			}. The level's kills pay about ${Math.round( s.income )} SP.`
+		);
+	}
+	const last = base.steps[base.steps.length - 1];
+	const verdict = base.gapLevels.length ?
+		`The first mastery falls behind at level(s) ${base.gapLevels.join( ", " )}: SP runs short.` :
+		"The first mastery stays at the character level all the way (no EXP lost).";
+	lines.push( verdict );
+	lines.push(
+		last.waiting ?
+			`At level ${last.level}, ${last.waitingRows.length} open skill(s) still wait for ${last.waiting} SP.` :
+			`At level ${last.level} nothing the build would learn waits.`
+	);
+	// What would change it.
+	const ticket = forecastBuild( { ...query, spMultiplier: SKILL_TICKET_MULTIPLIER } );
+	const ticketLast = ticket.steps[ticket.steps.length - 1];
+	lines.push(
+		`With a skill-only ticket the whole way instead of Premium (x2 skill EXP, EXP unchanged; it cannot run beside Premium Gold Time, which already doubles both): ${
+			ticket.gapLevels.length ? `behind at ${ticket.gapLevels.join( ", " )}` : "never behind"
+		}, ${ticketLast.waiting} SP waiting at level ${ticketLast.level}.`
+	);
+	for ( const gap of FORECAST_GAPS ) {
+		const held = forecastBuild( { ...query, holdGap: gap } );
+		const heldLast = held.steps[held.steps.length - 1];
+		lines.push(
+			`Holding a gap of ${gap} (-${gap * 10}% EXP): ${heldLast.waiting} SP waiting at level ${heldLast.level}.`
+		);
+	}
+	return lines.join( "\n" );
+}
 
 export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 	const { server } = ctx;
@@ -484,9 +478,9 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 			const { c, rt } = requireWorld( ctx );
 			if ( a.topic === "hunt" ) return ok( await huntGuide( ctx, c, a ) );
 			if ( a.topic === "skills" ) return ok( skillsGuide( c ) );
-			if ( a.topic === "gear" ) return ok( gearGuide( c, savedBuild( ctx, rt ) ) );
+			if ( a.topic === "gear" ) return ok( gearGuide( c, savedBuild( ctx.store, rt.character ) ) );
 			if ( a.topic === "quest" ) return ok( await questGuide( c, quests, a.limit ) );
-			return ok( buildText( c, savedBuild( ctx, rt ) ) );
+			return ok( buildText( c, savedBuild( ctx.store, rt.character ) ) );
 		} )
 	);
 
@@ -495,9 +489,10 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 		{
 			title: "Build plan",
 			description:
-				"The character's build: which masteries to raise and how to spend stat points. action=show (default): the plan and the next steps. action=set: save a build by key (bicheon, pacheon, force, heuksal, nuker, warrior, cleric) or by masteries + stats; agree it with the player first, it is kept across sessions. action=apply: spend stat points, mastery levels and skills by the plan now (call after level-ups).",
+				"The character's build: which masteries to raise and how to spend stat points. action=show (default): the plan and the next steps. action=set: save a build by key (bicheon, pacheon, force, heuksal, nuker, warrior, cleric) or by masteries + stats; agree it with the player first, it is kept across sessions. action=apply: spend stat points, mastery levels and skills by the plan now (call after level-ups). action=forecast: the SP the next levels pay and need, level by level, what waits, and what a skill-EXP ticket or a held gap would change.",
 			inputSchema: {
-				action: z.enum( [ "show", "set", "apply" ] ).default( "show" ),
+				action: z.enum( [ "show", "set", "apply", "forecast" ] ).default( "show" ),
+				levels: z.number().int().min( 1 ).max( 30 ).default( 10 ).describe( "forecast: levels to look ahead" ),
 				build: z.string().optional().describe( "set: a build key" ),
 				masteries: z.array( z.union( [ z.number().int(), z.string() ] ) ).max( 3 ).optional().describe(
 					"set: a custom build's masteries, most important first"
@@ -508,7 +503,8 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 		guard(
 			async (
 				a: {
-					action: "show" | "set" | "apply";
+					action: "show" | "set" | "apply" | "forecast";
+					levels: number;
 					build?: string;
 					masteries?: (number | string)[];
 					stats?: StatStyle;
@@ -541,11 +537,21 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 					ctx.store.saveRecord( "builds", rt.character, next );
 					return ok( `Saved.\n${buildText( c, next )}` );
 				}
-				const build = savedBuild( ctx, rt );
+				const build = savedBuild( ctx.store, rt.character );
+				if ( a.action === "forecast" ) {
+					if ( !build ) return fail( buildText( c, undefined ) );
+					return ok( forecastText( c, build, a.levels ) );
+				}
 				if ( a.action === "apply" ) {
 					if ( !build ) return fail( buildText( c, undefined ) );
 					const result = await applyBuild( c, build );
-					return ok( `${result}\n\n${buildText( c, build )}` );
+					const done = [
+						...result.changes.map( change => change.text ),
+						...(result.refused ? [ `stopped: ${result.refused}` ] : [])
+					];
+					return ok(
+						`${done.length ? done.join( "; " ) : "Nothing was spent."}\n\n${buildText( c, build )}`
+					);
 				}
 				return ok( buildText( c, build ) );
 			}

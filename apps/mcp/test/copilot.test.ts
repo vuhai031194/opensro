@@ -27,6 +27,7 @@ import {
 	sealText,
 	showPairingCode
 } from "../src/copilot";
+import { HeadlessClient } from "../src/client";
 import type { Ctx } from "../src/context";
 import { Store } from "../src/store";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -326,7 +327,8 @@ const SNAPSHOT = {
 	entities: [ { gid: 5, kind: "local-player", regionId: 24998, x: 1, y: 0, z: 2 }, { gid: "bad" } ],
 	hp: [ [ 5, 100 ], [ "x", 1 ] ],
 	dead: [],
-	simTimeMs: 1000
+	simTimeMs: 1000,
+	berserk: 4
 };
 
 // ============================================================================
@@ -376,6 +378,12 @@ test("A snapshot is taken only for this character, in the world", () => {
 	const snapshot = readSnapshot( SNAPSHOT, "aihunter01" );
 	assert.equal( snapshot?.entities.length, 1 );
 	assert.deepEqual( snapshot?.hp, [ [ 5, 100 ] ] );
+	assert.equal( snapshot?.berserk, 4, "the window's Berserk gauge comes along" );
+	assert.equal(
+		readSnapshot( { ...SNAPSHOT, berserk: 9 }, "aihunter01" )?.berserk,
+		0,
+		"out of range reads as empty"
+	);
 	assert.equal( readSnapshot( SNAPSHOT, "AI_Buddy" ), null );
 	assert.equal( readSnapshot( { ...SNAPSHOT, session: { phase: "character-select" } }, "AIHunter01" ), null );
 });
@@ -613,4 +621,18 @@ test("A headless session another login replaced waits instead of signing in agai
 		tick( copilot );
 		assert.ok( !calls.includes( "sign-in" ) );
 	} );
+});
+
+test("The Berserk gauge is what orb-gauge says; the HUD's orb-clear after it leaves it", () => {
+	// No simulation is started: only the world-event fold is driven.
+	const c = Object.create( HeadlessClient.prototype ) as HeadlessClient;
+	const apply = ( event: object ) =>
+		(c as unknown as { applyWorldEvent( event: object ): void; }).applyWorldEvent( event );
+	apply( { kind: "orb-gauge", value: 3 } );
+	apply( { kind: "orb-clear" } );
+	assert.equal( c.berserkGauge(), 3 );
+	apply( { kind: "orb-gauge", value: 9 } );
+	assert.equal( c.berserkGauge(), 3, "a value off the HUD's five orbs is ignored" );
+	apply( { kind: "orb-gauge", value: 0 } );
+	assert.equal( c.berserkGauge(), 0, "fired: empty" );
 });
