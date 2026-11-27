@@ -131,6 +131,9 @@ const (
 	// SubSetGauge is the port's /SETGAUGE name balls (GM test tooling, not native,
 	// action/hwan.go): subcmd, u16 len + ANSI name, u8 Berserk gauge balls 0 to 5.
 	SubSetGauge uint8 = 0xF4
+	// SubSetSkillPoints is the port's /SETSP name points (GM test cheat, not
+	// native, action/gmskillpoints.go): subcmd, u16 len + ANSI name, u32 SP.
+	SubSetSkillPoints uint8 = 0xFC
 
 	// The port's moderation commands (moderation.go; not native - the
 	// v1.150 client composes no frame for any of them). Each carries the
@@ -229,7 +232,8 @@ type Request struct {
 	// decoded a name for.
 	HasName bool
 	// Silk is /SILK's amount.
-	Silk uint32
+	Silk        uint32
+	SkillPoints uint32
 	// BerserkLevel is /SETBERSERK's Blue Berserk level.
 	BerserkLevel uint8
 	// GaugeBalls is /SETGAUGE's Berserk gauge balls.
@@ -277,6 +281,8 @@ var nameSubcommands = map[uint8]bool{
 	SubSetBerserk: true,
 	// SubSetGauge's name is followed by the u8 ball count.
 	SubSetGauge: true,
+	// SubSetSkillPoints' name is followed by the u32 SP.
+	SubSetSkillPoints: true,
 	// The moderation commands; /MUTE and /SHADOWMUTE carry a tail.
 	SubChatMute:     true,
 	SubChatUnmute:   true,
@@ -503,6 +509,14 @@ func DecodeGmCommand(payload []byte) (Request, error) {
 		}
 		if len(payload) != 3+int(nameLen)+4 {
 			return Request{}, fmt.Errorf("gmcommand: trailing /SILK bytes")
+		}
+	}
+	if subcmd == SubSetSkillPoints {
+		if request.SkillPoints, err = reader.U32(); err != nil {
+			return Request{}, err
+		}
+		if len(payload) != 3+int(nameLen)+4 {
+			return Request{}, fmt.Errorf("gmcommand: trailing /SETSP bytes")
 		}
 	}
 	if subcmd == SubSetBerserk {

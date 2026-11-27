@@ -707,10 +707,15 @@ export class HeadlessClient {
 	the window already shows (chat, notices, the bags) is not news.
 	================
 	*/
-	attachWindow( send: ( message: Record<string, unknown> ) => void, snapshot: WindowSnapshot ) {
+	attachWindow(
+		send: ( message: Record<string, unknown> ) => void,
+		snapshot: WindowSnapshot,
+		cachedCatalog?: GameplayState["skillCatalog"]
+	) {
 		// The window leaves the skill catalogue out (reference data, megabytes):
-		// the one this client loaded for the same character stays.
-		const skillCatalog = this.gameplay?.skillCatalog;
+		// the one this client loaded for the same character stays, or the one
+		// an earlier session saved (a client that joined without signing in).
+		const skillCatalog = this.gameplay?.skillCatalog ?? cachedCatalog;
 		this.stopLocal();
 		this.resetModel();
 		this.link = "window";

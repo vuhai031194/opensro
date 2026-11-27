@@ -24,6 +24,11 @@ const MAX_GM_NAME_BYTES = 128;
 // 0xF0, past the native table's last command (0x30).
 const GM_GRANT_SILK = 0xf0;
 const MAX_SILK_GRANT = 1_000_000;
+// The port's /SETSP <character> <points> (GM test cheat, not native; the
+// server's SRO_GM_SETSP): subcommand 0xFC, the name and the u32 skill points
+// the character shall hold.
+const GM_SET_SP = 0xfc;
+const MAX_SET_SP = 10_000_000;
 // The port's /SETSPEED [percent] (GM tooling, not native; the server's
 // SRO_GM_SETSPEED): subcommand 0xF1 and a u16 percent of the effective
 // speed. A bare /SETSPEED asks for normal speed. The server enforces the
@@ -380,6 +385,15 @@ export function gmReply( p: Uint8Array ): GmReply | null {
 		const balance = viewOf( p ).getUint32( 2, true );
 		return { console: true, text: "-> silk granted, balance " + balance };
 	}
+	if ( code === GM_SET_SP ) {
+		// The port's /SETSP answer: the SP now held, or a refusal.
+		if ( result === 2 ) {
+			if ( p.length !== 2 ) throw Error( "Trailing GM SP refusal bytes" );
+			return { console: true, text: "Failed. -> SP change refused" };
+		}
+		if ( p.length !== 6 ) throw Error( "Invalid GM SP reply" );
+		return { console: true, text: "-> skill points set to " + viewOf( p ).getUint32( 2, true ) };
+	}
 	if ( code === GM_SET_GAUGE ) {
 		// The port's /SETGAUGE answer: the balls now in the gauge, or a refusal.
 		if ( result === 2 ) {
@@ -723,6 +737,21 @@ export function gmRequest(
 		payload[0] = GM_FORGE;
 		new DataView( payload.buffer ).setUint16( 1, bytes.length, true );
 		payload.set( bytes, 3 );
+		return { opcode: OP_GM_COMMAND, payload };
+	}
+	// Any case: the command is port-only. Zero is allowed: it empties the SP.
+	if ( name?.toUpperCase() === "/SETSP" ) {
+		if ( tokens.length !== 3 || !/^[0-9]+$/.test( tokens[2]! ) ) return null;
+		const points = Number( tokens[2] ), bytes = new TextEncoder().encode( arg );
+		if ( points > MAX_SET_SP ) return null;
+		if ( !bytes.length || bytes.length >= MAX_GM_NAME_BYTES || arg.includes( " " ) ) {
+			throw Error( "Invalid GM name" );
+		}
+		const payload = new Uint8Array( 3 + bytes.length + 4 ), view = new DataView( payload.buffer );
+		payload[0] = GM_SET_SP;
+		view.setUint16( 1, bytes.length, true );
+		payload.set( bytes, 3 );
+		view.setUint32( 3 + bytes.length, points, true );
 		return { opcode: OP_GM_COMMAND, payload };
 	}
 	if ( name === "/SILK" ) {

@@ -241,6 +241,16 @@ func dispatchGmCommand(deps Dependencies, presence PresenceView, divisionID stri
 			}
 		}
 		return Outcome{Ack: []byte{AckResultFail, SubGrantSilk}, Refusal: "silk-grant-refused"}
+	case SubSetSkillPoints:
+		// The port's /SETSP (action/gmskillpoints.go): the ack echoes the SP now held.
+		if len(status) > 0 && status[0] != nil && request.Name != "" {
+			if owner, ok := status[0].(interface {
+				SetGMSkillPoints(string, string, string, uint32) bool
+			}); ok && owner.SetGMSkillPoints(divisionID, sender.Name, request.Name, request.SkillPoints) {
+				return Outcome{Ack: wire.NewWriter(6).U8(AckResultOK).U8(SubSetSkillPoints).U32(request.SkillPoints).Payload()}
+			}
+		}
+		return Outcome{Ack: []byte{AckResultFail, SubSetSkillPoints}, Refusal: "set-sp-refused"}
 	case SubSetBerserk:
 		// The port's /SETBERSERK (action/hwan.go): the ack echoes the level now in force.
 		if len(status) > 0 && status[0] != nil && request.Name != "" {

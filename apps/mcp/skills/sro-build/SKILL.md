@@ -86,6 +86,8 @@ raises Lightning further for speed. Until the skill is learned the hunt keeps a 
 - "Nothing to spend now" names what the SP is saved for: "Saving for: learn X lv3 (41 SP); SP 15 of 41"
   and, when the gap holds the first mastery, "Pacheon 19 waits for character level 24". Tell the player
   that line; the hunt buys the step by itself once the SP reaches the price.
+- `sro_train` refuses a mastery raise past the gap ("... is at its cap"). Pass `past_gap=true` only when the
+  player asked for exactly that. A free pile of SP is not such a request.
 - The 5-level gap is the owner's rule; tell the player when it holds a raise back ("Pacheon waits at 15
   until level 21") rather than spending around it by hand.
 - `sro_build` (show) lists what it would do; `sro_train` shows every learnable skill.

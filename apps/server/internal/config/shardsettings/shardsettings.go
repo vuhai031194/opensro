@@ -556,6 +556,8 @@ var Settings = []Setting{
 	// enable it. Forged items are bound, so an enabled shard can only
 	// mint items its GMs cannot move into the economy.
 	{Env: "SRO_GM_ITEM_FORGE", NomadVar: "gm_item_forge", Default: "off"},
+	// Port-only test cheat (owner, 2026-11-27): the GM's /SETSP name points.
+	{Env: "SRO_GM_SETSP", NomadVar: "gm_setsp", Default: "off"},
 	// Port-only, not native (owner, 2026-11-23): the GM's in-game /MUTE,
 	// /UNMUTE, /BLOCKLOGOUT and /ALLOWLOGOUT (gmcommand/moderation.go).
 	// "off" is native; /SHADOWMUTE is always on.

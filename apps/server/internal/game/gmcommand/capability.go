@@ -53,9 +53,11 @@ var subcommandCapability = map[uint8]staff.Capability{
 	SubMobKill:     staff.KillMonster,
 	SubZoe:         staff.KillMonster,
 	SubGrantSilk:   staff.GrantSilk,
-	SubForge:       staff.Forge,
-	SubSetBerserk:  staff.Berserk,
-	SubSetGauge:    staff.Berserk,
+	// /SETSP mints progression as /SILK mints currency.
+	SubSetSkillPoints: staff.GrantSilk,
+	SubForge:          staff.Forge,
+	SubSetBerserk:     staff.Berserk,
+	SubSetGauge:       staff.Berserk,
 
 	SubInitQ:   staff.Quests,
 	SubResetQ:  staff.Quests,

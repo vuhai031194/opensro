@@ -93,6 +93,8 @@ type Runtime struct {
 	// GMItemForge admits /FORGE (port-only, SRO_GM_ITEM_FORGE, issue #1980;
 	// off is native: a retired client command the server does not honor).
 	GMItemForge bool
+	// GMSetSP admits /SETSP (port-only, SRO_GM_SETSP, gmskillpoints.go).
+	GMSetSP bool
 	// forgeStamps holds each GM's /FORGE rate-limit window (forge.go).
 	forgeStamps sync.Map
 	// FlagWar is the Capture the Flag schedule (native; flagwar.go):

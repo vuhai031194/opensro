@@ -29,6 +29,8 @@ items into the pet's bag. It never hungers and monsters ignore it. It needs leve
   the character alike: gold, gear, herbs (HP, MP and all-round potions), elixirs, and the worn bow's or
   crossbow's ammunition - nothing else (no cures, lucky powder, stones or tablets). An older pet is switched
   to it once by itself ("The pet now picks up gold, gear, herbs, elixirs and the worn bow's ammunition").
+  In the player's window the same list applies while you play ("AI pet pickup: gold, gear, herbs, elixirs,
+  arrows"); when the player takes the controls, their own pickup settings come back.
   The game refuses a summon
   for 20 s after the last hit; the tool keeps trying across that window, so call it right after `sro_hunt_stop`.
   If it still fails, a monster is still on you: finish it or step away, then summon.

@@ -172,6 +172,11 @@ func (game *gameplayPlane) register(hub *transport.Hub, loadQuests questDefiniti
 	if game.items.GMItemForge {
 		log.Infof("gm: /FORGE ON (%s); forged items are bound", action.EnvGMItemForge)
 	}
+	// Port-only, not native: a GM's /SETSP test cheat.
+	game.items.GMSetSP = action.GMSetSPFromEnv()
+	if game.items.GMSetSP {
+		log.Infof("gm: /SETSP ON (%s)", action.EnvGMSetSP)
+	}
 	// Capture the Flag (native): the daily start and the house minimum.
 	flagWar, err := action.FlagWarSettingsFromEnv()
 	if err != nil {

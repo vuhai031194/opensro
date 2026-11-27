@@ -40,7 +40,7 @@ export interface Playbook {
 	spots?: FarmSpot[];
 }
 
-export type RecordKind = "builds" | "notes" | "sessions";
+export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window";
 
 export interface ScoreRow {
 	readonly character: string;

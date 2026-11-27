@@ -243,8 +243,16 @@ function scriptedCharacter() {
 			return "hunting (1.0 min, 2 kills, fighting Mangnyang)";
 		}
 	};
+	const records = new Map<string, unknown>();
 	const store = {
 		renewed: false,
+		records,
+		loadRecord( kind: string, character: string ) {
+			return records.get( `${kind}/${character}` );
+		},
+		saveRecord( kind: string, character: string, value: unknown ) {
+			records.set( `${kind}/${character}`, value );
+		},
 		copilotCode( _character: string, renew = false ) {
 			if ( renew ) this.renewed = true;
 			return this.renewed ? "f".repeat( 32 ) : CODE;
@@ -443,6 +451,35 @@ test("The player's window plays the character, takes the controls and hands them
 
 		tick( copilot );
 		assert.match( client.presence, /AI plays while the player watches/ );
+	} );
+});
+
+test("A new process joins the window it played before, and saves the catalogue it needs", async () => {
+	const { ctx, calls, client } = scriptedCharacter();
+	const records = (ctx.store as unknown as { records: Map<string, unknown>; }).records;
+	await withCopilot( ctx, 60000, async ( port, copilot ) => {
+		// Nothing saved yet: a sign-in as before.
+		assert.equal( copilot.canJoin( "AIHunter01" ), false );
+		(client as unknown as { gameplay: unknown; }).gameplay = { skillCatalog: [ { id: 1 } ] };
+		tick( copilot );
+		assert.deepEqual( records.get( "catalog/AIHunter01" ), [ { id: 1 } ] );
+		// A catalogue alone is not enough: no window was ever joined.
+		assert.equal( copilot.canJoin( "AIHunter01" ), false );
+
+		signedInElsewhere( client );
+		const peer = await RawPeer.open( port, { Origin: GAME } );
+		assert.equal( await handshake( peer ), "welcome" );
+		peer.send( SNAPSHOT );
+		await until( () => calls.includes( "attach 1" ) );
+		assert.equal( copilot.canJoin( "AIHunter01" ), true );
+		assert.equal( await copilot.waitForWindow( 500 ), true );
+	} );
+});
+
+test("Waiting for a window that never comes gives up", async () => {
+	const { ctx } = scriptedCharacter();
+	await withCopilot( ctx, 60000, async ( _port, copilot ) => {
+		assert.equal( await copilot.waitForWindow( 300 ), false );
 	} );
 });
 

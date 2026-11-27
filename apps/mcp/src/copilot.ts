@@ -59,6 +59,7 @@ const WAIT_FOR_WINDOW =
 const NONCE_HEX = /^[0-9a-f]{32}$/;
 const NONCE_BYTES = 16;
 export const COPILOT_PATH = "/copilot";
+const WINDOW_POLL_MS = 200;
 const COPILOT_TICK_MS = 1000;
 // The window's status line, and how many recent events it looks back on.
 const LINE_LIMIT = 200;
@@ -294,6 +295,8 @@ export class Copilot {
 	private returnTries = 0;
 	private returning = false;
 	private tip: { text: string; at: number; } | null = null;
+	// The client whose skill catalogue was saved (saveCatalog).
+	private cataloguedClient: HeadlessClient | null = null;
 	// Bumped whenever the character's link changes hands: a sign-in still
 	// running from before then gives up quietly.
 	private generation = 0;
@@ -510,9 +513,14 @@ export class Copilot {
 		}
 		this.generation++;
 		rt.hold( "away" );
-		c.attachWindow( message => {
-			if ( this.peer === peer ) this.sendSealed( message );
-		}, snapshot );
+		c.attachWindow(
+			message => {
+				if ( this.peer === peer ) this.sendSealed( message );
+			},
+			snapshot,
+			this.ctx.store.loadRecord( "catalog", rt.character )
+		);
+		this.ctx.store.saveRecord( "window", rt.character, { attachedAt: new Date().toISOString() } );
 		this.attached = true;
 		this.mode = "window";
 		this.returnAt = 0;
@@ -627,6 +635,47 @@ export class Copilot {
 
 	/*
 	================
+	canJoin
+
+	A window of this character was joined before and its skill catalogue is
+	saved, so a new process can join it instead of signing in.
+	================
+	*/
+	canJoin( character: string ): boolean {
+		return !!this.ctx.store.loadRecord( "window", character ) &&
+			!!this.ctx.store.loadRecord( "catalog", character );
+	}
+
+	/*
+	================
+	waitForWindow
+
+	Wait up to ms for the player's window to join the session's client: a
+	new process signing in would throw that window out (owner, 2026-11-27:
+	every new AI session replaced the watched window). The window retries
+	its ports every few seconds and proves the pairing code as ever. True
+	once it is joined.
+	================
+	*/
+	async waitForWindow( ms: number ): Promise<boolean> {
+		const deadline = Date.now() + ms;
+		while ( Date.now() < deadline ) {
+			if ( this.attached && this.ctx.session.client?.link === "window" ) return true;
+			await new Promise( resolve => setTimeout( resolve, WINDOW_POLL_MS ) );
+		}
+		return this.attached && this.ctx.session.client?.link === "window";
+	}
+
+	// The catalogue a later window join needs, saved once per signed-in client.
+	private saveCatalog( c: HeadlessClient, character: string ) {
+		const catalog = c.gameplay?.skillCatalog;
+		if ( this.cataloguedClient === c || c.link !== "local" || !catalog?.length ) return;
+		this.cataloguedClient = c;
+		this.ctx.store.saveRecord( "catalog", character, catalog );
+	}
+
+	/*
+	================
 	renewCode
 
 	A new pairing code for the character: every browser paired with the
@@ -658,6 +707,7 @@ export class Copilot {
 		this.track();
 		const c = this.ctx.session.client, rt = this.ctx.session.runtime;
 		if ( !c || !rt ) return;
+		this.saveCatalog( c, rt.character );
 		if ( this.mode === "headless" && c.link === "local" && c.sessionReplaced() ) {
 			this.mode = "displaced";
 			rt.hold( "away" );

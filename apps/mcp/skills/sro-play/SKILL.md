@@ -26,7 +26,8 @@ Resuming a character that was hunting: when the `sro_connect` status offers the 
 first with `sro_hunt_start resume=true` and do steps 1-6 below during the first `sro_wait` windows: the
 hunt plays while you read. Then check the area against the level window (sro-leveling).
 
-1. `sro_connect` (it already returns the status), then `sro_inventory`.
+1. `sro_connect` (it already returns the status), then `sro_inventory`. "Joined the player's game window"
+   means the player is watching and kept their window: play on as usual.
    - Unspent SP or stat points in the status: `sro_build action=apply` spends both by the saved build in one
      call (no build saved yet: see sro-build). Do not spend them by hand with `sro_train` / `sro_raise_stat`
      unless the player asked for something off the build.

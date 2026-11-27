@@ -87,6 +87,58 @@ const CREATE_WEAPONS = [ "sword", "blade", "spear", "glaive", "bow" ] as const;
 const CREATE_ARMOURS = [ "heavy", "light", "clothes" ] as const;
 const CONNECT_BUDGET_MS = 38000;
 
+// How long a new process waits for a watched window before signing in itself:
+// the window retries every port round, a few seconds apart.
+const WINDOW_JOIN_MS = 10_000;
+
+function newClient( ctx: Ctx ): HeadlessClient {
+	const { env } = ctx;
+	return new HeadlessClient( {
+		origin: env.SRO_ORIGIN ?? "http://127.0.0.1:5180",
+		account: env.SRO_ACCOUNT!,
+		password: env.SRO_PASSWORD!,
+		serverId: env.SRO_SERVER
+	} );
+}
+
+function newRuntime( ctx: Ctx, c: HeadlessClient, character: string ): Runtime {
+	return new Runtime( { client: c, nav: ctx.nav, chat: ctx.chat, store: ctx.store, character } );
+}
+
+function loadedText( rt: Runtime ): string {
+	return rt.rules.length || rt.lastPlan ?
+		`
+Loaded playbook: ${rt.rules.length} rules${rt.lastPlan ? ", last hunt plan (sro_hunt_start resume=true)" : ""}.` :
+		"";
+}
+
+/*
+================
+joinWindow
+
+Set up the session unsigned and wait for the player's window to join it
+(copilot waitForWindow). Undefined, with the session cleared, when no
+window comes: the caller then signs in as usual.
+================
+*/
+async function joinWindow(
+	ctx: Ctx,
+	copilot: NonNullable<Ctx["copilot"]>,
+	character: string
+): Promise<{ client: HeadlessClient; runtime: Runtime; } | undefined> {
+	const client = newClient( ctx );
+	const runtime = newRuntime( ctx, client, character );
+	ctx.session.client = client;
+	ctx.session.runtime = runtime;
+	runtime.start();
+	if ( await copilot.waitForWindow( WINDOW_JOIN_MS ) ) return { client, runtime };
+	runtime.stop();
+	client.dispose();
+	ctx.session.client = null;
+	ctx.session.runtime = null;
+	return undefined;
+}
+
 export function registerCoreTools( ctx: Ctx ) {
 	const { server, env } = ctx;
 	let lastCursor = 0;
@@ -96,7 +148,7 @@ export function registerCoreTools( ctx: Ctx ) {
 		{
 			title: "Connect and enter the world",
 			description:
-				"Sign in with the configured account and enter the world. Picks SRO_CHARACTER or the first character; creates one if the account has none and create_name is given. Loads the character's saved playbook (rules, last hunt plan, potion rule).",
+				"Sign in with the configured account and enter the world. When the player's window already plays this character (joined in an earlier session), it joins that window without signing in, so the player keeps watching. Picks SRO_CHARACTER or the first character; creates one if the account has none and create_name is given. Loads the character's saved playbook (rules, last hunt plan, potion rule).",
 			inputSchema: {
 				character: z.string().optional().describe( "Character name to play (default: configured or first)" ),
 				create_name: z.string().optional().describe(
@@ -149,14 +201,22 @@ export function registerCoreTools( ctx: Ctx ) {
 			currentRuntime?.stop();
 			current?.dispose();
 			ctx.session.runtime = null;
+			// A window that already played this character joins instead: a new
+			// sign-in would throw it out.
+			const watched = character ?? env.SRO_CHARACTER;
+			if ( watched && !take_back && ctx.copilot?.canJoin( watched ) ) {
+				const joined = await joinWindow( ctx, ctx.copilot, watched );
+				if ( joined ) {
+					lastCursor = joined.client.lastEventSeq();
+					return ok(
+						`Joined the player's game window (no new sign-in; the player keeps watching).
+${statusText( joined.client, joined.runtime )}${loadedText( joined.runtime )}`
+					);
+				}
+			}
 			let c: HeadlessClient, roster: Awaited<ReturnType<HeadlessClient["signIn"]>>;
 			for ( const started = Date.now();; ) {
-				c = new HeadlessClient( {
-					origin: env.SRO_ORIGIN ?? "http://127.0.0.1:5180",
-					account: env.SRO_ACCOUNT,
-					password: env.SRO_PASSWORD,
-					serverId: env.SRO_SERVER
-				} );
+				c = newClient( ctx );
 				ctx.session.client = c;
 				try {
 					roster = await c.signIn( Math.max( CONNECT_RETRY_MS, CONNECT_BUDGET_MS - (Date.now() - started) ) );
@@ -210,21 +270,11 @@ export function registerCoreTools( ctx: Ctx ) {
 				);
 			}
 			await c.enterWorld( pick.name );
-			const rt = new Runtime( {
-				client: c,
-				nav: ctx.nav,
-				chat: ctx.chat,
-				store: ctx.store,
-				character: pick.name
-			} );
+			const rt = newRuntime( ctx, c, pick.name );
 			ctx.session.runtime = rt;
 			rt.start();
 			lastCursor = c.lastEventSeq();
-			const saved = rt.rules.length || rt.lastPlan ?
-				`\nLoaded playbook: ${rt.rules.length} rules${
-					rt.lastPlan ? ", last hunt plan (sro_hunt_start resume=true)" : ""
-				}.` :
-				"";
+			const saved = loadedText( rt );
 			const watch = ctx.watchUrl ? `\nThe player can watch live at ${ctx.watchUrl}` : "";
 			const pairing = ctx.copilot ?
 				`\nTo watch in their own game window: Experimental › AI co-pilot on, enter the world as ${pick.name}, paste pairing code ${
