@@ -27,7 +27,11 @@ the AI plays (copilot.ts), never the player's saved settings.
 */
 import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay";
 import type { AlchemyMode } from "@/engine/contracts/item-process";
-import type { PremiumCommand } from "@/engine/foundation/gameplay/count-job";
+import {
+	type PremiumCommand,
+	REVERSE_RETURN_LAST_DEATH,
+	REVERSE_RETURN_LAST_RECALL
+} from "@/engine/foundation/gameplay/count-job";
 import { JOB_ALIAS_MAX_LENGTH } from "@/engine/foundation/gameplay/job-guild";
 import { etcTypeKey } from "@/engine/foundation/gameplay/ground-item";
 import {
@@ -359,7 +363,13 @@ function rebuild(
 		}
 		case "item-use": {
 			const slot = int( raw.slot, 0, MAX_SLOT );
-			return slot === undefined ? null : { kind, slot };
+			if ( slot === undefined ) return null;
+			if ( raw.reverseChoice === undefined ) return { kind, slot };
+			// A reverse return scroll to the last recall or death point only.
+			const reverseChoice = raw.reverseChoice;
+			return reverseChoice === REVERSE_RETURN_LAST_RECALL || reverseChoice === REVERSE_RETURN_LAST_DEATH ?
+				{ kind, slot, reverseChoice } :
+				null;
 		}
 		case "stat-increase":
 			return raw.stat === "str" || raw.stat === "int" ? { kind, stat: raw.stat } : null;

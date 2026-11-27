@@ -291,3 +291,14 @@ test("A hunt casts the learned level of a skill's line and never presses a skill
 	assert.equal( rt.readySkill( [ 701 ] ), undefined );
 	assert.equal( inner.skillRefusals.size, 0, "cooldown refusals do not count towards a rest" );
 });
+
+test("A walk to a spot an NPC stands on arrives beside it", async () => {
+	const { client, clicks } = scriptedMover( { x: 6617, y: 1103 } );
+	const npc = fromWorld( 6613, 1103, 0 );
+	(client.entities as Map<number, unknown>).set( 9, { gid: 9, tidWord: 0x244, ...npc } );
+	const { nav } = oneLegRoutes();
+	const result = await walkTo( client, nav, { x: 6613, y: 1103 }, 30000 );
+	assert.equal( result.arrived, true, result.note ?? "arrived" );
+	assert.ok( Math.hypot( result.at.x - 6613, result.at.y - 1103 ) <= 6, "beside the NPC" );
+	assert.ok( clicks() <= 6, `no clicking on and on: ${clicks()}` );
+});

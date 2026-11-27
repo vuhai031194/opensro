@@ -56,6 +56,12 @@ var goalRingUnits = []float64{30, 60}
 
 const goalRingSteps = 8
 
+// quickProbeBudget bounds the first search from each end: an ordinary
+// route around Jangan takes under 30,000 probes (about 2 s), while the
+// wrong end of a walk into a walled town floods the whole budget (262,144
+// probes, 17-20 s) although the other end finds it in a few.
+const quickProbeBudget = 40000
+
 // maxLegUnits caps one smoothed leg (region-local units, 10 per map
 // unit): a click the AI sends stays within what a player sees on screen.
 const maxLegUnits = 600.0
@@ -180,21 +186,34 @@ func serve(authority *movement.WaterValidator, req request) answer {
 ================
 planRoute
 
-The server's homing search, from the walker to the goal; when its probe
-budget runs out, the same search the other way round (and, for an
-enclosed goal, from open ground around it). Into a walled town
-the forward search floods the open field before it finds a gate, while
-from inside the town the gate is close, so the reverse search ends long
-before the budget. Its points are turned around to run start to goal;
+A cheap search (quickProbeBudget) from the walker to the goal, then from
+the goal to the walker, then the server's homing search; when its probe
+budget runs out, that search the other way round (and, for an enclosed
+goal, from open ground around it). Into a walled town the forward search
+floods the open field before it finds a gate, while from inside the town
+the gate is close, so the reverse search ends long before the budget -
+and run first in full it took longer than the caller waits (playtest,
+2026-11-28: a walk to Jangan's village chief walked blind and stuck). A
+reverse route's points are turned around to run start to goal;
 smoothRoute then checks every click in the walking direction.
 ================
 */
 func planRoute(authority *movement.WaterValidator, from, to pose) ([]pose, monster.NavigationRouteStatus, int) {
-	route := authority.PlanMonsterGlobalRoute(monsterPose(from), monsterPose(to))
-	if route.Status() != monster.NavigationSearchExhausted {
-		return routePoints(route), route.Status(), route.Probes()
+	quick := authority.PlanMonsterRouteWithBudget(monsterPose(from), monsterPose(to), quickProbeBudget)
+	if quick.Status() != monster.NavigationSearchExhausted {
+		return routePoints(quick), quick.Status(), quick.Probes()
 	}
-	probes := route.Probes()
+	probes := quick.Probes()
+	back := authority.PlanMonsterRouteWithBudget(monsterPose(to), monsterPose(from), quickProbeBudget)
+	probes += back.Probes()
+	if back.Status() == monster.NavigationRouteReady {
+		return reverseRoute(routePoints(back), to), monster.NavigationRouteReady, probes
+	}
+	route := authority.PlanMonsterGlobalRoute(monsterPose(from), monsterPose(to))
+	probes += route.Probes()
+	if route.Status() != monster.NavigationSearchExhausted {
+		return routePoints(route), route.Status(), probes
+	}
 	// A goal no search reaches is usually enclosed (behind a stall's
 	// counter, inside an object): the nearest open ground around it will do.
 	for _, goal := range append([]pose{to}, goalsAround(to)...) {

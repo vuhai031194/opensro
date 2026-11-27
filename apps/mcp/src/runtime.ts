@@ -42,6 +42,7 @@ import {
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { BERSERK_FULL, type HeadlessClient, type TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
+import { premiumReverses, REVERSE_SCROLL, reverseToSpot } from "./reverse";
 import { openStorage } from "./storage";
 import { applyBuild, planFor, savedBuild } from "./growth";
 import { skillGearFits } from "./gear";
@@ -303,6 +304,10 @@ const STOCK_MIN_SILK = 100;
 const STOCK_RESURRECTION = "ITEM_MALL_RESURRECTION_100P_SCROLL";
 const STOCK_RETURNS = "ITEM_MALL_RETURN_SCROLL_HIGH_SPEED";
 const STOCK_RETURNS_KEEP = 3;
+// Reverse return scrolls kept, bought only with silk to spare (owner,
+// 2026-11-28: "khi silk rất nhiều").
+const STOCK_REVERSE_KEEP = 5;
+const STOCK_REVERSE_MIN_SILK = 1000;
 const DAMAGE_SCROLL = "ITEM_MALL_DAMAGE_INC_20P_SCROLL";
 const DAMAGE_SCROLL_MS = 30 * 60000;
 const DAMAGE_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant", "unique", "titan" ] );
@@ -469,7 +474,7 @@ const FOLLOW_GAP_MS = 1200;
 // items over, so it picks on. With BAG_TRIP_FREE free or fewer, whatever
 // the pet's bag holds, the hunt goes to BAG_TRIP_SHOP (owner, 2026-11-27: a
 // nearly full bag waited for the pet's bag to fill too). It:
-// sells what is not kept (outfit.ts junkNow, clearOut), repairs, tops up
+// sells what is not kept (outfit.ts junkNow), repairs, tops up
 // the HP potions, buys gear upgrades, and walks back to its area. Fewer
 // than BAG_TRIP_MIN_SALE things to sell, or a trip that left the bag
 // nearly full, is said once and not walked again for BAG_TRIP_RETRY_MS.
@@ -1188,7 +1193,9 @@ export class Runtime {
 					this.defendPending = false;
 					this.startDefence( plan );
 				} else if ( plan && this.client.inWorld() && !this.client.isDead() ) {
+					const errandAt = this.task?.startedAt ?? Date.now();
 					this.task = { name: "walk back to the hunting area", startedAt: Date.now() };
+					await reverseToSpot( this.client, plan.center, errandAt );
 					const r = await this.walkToArea( plan );
 					if ( this.taskAborted ) return;
 					if ( r.attacked ) this.startDefence( plan );
@@ -2012,6 +2019,11 @@ export class Runtime {
 				bought.push( await buyMallItem( c, [ STOCK_RETURNS ] ) );
 			}
 			if ( !this.bagItem( DAMAGE_SCROLL ) ) bought.push( await buyMallItem( c, [ DAMAGE_SCROLL ] ) );
+			// Silk to spare: reverse returns back to the farm (reverse.ts).
+			const reverses = this.bagCount( REVERSE_SCROLL ) + premiumReverses( c );
+			if ( m.silk + m.earnedSilk >= STOCK_REVERSE_MIN_SILK && reverses < STOCK_REVERSE_KEEP ) {
+				bought.push( await buyMallItem( c, [ REVERSE_SCROLL ], STOCK_REVERSE_KEEP - reverses ) );
+			}
 		} catch {
 			// No silk, no offer, a full bag: what was bought stays bought.
 		} finally {
@@ -2288,7 +2300,7 @@ export class Runtime {
 		if ( free > BAG_TRIP_FREE || now < this.bagTripBlockedUntil ) return false;
 		const full = `${free} free${petFull ? ", pet bag full" : ""}`;
 		const build = savedBuild( this.deps.store, this.deps.character );
-		const clear = junkNow( c, build, true, true ).length + storeNow( c, build ).length;
+		const clear = junkNow( c, build, true ).length + storeNow( c, build ).length;
 		if ( clear < BAG_TRIP_MIN_SALE ) {
 			this.bagTripBlockedUntil = now + BAG_TRIP_RETRY_MS;
 			c.note(
@@ -2333,7 +2345,7 @@ export class Runtime {
 
 	The full bag's errand: at BAG_TRIP_SHOP (a return scroll first when
 	far, goToNpc), sell what is not kept from the bag and the pet's
-	(junkNow clearOut), repair, then the HP potions short of a hunt's worth
+	(junkNow), repair, then the HP potions short of a hunt's worth
 	(topUpStock) and the gear shops' upgrades (townOutfit). The walk back
 	is runTask's. A bag still nearly full is said, and no trip follows for
 	BAG_TRIP_RETRY_MS.
@@ -2345,7 +2357,11 @@ export class Runtime {
 		const why = ( error: unknown ) => error instanceof Error ? error.message : String( error );
 		await goToNpc( c, this.deps.nav, { name: BAG_TRIP_SHOP }, TRIP_TIMEOUT_MS, () => this.taskAborted );
 		await openShop( c );
-		const sold = await sellJunk( c, build, true, true );
+		// Wear what is better first: the sale takes every other piece.
+		for ( const note of await wearUpgrades( c, build, true, this.outfitFailed, () => this.taskAborted ) ) {
+			done.push( note );
+		}
+		const sold = await sellJunk( c, build, true );
 		done.push( sold.count ? `Sold ${sold.count} items for ${sold.gold} gold` : "Sold nothing" );
 		try {
 			const cost = await repairAll( c );

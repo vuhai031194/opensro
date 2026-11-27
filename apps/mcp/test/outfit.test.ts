@@ -12,8 +12,12 @@ bag slot. No game server needed.
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { HeadlessClient } from "../src/client";
-import { fitsBody, junkNow, petSupplies, storeNow, takeFromPet, unloadPet } from "../src/outfit";
+import { loadNames } from "../src/names";
+import { fitsBody, junkNow, petSupplies, sellJunk, storeNow, takeFromPet, unloadPet } from "../src/outfit";
 import { PICKUP_BAND } from "../src/pets";
 
 // typeFlags of plain rows: an expendable (not equipment) and a weapon.
@@ -44,18 +48,24 @@ cos-transfer moves the pet's row into the first free bag slot.
 */
 function scriptedOwner( bagSize: number, bag: ReturnType<typeof row>[], petBag: ReturnType<typeof row>[] ) {
 	const pet = { gid: 77, refObjId: 5, band: PICKUP_BAND, hp: 1, mp: 0, status: 20, dead: false, inventory: petBag };
-	const commands: { kind: string; source?: number; }[] = [];
+	const commands: { kind: string; source?: number; slot?: number; }[] = [];
 	const gameplay = {
 		inventory: [ ...bag ],
 		inventorySlotCount: 13 + bagSize,
 		inventoryPending: false,
 		notices: [],
+		progression: { gold: 0 },
+		shop: undefined as object | undefined,
 		cosRecords: [ pet ]
 	};
 	const client = {
 		gameplay,
-		command( command: { kind: string; source?: number; } ) {
+		command( command: { kind: string; source?: number; slot?: number; } ) {
 			commands.push( command );
+			if ( command.kind === "shop-sell" ) {
+				gameplay.inventory = gameplay.inventory.filter( i => i.slot !== command.slot );
+				gameplay.progression.gold += 10;
+			}
 			if ( command.kind === "cos-transfer" ) {
 				const item = pet.inventory.find( i => i.slot === command.source );
 				if ( !item ) return 0;
@@ -155,4 +165,32 @@ test("A full bag's trip stores the alchemy from both bags and sells the material
 		"ITEM_ETC_ARCHEMY_MAGICSTONE_STR_01",
 		"ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A_01"
 	] );
+});
+
+// Priced rows for the sale: itemdata columns codename 2, price 26.
+function loadPrices( codenames: readonly string[] ) {
+	const dir = mkdtempSync( join( tmpdir(), "sro-outfit-" ) );
+	const lines = codenames.map( ( codename, n ) => {
+		const columns = Array.from( { length: 40 }, () => "0" );
+		columns[1] = String( 5000 + n );
+		columns[2] = codename;
+		columns[26] = "120";
+		return columns.join( "\t" );
+	} );
+	writeFileSync( join( dir, "itemdata_5000.txt" ), `${lines.join( "\n" )}\n` );
+	loadNames( dir, "en" );
+}
+
+test("A town sale takes the pet's junk too, each piece through the bag", async () => {
+	const material = "ITEM_ETC_ARCHEMY_MATERIAL_CH_TIGER1";
+	loadPrices( [ material ] );
+	const { client, gameplay, pet, commands } = scriptedOwner( 3, [ row( 13, material, 5 ) ], [
+		row( 0, material, 2 ),
+		row( 1, "ITEM_ETC_HP_POTION_01", 30 )
+	] );
+	gameplay.shop = {};
+	assert.deepEqual( await sellJunk( client, undefined, true ), { count: 2, gold: 20 } );
+	assert.deepEqual( commands.map( c => c.kind ), [ "shop-sell", "cos-transfer", "shop-sell" ] );
+	assert.deepEqual( pet.inventory.map( i => i.codename ), [ "ITEM_ETC_HP_POTION_01" ] );
+	assert.deepEqual( gameplay.inventory, [] );
 });

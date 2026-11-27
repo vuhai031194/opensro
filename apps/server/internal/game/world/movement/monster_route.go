@@ -62,6 +62,19 @@ func (v *WaterValidator) PlanMonsterGlobalRoute(from, goal monster.Pose) *monste
 
 /*
 ================
+PlanMonsterRouteWithBudget
+
+LOCAL VSRO PATCH: the same search with the caller's budget, for the route
+helper (cmd/tools/sro-navquery), which tries a cheap search from both
+ends before the full one.
+================
+*/
+func (v *WaterValidator) PlanMonsterRouteWithBudget(from, goal monster.Pose, budget int) *monster.NavigationRoute {
+	return findMonsterRouteWithBudget(from, goal, v.probeMonsterRouteStep, budget)
+}
+
+/*
+================
 routeNode
 ================
 */

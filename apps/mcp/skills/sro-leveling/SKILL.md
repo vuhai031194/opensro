@@ -54,6 +54,9 @@ benchmark: tools/live/grind.mjs
 - The hunt widens its own search when monsters are few: "Few monsters here: widening the search to radius R"
   (up to 100), and narrows again with "Monsters are plentiful again". Leave it; do not restart the hunt
   with a bigger radius yourself.
+- While the runtime walks ("walk to the hunting area", "walk back to the hunting area"), only `sro_wait`:
+  a walk from town takes up to 4 minutes. Never stop it to walk by hand with `sro_move` unless a `stuck`
+  event or a task-failed says so (playtest: a cancelled walk was redone by hand to a wrong point).
 - A fight on the way to the area ("fighting back on the way to the hunting area") is not the hunt: the
   walk goes on by itself once the attackers are dead.
 - Watch with `sro_wait` 45 s. On `level-up`: `sro_build action=apply`, then `sro_guide topic=hunt`; when

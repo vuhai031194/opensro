@@ -17,12 +17,12 @@ benchmark: tools/live/wave1.mjs
 | Kind | Examples | Do |
 | --- | --- | --- |
 | Use | potions, scrolls, arrows, gear you wear or will wear soon | keep in the bag |
-| Sell | gear that is not an upgrade (blue too), other weapons' ammunition, alchemy materials | the full-bag trip sells them by itself |
-| Store | alchemy stones, tablets, powder, elixirs, rare or plussed gear that is no upgrade (owner: kept in storage, never left in the bags) | the full-bag trip stores them by itself |
+| Sell | every normal piece of gear not worn now (plussed, blue and for-later ones too), other weapons' ammunition, alchemy materials | the full-bag trip sells them, the pet's too |
+| Store | seal gear (Star, Moon, Sun) not worn now, alchemy stones, tablets, powder, elixirs (owner: kept in storage, never left in the bags) | the full-bag trip stores them by itself |
 | Leave | nothing that sells: when the bag and the pet bag fill, go to town, sell and repair, then hunt on | sro-town-trip |
 
-Never sell or drop rare goods (rare or plussed gear, elixirs) on your own; ask the player. Blue gear that
-is not an upgrade is sold on the full-bag trip (owner's rule: a full bag goes to town to sell).
+Owner's rule (2026-11-28): the only gear worth keeping is Seal of Star, Moon or Sun. Do not sell seal gear or
+elixirs by hand; never keep normal gear "for later".
 
 ## Keep space
 

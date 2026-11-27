@@ -545,3 +545,13 @@ test("the AI's pickup list narrows the window's pet filter while it plays, and o
 	copilot.setEnabled( false );
 	assert.equal( copilot.experimentalChange(), player );
 });
+
+test("A watched AI may read a reverse return scroll to its last recall or death point only", async () => {
+	const { copilotCommand } = await import( sourceFileUrl( "src/engine/runtime/copilot/copilot-commands.ts" ).href );
+	assert.deepEqual( copilotCommand( { kind: "item-use", slot: 20, reverseChoice: 2 }, null ), {
+		kind: "item-use",
+		slot: 20,
+		reverseChoice: 2
+	} );
+	assert.equal( copilotCommand( { kind: "item-use", slot: 20, reverseChoice: 4 }, null ), null );
+});

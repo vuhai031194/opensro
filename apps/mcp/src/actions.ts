@@ -11,6 +11,7 @@ message the model can read.
 
 ===========================================================================
 */
+import { noteRecall } from "./reverse";
 import type { HeadlessClient, TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { closeNpc, type NavQuery, walkTo } from "./nav";
@@ -396,6 +397,7 @@ export async function recallToTown( c: HeadlessClient ): Promise<boolean> {
 		const scroll = scrolls.find( i => i.codename === INSTANT_RETURN ) ?? scrolls[0];
 		if ( !scroll ) return false;
 		await standDown( c );
+		const from = c.localPosition()?.point;
 		const before = c.travelState().revision, seq = c.lastEventSeq();
 		const refused = () =>
 			c.eventsSince( seq ).some( e => e.kind === "refused" && /Inventory rejected|Item use/.test( e.text ) );
@@ -408,7 +410,10 @@ export async function recallToTown( c: HeadlessClient ): Promise<boolean> {
 			RECALL_WAIT_MS
 		);
 		if ( c.isDead() ) return false;
-		if ( !refused() ) return arrived;
+		if ( !refused() ) {
+			if ( arrived && from ) noteRecall( c, from );
+			return arrived;
+		}
 	}
 	c.note( "task", "The return scroll was refused; walking instead" );
 	return false;

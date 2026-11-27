@@ -36,11 +36,18 @@ holds: "Bag full (2 free): going to town to sell and repair" (", pet bag full" w
 the task "bag full: sell and repair" - Blacksmith (a return scroll when far), sell from the bag and the pet
 bag, repair all, top up HP potions, gear-shop upgrades once a level, and back to the same hunt. It ends with
 "Sold N items for G gold; repaired for R gold; ...; back to (x, y)". Do not start a second trip meanwhile:
-`sro_wait` until task-done. It sells gear that is not an upgrade (blue too), other weapons' ammunition and
-alchemy materials, then walks to the Storage-keeper and stores the alchemy (stones, tablets, lucky powder,
-elixirs) and rare or plussed gear that is no upgrade, from both bags ("stored N items"). It keeps mall and
-rented gear, upgrades, potions, cures, scrolls, quest items and summoners. "Bag full ... with nothing to sell
-or store" or "The bag is still nearly full": what is left is in use.
+`sro_wait` until task-done. It wears what is better first, then sells every other normal piece of gear (plussed, blue and for-later too),
+other weapons' ammunition and alchemy materials - the pet's items too, moved into the bag one by one - then
+walks to the Storage-keeper and stores the alchemy (stones, tablets, lucky powder, elixirs) and seal gear
+(Star, Moon, Sun) ("stored N items"). It keeps mall, event and rented gear, potions, cures, scrolls, quest
+items and summoners. "Bag full ... with nothing to sell or store" or "The bag is still nearly full": what is
+left is in use.
+
+## Back to the farm by reverse return
+
+With silk to spare (1,000 or more) the hunt keeps up to 5 Reverse Return Scrolls from the Item Mall. A town
+errand that read a return scroll at the farm ends with "Reverse return ... back to the hunting spot" instead of
+the walk (the premium package's daily uses go first). Nothing to do by hand.
 
 ## In town, in this order
 

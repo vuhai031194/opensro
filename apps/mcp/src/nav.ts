@@ -65,7 +65,8 @@ const NPC_NUDGES = [ 3, 4.5 ];
 // server: every longer click stopped at exactly 250 region units), so a
 // leg is walked as clicks a little shorter than that.
 const MAX_CLICK = 22;
-const QUERY_TIMEOUT_MS = 15000;
+// A hard route searches from both ends and in full: about 25 s at worst.
+const QUERY_TIMEOUT_MS = 30000;
 const NAV_DEBUG = process.env.SRO_MCP_NAV_DEBUG === "1";
 
 function trace( ...words: unknown[] ) {
@@ -461,7 +462,14 @@ async function walkSegments(
 			}
 			if ( t >= 1 ) aim = leg;
 		}
-		if ( await walkLeg( c, aim, deadline ) ) continue;
+		if ( await walkLeg( c, aim, deadline ) ) {
+			// The leg's own end was clicked and reached: where it lies on an
+			// NPC the click stops beside it (clickable), farther than ARRIVE,
+			// and clicking again went on until the walk read as stuck
+			// (playtest, 2026-11-28).
+			if ( aim === leg ) return true;
+			continue;
+		}
 		const now = c.localPosition();
 		if ( !now ) return false;
 		const after = Math.hypot( end.x - now.point.x, end.y - now.point.y );

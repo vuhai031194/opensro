@@ -340,26 +340,23 @@ export function candidateKey( x: Candidate ): string {
 ================
 sellable
 
-Gear worth nothing to this character: equipment (no ammunition, no job
-suit) that is plain (no blue option, not rare, not plussed, not a mall
-or rented row), that the shop pays for, and that would not beat the worn
-piece even once the character can wear it. Everything else stays: quest
-items, elixirs, stones, potions, scrolls, arrows, pet items. clearOut (a
-full bag's town trip, owner 2026-11-27: "đầy thùng đồ thì về thành bán
-đồ") sells blue-option gear too: only rare, plussed, mall and rented
-pieces and upgrades stay.
+Normal gear the character will not wear now: every piece of equipment (no
+ammunition, no job suit) that the shop pays for and that is not the better
+piece for a socket right now. Owner, 2026-11-28: keep only seal gear
+(Star, Moon, Sun: the _RARE rows); plussed, blue and for-later pieces go.
+Mall, event and rented rows are never sold.
 ================
 */
-function sellable( j: Judge, item: InventoryItem, clearOut = false ): boolean {
+function sellable( j: Judge, item: InventoryItem ): boolean {
 	const socket = equipmentSocket( item.typeFlags );
 	if ( socket === null || socket === 8 ) return false;
 	if ( socket === 7 && ((item.typeFlags >>> 5) & 3) === 3 ) return false;
-	if ( (item.magic.length && !clearOut) || item.plus > 0 || item.rentExpiresUnixMs !== undefined ) return false;
+	if ( item.rentExpiresUnixMs !== undefined ) return false;
 	const codename = item.codename ?? codenameForRef( item.refObjId ) ?? "";
 	if ( !codename || /_RARE|_MALL_|_EVENT/.test( codename ) ) return false;
 	if ( !(priceForCodename( codename ) ?? 0) ) return false;
 	if ( gearScore( item, j.style ) === undefined ) return false;
-	return !findUpgrades( j.worn, [ item ], j.style, j.fits, j.kinds ).length;
+	return !findUpgrades( j.worn, [ item ], j.style, j.wearable, j.kinds ).length;
 }
 
 export interface Junk {
@@ -372,18 +369,18 @@ export interface Junk {
 junkNow
 
 What the shop may have: the bag's junk (sellable, otherJunk) and, with
-pets, the pick-up pets' bags'. clearOut as in sellable.
+pets, the pick-up pets' bags'.
 ================
 */
-export function junkNow( c: HeadlessClient, build: SavedBuild | undefined, pets: boolean, clearOut = false ): Junk[] {
+export function junkNow( c: HeadlessClient, build: SavedBuild | undefined, pets: boolean ): Junk[] {
 	const j = judge( c, build ), ctx = lootContext( c, build );
 	const out: Junk[] = (c.gameplay?.inventory ?? [])
-		.filter( item => item.slot >= BAG_FIRST_SLOT && (sellable( j, item, clearOut ) || otherJunk( item, ctx )) )
+		.filter( item => item.slot >= BAG_FIRST_SLOT && (sellable( j, item ) || otherJunk( item, ctx )) )
 		.map( item => ({ item }) );
 	if ( pets ) {
 		for ( const pet of ownPets( c ) ) {
 			for ( const item of pet.inventory ?? [] ) {
-				if ( sellable( j, item, clearOut ) || otherJunk( item, ctx ) ) out.push( { item, pet } );
+				if ( sellable( j, item ) || otherJunk( item, ctx ) ) out.push( { item, pet } );
 			}
 		}
 	}
@@ -415,7 +412,7 @@ function otherJunk( item: InventoryItem, ctx: LootContext ): boolean {
 storable
 
 What a full bag's trip puts in the account storage: the alchemy
-(storeInWarehouse), and rare or plussed gear that is no upgrade.
+(storeInWarehouse), and seal gear (_RARE) the character will not wear now.
 ================
 */
 function storable( j: Judge, item: InventoryItem ): boolean {
@@ -423,8 +420,8 @@ function storable( j: Judge, item: InventoryItem ): boolean {
 	if ( storeInWarehouse( codename ) ) return true;
 	const socket = equipmentSocket( item.typeFlags );
 	if ( socket === null || socket === 8 || (socket === 7 && ((item.typeFlags >>> 5) & 3) === 3) ) return false;
-	if ( item.rentExpiresUnixMs !== undefined || (!item.plus && !/_RARE/.test( codename )) ) return false;
-	return !findUpgrades( j.worn, [ item ], j.style, j.fits, j.kinds ).length;
+	if ( item.rentExpiresUnixMs !== undefined || !/_RARE/.test( codename ) ) return false;
+	return !findUpgrades( j.worn, [ item ], j.style, j.wearable, j.kinds ).length;
 }
 
 /*
@@ -632,45 +629,43 @@ export async function unloadPet(
 ================
 sellJunk
 
-At the open shop: sell junkNow's items, the pets' straight from their
-bags (the shop's pet sale). The count and the gold earned. clearOut as in
-sellable.
+At the open shop: sell junkNow's bag items, then, with pets, each of the
+pick-up pets' items after moving it into the bag - the shop takes nothing
+straight from a pet ("You cannot trade items in the pet inventory directly
+with stores", live 2026-11-27). The count and the gold earned.
 ================
 */
 export async function sellJunk(
 	c: HeadlessClient,
 	build: SavedBuild | undefined,
-	pets: boolean,
-	clearOut = false
+	pets: boolean
 ): Promise<{ count: number; gold: number; }> {
 	let count = 0, gold = 0;
-	for ( const junk of junkNow( c, build, pets, clearOut ) ) {
+	for ( const junk of junkNow( c, build, false ) ) {
 		if ( !c.gameplay?.shop ) break;
 		try {
-			if ( junk.pet ) {
-				if ( !await c.sleepUntil( () => !c.gameplay?.inventoryPending, MOVE_WAIT_MS ) ) break;
-				const before = Number( c.gameplay?.progression?.gold ?? 0 );
-				c.command( {
-					kind: "cos-shop-sell",
-					gid: junk.pet.gid,
-					slot: junk.item.slot,
-					quantity: junk.item.quantity
-				} );
-				const paid = await c.sleepUntil(
-					() => Number( c.gameplay?.progression?.gold ?? 0 ) !== before || !!c.gameplay?.shop?.error,
-					SALE_WAIT_MS
-				);
-				const still = ownPets( c ).find( p => p.gid === junk.pet!.gid )?.inventory?.some( i =>
-					i.slot === junk.item.slot && i.refObjId === junk.item.refObjId
-				);
-				if ( !paid || c.gameplay?.shop?.error || still ) break;
-				gold += Number( c.gameplay?.progression?.gold ?? 0 ) - before;
-			} else {
-				gold += (await sell( c, junk.item.slot, junk.item.quantity )).earned;
-			}
+			gold += (await sell( c, junk.item.slot, junk.item.quantity )).earned;
 			count++;
 		} catch {
 			break;
+		}
+	}
+	// A pet item that would not move or sell is left and not tried again.
+	const stuck = new Set<string>();
+	while ( pets && c.gameplay?.shop ) {
+		const next = junkNow( c, build, true ).find( x =>
+			x.pet && !stuck.has( `${x.pet.gid}:${x.item.slot}:${x.item.refObjId}` )
+		);
+		if ( !next?.pet ) break;
+		stuck.add( `${next.pet.gid}:${next.item.slot}:${next.item.refObjId}` );
+		if ( !await c.sleepUntil( () => !c.gameplay?.inventoryPending, MOVE_WAIT_MS ) ) break;
+		const slot = await takeFromPet( c, next.pet, next.item );
+		if ( slot === undefined ) continue;
+		try {
+			gold += (await sell( c, slot, next.item.quantity )).earned;
+			count++;
+		} catch {
+			continue;
 		}
 	}
 	return { count, gold };
