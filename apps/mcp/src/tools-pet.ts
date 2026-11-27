@@ -86,7 +86,9 @@ export function registerPetTools( ctx: Ctx ) {
 				action: z.enum( [ "status", "summon", "pickup", "dismiss", "renew" ] ).default( "status" ),
 				on: z.boolean().default( true ).describe( "pickup: on or off" ),
 				gold: z.boolean().default( true ),
-				equipment: z.boolean().default( true ),
+				equipment: z.boolean().default( true ).describe(
+					"Gear drops too: on by default; a full bag's town trip sells what the build does not use"
+				),
 				other: z.boolean().default( true ),
 				ownerless: z.boolean().default( true ).describe( "Also take drops nobody owns any more" )
 			}
@@ -120,6 +122,8 @@ ${petStatus( c )}` ) :
 			if ( a.action === "pickup" ) {
 				if ( !pet ) return fail( "No pick-up pet is out. sro_pet action=summon first." );
 				const done = await setPickup( c, pet, a.on, choice );
+				// The model's own choice: the runtime leaves this pet's mode alone.
+				ctx.session.runtime?.petPickupChosen( pet.gid );
 				return done ? ok( petStatus( c ) ) : fail( "The pet did not take the order (too far away?)." );
 			}
 			if ( a.action === "dismiss" ) {

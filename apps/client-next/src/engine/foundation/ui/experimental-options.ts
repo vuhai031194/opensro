@@ -705,6 +705,10 @@ export interface ExperimentalGameplay {
 	// The pickup pet filter's kind mask (ground-item's PICKUP_KIND bits);
 	// undefined while the filter row is off, which is the native loop.
 	readonly petPickupKinds?: number;
+	// Port-only (#841): single item types the pet filter also admits
+	// (ground-item's pickupTypeKey). No window row sets it: the AI player
+	// (apps/mcp) sends its owner's pickup list. Undefined adds none.
+	readonly petPickupTypes?: readonly number[];
 }
 
 /*

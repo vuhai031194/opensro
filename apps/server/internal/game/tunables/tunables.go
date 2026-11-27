@@ -105,6 +105,9 @@ const (
 	// (game/action jobscrolls.go).
 	JobBlockResurrectionScroll  = "job_block_resurrection_scroll"
 	JobBlockReverseReturnScroll = "job_block_reverse_return_scroll"
+	// NoItemTransfer is 1 (on) or 0 (native): no item or gold changes
+	// hands between players (game/action itemtransfer.go).
+	NoItemTransfer = "no_item_transfer"
 )
 
 /*
@@ -253,6 +256,14 @@ var Registry = []Setting{
 		Max: 1, Allowed: []float64{0, 1}, Step: 1, Class: Live, Group: "Job",
 		Label: "No reverse return scroll in a job suit", Unit: "switch",
 		Help: "1 refuses reverse return scrolls (bag, teleport gate or premium limited use) while a job suit is worn; 0 is native."},
+	// Owner, 2026-11-27 (port-only, not native): no item or gold changes
+	// hands between players - no trade, no stall, no guild warehouse, and
+	// nothing dropped on the ground; NPC shops still buy. A switch read at
+	// each request, so the staff console turns it on or off live.
+	{Key: NoItemTransfer, Env: "SRO_NO_ITEM_TRANSFER", Kind: Int, Default: 0, Min: 0, Max: 1,
+		Allowed: []float64{0, 1}, Step: 1, Class: Live, Group: "Items", Label: "No item transfer between players",
+		Unit: "switch",
+		Help: "1 refuses trades, stalls, the guild warehouse and dropping items or gold on the ground; selling to NPC shops and the account storage stay. 0 is native."},
 }
 
 /*

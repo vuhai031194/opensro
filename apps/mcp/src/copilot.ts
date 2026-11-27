@@ -81,6 +81,8 @@ const NEWS_KINDS: ReadonlySet<string> = new Set( [
 	"revived",
 	"hunt",
 	"hunt-stopped",
+	"unique-spawn",
+	"unique-killed",
 	"rule",
 	"no-potion"
 ] );

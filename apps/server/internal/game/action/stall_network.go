@@ -208,6 +208,10 @@ func (rt *Runtime) HandleStallNetworkBuy(division string, c *enterworld.Characte
 	unlock := rt.lockDivision(division)
 	defer unlock()
 	refuse := func(code uint8) OpResult { return stallAnswer(wire.OpStallNetworkBought, code) }
+	// Port-only: no stall sales while SRO_NO_ITEM_TRANSFER is on (itemtransfer.go).
+	if itemTransferBlocked() {
+		return refuse(wire.StallErrMarketClosed)
+	}
 	if !rt.inTown(division, c) {
 		return refuse(wire.StallErrNetworkTown)
 	}

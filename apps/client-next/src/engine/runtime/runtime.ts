@@ -412,7 +412,10 @@ export function startRuntime(
 			if ( event.kind === "experimental-preferences" ) {
 				renderer.experimentalVideo( experimentalVideo( event.value ) );
 				assets.hdTextures( event.value.hdTextures );
-				simulation.session( { kind: "experimental-gameplay", value: experimentalGameplay( event.value ) } );
+				simulation.session( {
+					kind: "experimental-gameplay",
+					value: copilot.experimental( experimentalGameplay( event.value ) )
+				} );
 				copilot.setEnabled( event.value.aiCopilot );
 			}
 			if ( event.kind === "audio-preferences" ) audio.options( event.value );
@@ -1514,6 +1517,8 @@ export function startRuntime(
 				else if ( copilotAction?.kind === "pair" ) copilot.pair( copilotAction.code );
 				else if ( copilotAction?.kind === "unpair" ) copilot.unpair();
 				for ( const command of copilot.frame( now ) ) simulation.session( { kind: "gameplay", command } );
+				const copilotSlice = copilot.experimentalChange();
+				if ( copilotSlice ) simulation.session( { kind: "experimental-gameplay", value: copilotSlice } );
 				platform.presentCopilot( copilot.view() );
 				markStage( "ui" );
 				renderer.setDamageText( characters.damageText() );

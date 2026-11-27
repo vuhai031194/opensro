@@ -17,23 +17,28 @@ benchmark: tools/live/wave1.mjs
 | Kind | Examples | Do |
 | --- | --- | --- |
 | Use | potions, scrolls, arrows, gear you wear or will wear soon | keep in the bag |
-| Sell | white gear below your degree, plain drops, quest leftovers | sell on the next town trip |
-| Store | blue (magic) gear, elixirs, stones, event items, gear for later or for another character | `sro_storage action=deposit` |
-| Leave | when the pet bag and your bag are both near full | turn off pickup of that kind |
+| Sell | gear that is not an upgrade (blue too), other weapons' ammunition, alchemy materials | the full-bag trip sells them by itself |
+| Store | rare, plussed or mall gear, elixirs, event items, gear for later or for another character | `sro_storage action=deposit` |
+| Leave | nothing that sells: when the bag and the pet bag fill, go to town, sell and repair, then hunt on | sro-town-trip |
 
-Never sell or drop rare goods (blue items, elixirs, stones) on your own; ask the player.
+Never sell or drop rare goods (rare or plussed gear, elixirs) on your own; ask the player. Blue gear that
+is not an upgrade is sold on the full-bag trip (owner's rule: a full bag goes to town to sell).
 
 ## Keep space
 
-- Under 5 free slots: next town trip sells and stores (sro-town-trip).
+- Under 5 free slots: next town trip sells and stores (sro-town-trip). When the bag and the pet bag are
+  both full, the hunt goes by itself: town, sell, repair, top up potions, then back to the same hunt
+  ("Bag full ...: going to town to sell and repair"; owner's rule).
 - `sro_command {"kind":"inventory-sort"}` tidies the bag.
 - `sro_guide topic=gear` first: a drop may be an upgrade to wear, not to sell.
 
 ## Pickup
 
-- With a pick-up pet: `sro_pet action=pickup equipment=false` stops picking up white gear at high level;
-  gold and other goods keep coming.
-- Without a pet: the hunt loots (`loot=true`); hunt with `loot=false` when the bag is nearly full.
+- Owner's list (2026-11-27), for the pet and the character: gold, gear, herbs (HP, MP, all-round
+  potions), elixirs, and the worn bow's or crossbow's ammunition; nothing else is picked up. Gear sells
+  in town and is worn at once when it beats the worn piece. Turn gear off with
+  `sro_pet action=pickup equipment=false` only when the player asks.
+- Without a pet: the hunt loots the same list (`loot=true`), plus a held quest's own drops.
 
 ## Storage
 

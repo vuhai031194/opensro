@@ -20,6 +20,7 @@ wearable gear, and 100k gold unspent.
 */
 import type { CosRecord, InventoryItem } from "@/engine/contracts/gameplay";
 import { equipmentSocket, itemActivation } from "@/engine/foundation/gameplay/item-activation";
+import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { itemEquipmentOverlay } from "@/engine/foundation/ui/item-equipment-overlay";
 import { BAG_FIRST_SLOT, buy, freeBagSlots, POTION_KINDS, sell } from "./actions";
 import type { HeadlessClient } from "./client";
@@ -28,6 +29,7 @@ import {
 	degreeOf,
 	findUpgrades,
 	gearScore,
+	shieldFits,
 	type StatStyleLike,
 	type Upgrade,
 	WEAPON_KINDS,
@@ -35,6 +37,7 @@ import {
 } from "./gear";
 import type { SavedBuild } from "./guide";
 import { codenameForRef, masteryName, nameForCodename, nameForRef, priceForCodename, text } from "./names";
+import { AMMO_CODENAMES, clearOutJunk, type LootContext, lootJunk } from "./loot";
 import { ownPets } from "./pets";
 import { parseRefusal } from "./refusals";
 
@@ -56,6 +59,10 @@ const PET_UNLOAD_FREE = 2;
 // gender, 0x2f the other race): the item's row is never bought or worn
 // again in this process, which plays one character (noteRefusal).
 const FOR_GOOD_REFUSALS: ReadonlySet<number> = new Set( [ 0x16, 0x2f ] );
+// Body armour classes by their low bits (1 clothes, 2 light, 3 heavy), as
+// loot.ts names them.
+const ARMOUR_NAMES: Readonly<Record<number, string>> = { 1: "clothes", 2: "light", 3: "heavy" };
+const WEAPON_SOCKET = 6;
 const refusedForGood = new Set<number>();
 
 // ============================================================================
@@ -231,6 +238,34 @@ function noteRefusal( refObjId: number, text: string | undefined ) {
 	if ( r?.family === "inventory" && FOR_GOOD_REFUSALS.has( r.code ) ) refusedForGood.add( refObjId );
 }
 
+/*
+================
+lootContext
+
+What loot.ts judges a drop by, read from the character now: the worn
+weapon's ammunition, the potions held, the race, gender and armour class,
+and the build's weapons (the worn weapon's kind without a build).
+================
+*/
+export function lootContext( c: HeadlessClient, build: SavedBuild | undefined ): LootContext {
+	const g = c.gameplay, inventory = g?.inventory ?? [];
+	const j = judge( c, build );
+	const wornWeapon = inventory.find( i => i.slot === WEAPON_SOCKET );
+	const wornKind = wornWeapon ? weaponKind( wornWeapon ) : undefined;
+	const weapons = j.kinds?.length ? j.kinds : wornKind !== undefined ? [ wornKind ] : undefined;
+	const cls = wornClass( j.worn );
+	const country = g?.guide?.country, sex = g?.localSex;
+	return {
+		ammo: AMMO_CODENAMES[equippedWeaponKind( inventory )],
+		race: country === 0 ? "CH" : country === 1 ? "EU" : undefined,
+		sex: sex === 1 ? "M" : sex === 0 ? "W" : undefined,
+		armour: cls === undefined ? undefined : ARMOUR_NAMES[cls & 7],
+		weapons,
+		shield: shieldFits( wornKind, j.kinds ),
+		level: g?.progression?.level ?? 1
+	};
+}
+
 export interface Candidate {
 	readonly upgrade: Upgrade;
 	// Set when the item sits in this pick-up pet's bag.
@@ -284,14 +319,17 @@ Gear worth nothing to this character: equipment (no ammunition, no job
 suit) that is plain (no blue option, not rare, not plussed, not a mall
 or rented row), that the shop pays for, and that would not beat the worn
 piece even once the character can wear it. Everything else stays: quest
-items, elixirs, stones, potions, scrolls, arrows, pet items.
+items, elixirs, stones, potions, scrolls, arrows, pet items. clearOut (a
+full bag's town trip, owner 2026-11-27: "đầy thùng đồ thì về thành bán
+đồ") sells blue-option gear too: only rare, plussed, mall and rented
+pieces and upgrades stay.
 ================
 */
-function sellable( j: Judge, item: InventoryItem ): boolean {
+function sellable( j: Judge, item: InventoryItem, clearOut = false ): boolean {
 	const socket = equipmentSocket( item.typeFlags );
 	if ( socket === null || socket === 8 ) return false;
 	if ( socket === 7 && ((item.typeFlags >>> 5) & 3) === 3 ) return false;
-	if ( item.magic.length || item.plus > 0 || item.rentExpiresUnixMs !== undefined ) return false;
+	if ( (item.magic.length && !clearOut) || item.plus > 0 || item.rentExpiresUnixMs !== undefined ) return false;
 	const codename = item.codename ?? codenameForRef( item.refObjId ) ?? "";
 	if ( !codename || /_RARE|_MALL_|_EVENT/.test( codename ) ) return false;
 	if ( !(priceForCodename( codename ) ?? 0) ) return false;
@@ -304,19 +342,49 @@ export interface Junk {
 	readonly pet?: CosRecord;
 }
 
-export function junkNow( c: HeadlessClient, build: SavedBuild | undefined, pets: boolean ): Junk[] {
-	const j = judge( c, build );
+/*
+================
+junkNow
+
+What the shop may have: the bag's junk (sellable, otherJunk) and, with
+pets, the pick-up pets' bags'. clearOut as in sellable.
+================
+*/
+export function junkNow( c: HeadlessClient, build: SavedBuild | undefined, pets: boolean, clearOut = false ): Junk[] {
+	const j = judge( c, build ), ctx = lootContext( c, build );
 	const out: Junk[] = (c.gameplay?.inventory ?? [])
-		.filter( item => item.slot >= BAG_FIRST_SLOT && sellable( j, item ) )
+		.filter( item =>
+			item.slot >= BAG_FIRST_SLOT && (sellable( j, item, clearOut ) || otherJunk( item, ctx, clearOut ))
+		)
 		.map( item => ({ item }) );
 	if ( pets ) {
 		for ( const pet of ownPets( c ) ) {
 			for ( const item of pet.inventory ?? [] ) {
-				if ( sellable( j, item ) ) out.push( { item, pet } );
+				if ( sellable( j, item, clearOut ) || otherJunk( item, ctx, clearOut ) ) out.push( { item, pet } );
 			}
 		}
 	}
 	return out;
+}
+
+/*
+================
+otherJunk
+
+Junk that is not gear (loot.ts lootJunk): ammunition for another weapon
+and alchemy materials; with clearOut (a full bag's trip) also the
+alchemy that is no elixir (loot.ts clearOutJunk). Herbs and cures are
+kept (owner, 2026-11-27: herbs are on the pickup list); anything the shop
+pays nothing for is kept.
+================
+*/
+function otherJunk( item: InventoryItem, ctx: LootContext, clearOut: boolean ): boolean {
+	// Ammunition rides in the shield socket's slot but is no gear.
+	const socket = equipmentSocket( item.typeFlags );
+	if ( socket !== null && !(socket === 7 && ((item.typeFlags >>> 5) & 3) === 3) ) return false;
+	const codename = item.codename ?? codenameForRef( item.refObjId ) ?? "";
+	if ( !codename || !(priceForCodename( codename ) ?? 0) ) return false;
+	return !!lootJunk( codename, ctx ) || (clearOut && clearOutJunk( codename ));
 }
 
 // ============================================================================
@@ -422,13 +490,20 @@ petSupplies
 The potions, arrows and scrolls in the pick-up pets' bags.
 ================
 */
-export function petSupplies( c: HeadlessClient ): { pet: CosRecord; item: InventoryItem; }[] {
+export function petSupplies(
+	c: HeadlessClient,
+	build?: SavedBuild
+): { pet: CosRecord; item: InventoryItem; }[] {
 	const potion = ( codename: string ) => Object.values( POTION_KINDS ).some( p => p.test( codename ) );
+	// Only what the character uses (loot.ts): no bolts beside a bow, no
+	// herbs while a mall potion bag drinks for it (owner, 2026-11-27: the
+	// bag filled with what the pet handed over).
+	const ctx = lootContext( c, build );
 	return ownPets( c ).flatMap( pet =>
 		(pet.inventory ?? [])
 			.filter( item => {
 				const codename = item.codename ?? codenameForRef( item.refObjId ) ?? "";
-				return potion( codename ) || PET_SUPPLIES.test( codename );
+				return (potion( codename ) || PET_SUPPLIES.test( codename )) && !lootJunk( codename, ctx );
 			} )
 			.map( item => ({ pet, item }) )
 	);
@@ -442,9 +517,13 @@ petSupplies into the character's bag while it keeps PET_UNLOAD_FREE
 slots free. The notes.
 ================
 */
-export async function unloadPet( c: HeadlessClient, stop: () => boolean = () => false ): Promise<string[]> {
+export async function unloadPet(
+	c: HeadlessClient,
+	stop: () => boolean = () => false,
+	build?: SavedBuild
+): Promise<string[]> {
 	const notes: string[] = [];
-	for ( const { pet, item } of petSupplies( c ) ) {
+	for ( const { pet, item } of petSupplies( c, build ) ) {
 		if ( stop() || (freeBagSlots( c ) ?? 0) <= PET_UNLOAD_FREE ) break;
 		if ( await takeFromPet( c, pet, item ) === undefined ) break;
 		notes.push( `Took ${item.quantity} x ${itemLabel( item )} from the pet bag` );
@@ -457,16 +536,18 @@ export async function unloadPet( c: HeadlessClient, stop: () => boolean = () => 
 sellJunk
 
 At the open shop: sell junkNow's items, the pets' straight from their
-bags (the shop's pet sale). The count and the gold earned.
+bags (the shop's pet sale). The count and the gold earned. clearOut as in
+sellable.
 ================
 */
 export async function sellJunk(
 	c: HeadlessClient,
 	build: SavedBuild | undefined,
-	pets: boolean
+	pets: boolean,
+	clearOut = false
 ): Promise<{ count: number; gold: number; }> {
 	let count = 0, gold = 0;
-	for ( const junk of junkNow( c, build, pets ) ) {
+	for ( const junk of junkNow( c, build, pets, clearOut ) ) {
 		if ( !c.gameplay?.shop ) break;
 		try {
 			if ( junk.pet ) {

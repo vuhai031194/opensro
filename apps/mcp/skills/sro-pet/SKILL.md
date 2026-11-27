@@ -25,19 +25,26 @@ items into the pet's bag. It never hungers and monsters ignore it. It needs leve
 
 ## Summon and keep it working
 
-- `sro_pet action=summon` brings it out and turns pickup on (gold, equipment, other). The game refuses a summon
+- `sro_pet action=summon` brings it out and turns pickup on. The owner's list (2026-11-27), for the pet and
+  the character alike: gold, gear, herbs (HP, MP and all-round potions), elixirs, and the worn bow's or
+  crossbow's ammunition - nothing else (no cures, lucky powder, stones or tablets). An older pet is switched
+  to it once by itself ("The pet now picks up gold, gear, herbs, elixirs and the worn bow's ammunition").
+  The game refuses a summon
   for 20 s after the last hit; the tool keeps trying across that window, so call it right after `sro_hunt_stop`.
   If it still fails, a monster is still on you: finish it or step away, then summon.
 - The pet comes back by itself after a teleport, death or new login; check `sro_pet` at session start.
 - With the pet out and pickup on, the hunt leaves the pet's drops (gold too, when its mode takes gold) to the
   pet by itself; `loot=false` is no longer needed.
-- Pickup choices: `sro_pet action=pickup equipment=false` if the player does not want white gear.
+- Pickup choices: `sro_pet action=pickup equipment=false` only when the player asks to leave gear on the
+  ground; a mode you set yourself is left alone afterwards.
+- Gear the pet brings in is checked between fights and worn at once when it fits the build and beats the
+  worn piece ("Wore ..."); the rest sells on the full-bag trip.
 
 ## Upkeep
 
 | Sign in `sro_pet` | Do |
 | --- | --- |
-| bag FULL or nearly full | sro-town-trip: sell what the pet carries |
+| bag FULL or nearly full | nothing: the hunt moves pet items into your bag ("The pet bag was full: took N items into the bag"), and when both are full it goes to town by itself (sro-town-trip) |
 | time left under 1 day | buy a pet extension ("Clock of Reincarnation") in the mall, then `sro_pet action=renew` |
 | pickup OFF | `sro_pet action=pickup` |
 | pet not out | `sro_pet action=summon` (not while fighting) |

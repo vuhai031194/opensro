@@ -18,12 +18,16 @@ benchmark: tools/live/grind.mjs
 
 0. Quests first (sro-quest): when a quest you hold names monsters in your level window, hunt at the spawn
    it names (`sro_hunt_start targets=[...]` there): the kills pay twice. Otherwise:
-1. Look at the status line "Farm spots for level L: ..." first: the runtime remembers where this character
-   killed fastest (kills a minute over the minutes hunted, deaths counted against it). A proven spot for your
-   level beats a fresh guess. Otherwise `sro_guide topic=hunt`: it ranks areas from the shard's spawn atlas
-   for your level and checks the route. Take the first area with a route unless `sro_notes` says it is bad.
-2. Monsters from level - 2 to level + 2 are the window; slightly above your level pays more EXP a kill.
-   The guide also weighs the walk to the nearest Herbalist (printed per area): every supply trip pays it.
+1. Monsters from level - 2 to level + 2 are the window; slightly above your level pays more EXP a kill,
+   and EXP falls off fast below it. `sro_guide topic=hunt` ranks areas from the shard's spawn atlas for
+   exactly this window and checks the route. Take the first area with a route unless `sro_notes` says it
+   is bad. The guide also weighs the walk to the nearest Herbalist (printed per area): every supply trip
+   pays it.
+2. The status line "Farm spots for level L: ..." lists where this character earned the most EXP a minute
+   lately ("N EXP/min, K kills/min, monsters Lv M over the last T min"). It leaves out spots whose monsters
+   are 3 or more levels below you. Prefer the guide's first area when its monsters are higher in the window;
+   never stay on a spot just because its kills a minute are high (playtest: a level 18-19 archer spent
+   2 hours on level 10-14 tigers, about 90 minutes a level).
 3. Tell the player the area, monster levels and walking time in one line.
 
 ## Prepare (before leaving town)
@@ -66,7 +70,9 @@ benchmark: tools/live/grind.mjs
 - The next area is far (over about 600 units) or across stronger monsters: `sro_hunt_stop` first and go
   by town (return scroll, then walk out from town), not straight across; walking a level-7 archer 840
   units east to Ma Bia with the hunt on ended in a death on the way.
-- Monsters are 2 or more levels below you (EXP falls off), or the guide ranks another area first.
+- Monsters are 2 or more levels below you (EXP falls off), or the guide ranks another area first. Check
+  this at every level-up: the window moves with you, and the area that fit at level 16 is 3-4 levels down
+  by level 19.
 - `sro_session_report` shows EXP/h in the last 15 minutes below 70% of what this area gave at first.
 - The hunt notes "Many targets here stand behind walls: move the hunt centre to open ground", or
   "Cannot attack due to an obstacle" keeps coming: the area is walled - temple and tomb courtyards,

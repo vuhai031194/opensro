@@ -16,7 +16,7 @@ import { MODE_GOLD, PICKUP_BAND, pickupOn } from "./pets";
 import type { HeadlessClient } from "./client";
 import { fail, fmtPoint, guard, ok, requireWorld, type Ctx } from "./context";
 import { direction, fromWorld } from "./geo";
-import { applyBuild, planFor, savedBuild, stepText } from "./growth";
+import { applyBuild, planFor, savedBuild, skillLabel, stepText, waitFor } from "./growth";
 import {
 	BUILDS,
 	buildByKey,
@@ -333,7 +333,25 @@ function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 	);
 	const steps = planFor( c, build );
 	if ( !steps.length ) {
-		lines.push( "Nothing to spend now: the next step needs more SP or a higher level (see sro_train)." );
+		lines.push(
+			"Nothing to spend now. The SP is saved on purpose, and the hunt spends it by itself once it is enough; do not spend it by hand with sro_train."
+		);
+		const wait = waitFor( c, build );
+		if ( wait.next ) {
+			const { mastery, skill, cost } = wait.next;
+			const goal = [
+				mastery ? `${masteryName( mastery.id )} to level ${mastery.toLevel}` : "",
+				skill ? `learn ${skillLabel( c, skill.id )} [${skill.what}] (id ${skill.id})` : ""
+			].filter( Boolean ).join( ", then " );
+			lines.push( `  - Saving for: ${goal}; SP ${p?.skillPoints ?? 0} of ${cost}.` );
+		}
+		if ( wait.held ) {
+			lines.push(
+				`  - ${
+					masteryName( wait.held.id )
+				} ${wait.held.toLevel} waits for character level ${wait.held.fromLevel}: from level 9 the build keeps every mastery at least 5 levels below the character.`
+			);
+		}
 	} else {
 		lines.push( "Next steps (sro_build action=apply does them):" );
 		for ( const s of steps ) lines.push( `  - ${stepText( c, s )}` );

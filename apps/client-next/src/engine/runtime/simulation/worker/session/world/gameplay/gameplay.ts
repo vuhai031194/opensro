@@ -1602,6 +1602,9 @@ fails; retry persistence without restoring stale slot occupancy.
 	// experimentalGameplay); undefined while the row is off, which leaves
 	// the native pickup loop untouched.
 	let petPickupKinds: number | undefined;
+	// Port-only (#841): the item types that filter also admits, as the AI
+	// player sends them (ExperimentalGameplay petPickupTypes).
+	let petPickupTypes: readonly number[] | undefined;
 	// Port-only (#3907): the Experimental "SRO Macro" row, and the macro
 	// auto-potion's row order (checkMacroPotion), auto-skill cursors
 	// (checkMacroSkill), and auto-hunt start clock (checkMacroHunt).
@@ -2283,6 +2286,7 @@ The Experimental window's gameplay rows (experimentalGameplay).
 			highlightEventNotices = value.highlightEventNotices !== false;
 			homingProjectiles = value.homingProjectiles === true;
 			petPickupKinds = value.petPickupKinds;
+			petPickupTypes = value.petPickupTypes;
 			sroMacroEnabled = value.sroMacro === true;
 		},
 		/*
@@ -6682,7 +6686,8 @@ before take assembles the presentation snapshot.
 					records: cosRecords.values(),
 					sharedOwners,
 					read: readEntity,
-					pickupKinds: petPickupKinds
+					pickupKinds: petPickupKinds,
+					pickupTypes: petPickupTypes
 				} )
 			) {
 				sendFrame( frame );

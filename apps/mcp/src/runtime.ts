@@ -45,14 +45,27 @@ import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { applyBuild, planFor, savedBuild } from "./growth";
 import { skillGearFits } from "./gear";
 import { buyMallItem, openMall } from "./mall";
-import { buyUpgrades, junkNow, petSupplies, sellJunk, unloadPet, upgradesNow, wearUpgrades } from "./outfit";
 import {
+	buyUpgrades,
+	junkNow,
+	petSupplies,
+	sellJunk,
+	takeFromPet,
+	unloadPet,
+	upgradesNow,
+	wearUpgrades
+} from "./outfit";
+import {
+	DEFAULT_PICKUP,
 	MODE_EQUIPMENT,
-	MODE_GOLD,
-	MODE_OTHER,
 	ownPets,
 	PET_SUMMON_LEVEL,
+	petBagFill,
+	pickupMode,
+	PICKUP_SHORT,
+	pickupOn,
 	petLoots,
+	setPickup,
 	summonerRefusal,
 	summoners,
 	summonPickupPet
@@ -71,6 +84,7 @@ import {
 	REFUSALS_TO_BENCH
 } from "./refusals";
 import { type FarmSpot, recordSpot, spotRate, spotsFor, spotText } from "./spots";
+import { AMMO_CODENAMES, pickupFilter, pickupWanted } from "./loot";
 import type { Playbook, SavedHunt, Store } from "./store";
 
 const TICK_MS = 300;
@@ -81,10 +95,12 @@ const REATTACK_MS = 4000;
 // A pickup walks to the item first; give it this long before retrying.
 const PICKUP_WAIT_MS = 5000;
 const PICKUP_TRIES = 2;
+// Rare gear on the ground the pet's mode leaves is said once per drop
+// (leftForPet); the drops told are remembered up to LEFT_TOLD_MAX.
+const RARE_GEAR_DROP = /^ITEM_(CH|EU)_.*_RARE/;
+const LEFT_TOLD_MAX = 200;
 // The item refusals that settle a pickup: gone (3), another player's drop
 // (0x12 = 18), not pickable (0x39 = 57).
-// A gold drop on the ground (ITEM_ETC_GOLD_01..03).
-const GOLD_DROP = /^ITEM_ETC_GOLD_/;
 const PICKUP_REFUSED = /Inventory rejected: (3|18|57)\b/;
 // Drops land a moment after the kill: look for them before the next fight.
 const DROP_SETTLE_MS = 1500;
@@ -215,8 +231,8 @@ const DEAD_RULE_ACTIONS: ReadonlySet<string> = new Set( [ "revive", "notify", "l
 const AMMUNITION: Readonly<
 	Record<number, { readonly codename: RegExp; readonly item: string; readonly mall: string; }>
 > = {
-	6: { codename: /^(ITEM_ETC_AMMO_ARROW_|ITEM_(MALL|EVENT)_QUIVER$)/, item: "arrow", mall: "ITEM_MALL_QUIVER" },
-	12: { codename: /^(ITEM_ETC_AMMO_BOLT_|ITEM_MALL_BOLT$)/, item: "bolt", mall: "ITEM_MALL_BOLT" }
+	6: { codename: AMMO_CODENAMES[6], item: "arrow", mall: "ITEM_MALL_QUIVER" },
+	12: { codename: AMMO_CODENAMES[12], item: "bolt", mall: "ITEM_MALL_BOLT" }
 };
 // The mall's potion bags (1,000 drinks each) by size and what one drink
 // heals (itemdata param 1: 220/370/570/820). A character takes the largest
@@ -320,6 +336,12 @@ const SPEED_SCROLLS = [ "ITEM_MALL_MOVE_SPEED_UP_100", "ITEM_MALL_MOVE_SPEED_UP_
 const SPEED_SCROLL_WAIT_MS = 5000;
 const SPEED_SCROLL_MS = 60 * 60000;
 const SPEED_SCROLL_RETRY_MS = 60 * 60000;
+// The learned speed skill is cast again at most this often (keepSpeed):
+// its cast lands within this, or the server's refusal benches it.
+const SPEED_RECAST_MS = 5000;
+// Without the skill a speed item is kept on all the time (speedTick),
+// looked at this often between fights and on an errand's walk.
+const SPEED_ITEM_CHECK_MS = 5000;
 const AMMO_SLOT = 7;
 // Three stacks: 250 arrows lasted about 28 kills, and each trip cost
 // about 4 minutes of walking (playtest, 2026-11-27). The trip buys what
@@ -367,6 +389,11 @@ const ITEM_EFFECT_ON_REFUSAL = 5;
 const WEAPON_SLOT = 6;
 const BLOCKED_STEP_AFTER = 2;
 const BLOCKED_SKIP_AFTER = 4;
+// A target left for a wall is not fought back either for this long: a
+// monster striking from behind a wall drew the self-defence back to it
+// after every skip, two minutes of refused casts and no kill (playtest,
+// 2026-11-27, North-Tiger Mt.).
+const WALLED_ATTACKER_MS = 30000;
 // Walls between the hunter and its targets (route service clip and route,
 // owner's report 2026-11-27: a bow at the Qin-Shi tomb entrance picked
 // monsters across ledges, one after another). The nearest LINE_CANDIDATES
@@ -400,6 +427,17 @@ const PATROL_REACHED = 4;
 const PATROL_STEP = 22;
 // A ring point not approached for this long is skipped (a wall, a cliff).
 const PATROL_STUCK_MS = 6000;
+// A patrol that has not moved PATROL_MOVED in PATROL_FROZEN_MS is frozen
+// (patrolFrozen): it walks the route back to the area's centre, and a
+// second freeze at one centre within PATROL_REFREEZE_MS stops the hunt
+// for the model to move it (playtest, 2026-11-27: "patrolling" for three
+// minutes on one spot, with no event, until the model moved the centre).
+// A gap of PATROL_GAP_MS between patrol ticks (a pickup, a buff) starts
+// the measure again.
+const PATROL_MOVED = 5;
+const PATROL_FROZEN_MS = 20000;
+const PATROL_GAP_MS = 3000;
+const PATROL_REFREEZE_MS = 5 * 60000;
 // A thin area widens the search (widenTick): after WIDEN_IDLE_MS with
 // nothing to fight, or a WIDEN_WINDOW_MS window more than WIDEN_IDLE_SHARE
 // without a target, by WIDEN_STEP up to WIDEN_MAX_RADIUS. The patrol ring
@@ -421,6 +459,22 @@ const SPOT_FAR_ENOUGH = 150;
 const SPOT_MOVE_MAX = 2500;
 const SPOT_BETTER = 1.5;
 const FOLLOW_GAP_MS = 1200;
+// A full bag (owner, 2026-11-27: "Khi đầy thùng đồ thì về thành bán đồ và
+// sửa đồ xong sau đó mới ra farm tiếp"). Between fights, every
+// BAG_CHECK_MS: a pick-up pet whose bag is full while the character's
+// has more than BAG_TRIP_FREE free slots hands up to PET_HANDOVER_MAX
+// items over, so it picks on. With BAG_TRIP_FREE free or fewer and the
+// pet's bag full too (or no pick-up pet), the hunt goes to BAG_TRIP_SHOP:
+// sells what is not kept (outfit.ts junkNow, clearOut), repairs, tops up
+// the HP potions, buys gear upgrades, and walks back to its area. Fewer
+// than BAG_TRIP_MIN_SALE things to sell, or a trip that left the bag
+// nearly full, is said once and not walked again for BAG_TRIP_RETRY_MS.
+const BAG_CHECK_MS = 5000;
+const BAG_TRIP_FREE = 3;
+const BAG_TRIP_MIN_SALE = 3;
+const BAG_TRIP_RETRY_MS = 30 * 60000;
+const BAG_TRIP_SHOP = "Blacksmith";
+const PET_HANDOVER_MAX = 10;
 
 export interface PotionRule {
 	enabled: boolean;
@@ -458,6 +512,7 @@ interface HuntState {
 	readonly plan: HuntPlan;
 	readonly startedAt: number;
 	readonly killsAtStart: number;
+	readonly expAtStart: number;
 	// HP potions when the hunt began: a trip that could buy no more than
 	// this (a thin purse) is not walked again until some are used.
 	readonly potionsAtStart: number;
@@ -496,9 +551,22 @@ interface HuntState {
 	reachAt: number;
 	// Told once that even the widest search finds too little (thinArea).
 	thinTold: boolean;
-	// The farm-spot sample under way (spotTick): since when, kills then.
-	spotAt: number;
-	spotKills: number;
+	// The farm-spot sample under way (spotTick): the counters at its start.
+	spotFrom: FarmCounters;
+	// Patrol frozen (patrolFrozen): where the character last stood still
+	// from, since when, and the last patrol tick.
+	patrolAt: WorldPoint | null;
+	patrolStillSince: number;
+	patrolSeenAt: number;
+}
+
+// The client's running counts a farm-spot sample is the difference of.
+interface FarmCounters {
+	readonly at: number;
+	readonly kills: number;
+	readonly exp: number;
+	readonly levelSum: number;
+	readonly levelKills: number;
 }
 
 /*
@@ -555,6 +623,13 @@ export class Runtime {
 	// When a pet summon was last tried, and whether one is under way (petTick).
 	private petTriedAt = 0;
 	private petSummoning = false;
+	// Pick-up pets whose mode was looked at once (petModeTick), or set by
+	// the model itself (sro_pet action=pickup).
+	private readonly petModeSeen = new Set<number>();
+	// The full bag (bagTick): next check, no trip before, a hand-over under way.
+	private bagCheckAt = 0;
+	private bagTripBlockedUntil = 0;
+	private handingOver = false;
 	// When the premium package may be tried again (ensurePremium).
 	private premiumRetryAt = 0;
 	private premiumBuying = false;
@@ -586,6 +661,12 @@ export class Runtime {
 	// mall may be asked for a speed scroll again after it had none.
 	private speedUntil = 0;
 	private speedScrollRefusedUntil = 0;
+	// When the speed skill was last cast (keepSpeed).
+	private speedCastAt = 0;
+	// The item side of the speed (speedTick, useSpeedItem): next look, and
+	// a use or purchase under way.
+	private speedItemCheckAt = 0;
+	private speedItemBusy = false;
 	// HP last tick and when it last fell (underAttack), and the hunt a fight
 	// on the way interrupted (startDefence).
 	private lastHp = 0;
@@ -628,6 +709,7 @@ export class Runtime {
 	private readonly bench = new Bench();
 	private readonly ledger = new RefusalLedger();
 	private readonly benchTold = new Set<string>();
+	private readonly leftTold = new Set<number>();
 	private lastItemUse: { readonly codename: string; readonly at: number; } | null = null;
 	private lastCastAt = 0;
 	private ammoShortAt = 0;
@@ -650,6 +732,10 @@ export class Runtime {
 	private readonly lineChecks = new Set<number>();
 	private wallSkips: number[] = [];
 	private warnedWalled = false;
+	// Attackers left for walls (wallSkipped), until when.
+	private readonly walledUntil = new Map<number, number>();
+	// The last frozen patrol (patrolFrozen): the centre and when.
+	private frozenAt: { centre: WorldPoint; at: number; } | null = null;
 	// The automatic attack rotation and the learned skills it was built from.
 	private autoRotation: readonly number[] = [];
 	private autoRotationKey = "";
@@ -867,6 +953,7 @@ export class Runtime {
 			plan,
 			startedAt: Date.now(),
 			killsAtStart: this.client.kills,
+			expAtStart: this.client.expGained,
 			potionsAtStart: potionCount( this.client, "hp" ),
 			resting: false,
 			restHp: 0,
@@ -893,8 +980,10 @@ export class Runtime {
 			lastTickAt: Date.now(),
 			reachAt: Date.now(),
 			thinTold: false,
-			spotAt: Date.now(),
-			spotKills: this.client.kills
+			spotFrom: this.farmCounters( Date.now() ),
+			patrolAt: null,
+			patrolStillSince: 0,
+			patrolSeenAt: 0
 		};
 		void this.ensurePremium().then( () => this.ensureStock() );
 		// A fight on the way is no plan of its own: the plan to resume, to
@@ -1301,7 +1390,15 @@ export class Runtime {
 		}
 		if ( this.recovery ) this.recoveryTick();
 		this.drinkPotions();
-		if ( this.task ) return;
+		if ( this.task ) {
+			// On an errand's walk the speed is kept up too: the skill, or an
+			// item without it.
+			if ( c.gameplay.moving ) {
+				this.keepSpeed( Date.now() );
+				this.speedTick( Date.now() );
+			}
+			return;
+		}
 		if ( this.hunt ) this.huntTick( this.hunt );
 		else if ( this.follow ) this.followTick( this.follow );
 	}
@@ -1632,18 +1729,67 @@ export class Runtime {
 	================
 	speedUp
 
-	Before a long walk: drink a speed potion the bag holds, unless one was
-	drunk within its time or a speed effect is on (speedRunning).
+	Before a walk: cast the learned speed skill (keepSpeed), at any
+	length. Without one, before a long walk: a speed item (useSpeedItem).
+	A character with the skill never spends silk on a scroll (owner,
+	2026-11-27: 20 silk an hour is dear).
 	================
 	*/
 	private async speedUp( goal: { x: number; y: number; } ) {
 		const c = this.client, here = c.localPosition()?.point, now = Date.now();
+		if ( this.keepSpeed( now ) || this.speedSkill() !== undefined ) return;
 		if (
 			!here || distance( here, { ...goal, dungeon: false } ) < SPEED_WALK_MIN || now < this.speedUntil ||
 			this.speedRunning()
 		) {
 			return;
 		}
+		await this.useSpeedItem( "for the long walk" );
+	}
+
+	/*
+	================
+	speedTick
+
+	No learned speed skill: a speed effect is kept on all the time,
+	hunting included (owner, 2026-11-27: "Người chơi đang ko dùng cuộn speed
+	trong khi có silk và có cuộn speed để dùng"), looked at every
+	SPEED_ITEM_CHECK_MS between fights and on an errand's walk
+	(useSpeedItem). Not while the player holds the controls. With the
+	skill, keepSpeed and the buffs keep it instead.
+	================
+	*/
+	private speedTick( now: number ) {
+		if ( this.speedSkill() !== undefined || this.speedItemBusy || this.held() || now < this.speedItemCheckAt ) {
+			return;
+		}
+		this.speedItemCheckAt = now + SPEED_ITEM_CHECK_MS;
+		if ( now < this.speedUntil || this.speedRunning() ) return;
+		void this.useSpeedItem( "(speed lapsed)" ).catch( () => undefined );
+	}
+
+	/*
+	================
+	useSpeedItem
+
+	Drink a speed potion or read a speed scroll the bag holds, else buy a
+	mall scroll with silk and read it, unless one was used within its time
+	(speedUntil). One at a time; a refusal ("cannot be used together")
+	benches the item (useItem). The note says why.
+	================
+	*/
+	private async useSpeedItem( why: string ) {
+		if ( this.speedItemBusy ) return;
+		this.speedItemBusy = true;
+		try {
+			await this.speedItemNow( why );
+		} finally {
+			this.speedItemBusy = false;
+		}
+	}
+
+	private async speedItemNow( why: string ) {
+		const c = this.client, now = Date.now();
 		const held = () =>
 			(c.gameplay?.inventory ?? []).find( i =>
 				i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && SPEED_POTION.test( i.codename ?? "" )
@@ -1664,7 +1810,7 @@ export class Runtime {
 		// A mall scroll lasts an hour, a potion half that.
 		this.speedUntil = Date.now() +
 			(SPEED_SCROLLS.some( s => s === potion.codename ) ? SPEED_SCROLL_MS : SPEED_POTION_MS);
-		c.note( "task", `Used ${nameForCodename( potion.codename )} for the long walk` );
+		c.note( "task", `Used ${nameForCodename( potion.codename )} ${why}` );
 	}
 
 	/*
@@ -1683,6 +1829,47 @@ export class Runtime {
 		const g = this.client.gameplay;
 		const speed = new Set( (g?.skillCatalog ?? []).filter( s => s.speedBuff ).map( s => s.id ) );
 		return (g?.buffSlots ?? []).some( s => s.state === "active" && speed.has( s.effect.skill ) );
+	}
+
+	/*
+	================
+	speedSkill
+
+	The speed buff the character has learned and casts on itself: the
+	catalogue's speedBuff rows (hste/hst2) among the learned skills, such
+	as the Lightning force's Ghost Walk lines for a Chinese character (the
+	dash lines carry no speed). The highest level learned; undefined with
+	none.
+	================
+	*/
+	private speedSkill(): number | undefined {
+		const g = this.client.gameplay;
+		if ( !g?.skillCatalog ) return undefined;
+		const learned = new Set( g.skills ?? [] );
+		let best: { id: number; level: number; } | undefined;
+		for ( const s of g.skillCatalog ) {
+			if ( !s.speedBuff || !learned.has( s.id ) || (s.targetRequired && !s.targetSelf) ) continue;
+			if ( !best || s.level > best.level || (s.level === best.level && s.id > best.id) ) best = s;
+		}
+		return best?.id;
+	}
+
+	/*
+	================
+	keepSpeed
+
+	Cast the learned speed skill when no speed effect is on, at most every
+	SPEED_RECAST_MS (a press the server refuses is benched by its refusal).
+	True when it was cast.
+	================
+	*/
+	private keepSpeed( now: number ): boolean {
+		const id = this.speedSkill();
+		if ( id === undefined || now - this.speedCastAt < SPEED_RECAST_MS || this.speedRunning() ) return false;
+		if ( this.readySkill( [ id ] ) === undefined ) return false;
+		this.pressSkill( id );
+		this.speedCastAt = now;
+		return true;
 	}
 
 	/*
@@ -1931,12 +2118,12 @@ export class Runtime {
 		}
 		const build = savedBuild( this.deps.store, this.deps.character );
 		const wear = upgradesNow( c, build, true, this.outfitFailed ).length > 0;
-		if ( !wear && !petSupplies( c ).length ) return;
+		if ( !wear && !petSupplies( c, build ).length ) return;
 		this.outfitting = true;
 		const stop = () => this.held() || !c.inWorld() || c.isDead();
 		void (async () => {
 			for ( const note of await wearUpgrades( c, build, true, this.outfitFailed, stop ) ) c.note( "hunt", note );
-			const taken = await unloadPet( c, stop );
+			const taken = await unloadPet( c, stop, build );
 			if ( taken.length ) c.note( "hunt", taken.join( "; " ) );
 		})().catch( () => {
 			// Out of the world mid-run: the next check starts over.
@@ -2001,12 +2188,21 @@ export class Runtime {
 	petTick
 
 	Between fights with no pick-up pet out: summon one the bag can bring
-	out, pickup on for everything.
+	out, pickup on for everything. With one out: petModeTick.
 	================
 	*/
 	private petTick() {
 		const c = this.client, now = Date.now();
-		if ( this.petSummoning || now - this.petTriedAt < PET_RETRY_MS || ownPets( c ).length ) return;
+		// The pet picks the owner's list only (loot.ts pickupFilter): the
+		// worn weapon names the ammunition.
+		c.petPickupFilter( pickupFilter( equippedWeaponKind( c.gameplay?.inventory ?? [] ) ) );
+		if ( this.petSummoning ) return;
+		const out = ownPets( c )[0];
+		if ( out ) {
+			this.petModeTick( out.gid, out.commandMode ?? 0 );
+			return;
+		}
+		if ( now - this.petTriedAt < PET_RETRY_MS ) return;
 		if ( (c.gameplay?.progression?.level ?? 0) < PET_SUMMON_LEVEL ) return;
 		if ( !summoners( c ).some( i => !summonerRefusal( i ) ) || this.attackers().size ) return;
 		this.petTriedAt = now;
@@ -2019,6 +2215,201 @@ export class Runtime {
 			.finally( () => {
 				this.petSummoning = false;
 			} );
+	}
+
+	/*
+	================
+	petModeTick
+
+	A pick-up pet out with its pickup on but not taking all that
+	DEFAULT_PICKUP names (one summoned under the earlier default keeps its
+	mode) is set to it, once per pet: a pet whose pickup is off, or whose
+	mode the model chose (petPickupChosen), is left as it is, and so is a
+	later change made in the player's window.
+	================
+	*/
+	private petModeTick( gid: number, mode: number ) {
+		if ( this.petModeSeen.has( gid ) || this.held() ) return;
+		this.petModeSeen.add( gid );
+		if ( !pickupOn( mode ) || pickupMode( mode, true, DEFAULT_PICKUP ) === mode ) return;
+		const c = this.client, pet = ownPets( c ).find( p => p.gid === gid );
+		if ( !pet ) return;
+		this.petSummoning = true;
+		void setPickup( c, pet, true, DEFAULT_PICKUP )
+			.then( done => {
+				if ( done ) c.note( "hunt", `The pet now picks up ${PICKUP_SHORT}` );
+			} )
+			.catch( () => undefined )
+			.finally( () => {
+				this.petSummoning = false;
+			} );
+	}
+
+	/*
+	================
+	petPickupChosen
+
+	The model set this pet's pickup itself: petModeTick leaves it.
+	================
+	*/
+	petPickupChosen( gid: number ) {
+		this.petModeSeen.add( gid );
+	}
+
+	/*
+	================
+	bagTick
+
+	A full bag between fights (BAG_TRIP_FREE): first the pet's load into
+	the character's bag while it has room (handOver), then the town trip
+	(bagTrip), or, with nothing to sell, a word once. True when the trip
+	took the hunt over.
+	================
+	*/
+	private bagTick( h: HuntState, now: number ): boolean {
+		const c = this.client;
+		if ( h.returnTo || this.handingOver || this.held() || now < this.bagCheckAt ) return false;
+		this.bagCheckAt = now + BAG_CHECK_MS;
+		const free = freeBagSlots( c );
+		if ( free === undefined ) return false;
+		const pets = ownPets( c ).filter( p => pickupOn( p.commandMode ) );
+		const petFull = pets.length > 0 && pets.every( p => {
+			const fill = petBagFill( p );
+			return fill.size > 0 && fill.used >= fill.size;
+		} );
+		if ( petFull && free > BAG_TRIP_FREE ) {
+			this.handOver( pets[0].gid );
+			return false;
+		}
+		if ( free > BAG_TRIP_FREE || (pets.length && !petFull) || now < this.bagTripBlockedUntil ) return false;
+		const full = `${free} free${pets.length ? ", pet bag full" : ""}`;
+		const sale = junkNow( c, savedBuild( this.deps.store, this.deps.character ), true, true ).length;
+		if ( sale < BAG_TRIP_MIN_SALE ) {
+			this.bagTripBlockedUntil = now + BAG_TRIP_RETRY_MS;
+			c.note(
+				"hunt",
+				`Bag full (${full}) with nothing to sell: everything in it is kept. Store some in the account storage (sro_storage); the hunt goes on, picking nothing up`
+			);
+			return false;
+		}
+		c.note( "task", `Bag full (${full}): going to town to sell and repair` );
+		return this.runTask( "bag full: sell and repair", () => this.bagTrip( workingPlan( h ) ) );
+	}
+
+	/*
+	================
+	handOver
+
+	The pick-up pet's bag is full while the character's has room: take up
+	to PET_HANDOVER_MAX of its items into the bag, keeping BAG_TRIP_FREE
+	free, so the pet picks on. Runs beside the hunt; one note.
+	================
+	*/
+	private handOver( gid: number ) {
+		const c = this.client;
+		this.handingOver = true;
+		void (async () => {
+			let moved = 0;
+			for ( let i = 0; i < PET_HANDOVER_MAX; i++ ) {
+				const pet = ownPets( c ).find( p => p.gid === gid ), item = pet?.inventory?.[0];
+				if ( !pet || !item || this.held() || !c.inWorld() || (freeBagSlots( c ) ?? 0) <= BAG_TRIP_FREE ) break;
+				if ( await takeFromPet( c, pet, item ) === undefined ) break;
+				moved++;
+			}
+			if ( moved ) c.note( "hunt", `The pet bag was full: took ${moved} items into the bag so the pet picks on` );
+		})().catch( () => undefined ).finally( () => {
+			this.handingOver = false;
+		} );
+	}
+
+	/*
+	================
+	bagTrip
+
+	The full bag's errand: at BAG_TRIP_SHOP (a return scroll first when
+	far, goToNpc), sell what is not kept from the bag and the pet's
+	(junkNow clearOut), repair, then the HP potions short of a hunt's worth
+	(topUpStock) and the gear shops' upgrades (townOutfit). The walk back
+	is runTask's. A bag still nearly full is said, and no trip follows for
+	BAG_TRIP_RETRY_MS.
+	================
+	*/
+	private async bagTrip( plan: HuntPlan ): Promise<string> {
+		const c = this.client, build = savedBuild( this.deps.store, this.deps.character );
+		const done: string[] = [];
+		const why = ( error: unknown ) => error instanceof Error ? error.message : String( error );
+		await goToNpc( c, this.deps.nav, { name: BAG_TRIP_SHOP }, TRIP_TIMEOUT_MS, () => this.taskAborted );
+		await openShop( c );
+		const sold = await sellJunk( c, build, true, true );
+		done.push( sold.count ? `Sold ${sold.count} items for ${sold.gold} gold` : "Sold nothing" );
+		try {
+			const cost = await repairAll( c );
+			done.push( cost ? `repaired for ${cost} gold` : "nothing to repair" );
+		} catch ( error ) {
+			done.push( `no repair (${why( error )})` );
+		}
+		closeNpc( c );
+		const stock = this.taskAborted ? null : this.topUpStock();
+		if ( stock ) {
+			const gold = Number( c.gameplay?.progression?.gold ?? 0 );
+			try {
+				done.push(
+					await restock(
+						c,
+						this.deps.nav,
+						stock.npc,
+						stock.item,
+						stock.quantity,
+						TRIP_TIMEOUT_MS,
+						() => this.taskAborted,
+						Math.floor( gold * SUPPLY_KEEP_GOLD )
+					)
+				);
+			} catch ( error ) {
+				done.push( `no potions bought (${why( error )})` );
+			}
+		}
+		if ( !this.taskAborted ) done.push( ...await this.townOutfit( undefined ) );
+		const free = freeBagSlots( c ) ?? 0;
+		if ( free <= BAG_TRIP_FREE ) {
+			this.bagTripBlockedUntil = Date.now() + BAG_TRIP_RETRY_MS;
+			done.push(
+				`The bag is still nearly full (${free} free): what is left is kept; store some in the account storage (sro_storage)`
+			);
+		}
+		done.push( `back to (${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})` );
+		return done.join( "; " );
+	}
+
+	/*
+	================
+	topUpStock
+
+	The HP potions a full bag's trip buys: up to what a supply trip would
+	(supplyTick's quantity), so another trip does not follow minutes later.
+	Nothing with a mall potion bag, enough already, or a purse that buys
+	none.
+	================
+	*/
+	private topUpStock(): { npc: string; item: string; quantity: number; } | null {
+		const c = this.client;
+		if ( potionBagCount( c, "hp" ) > 0 ) return null;
+		const own = this.rules.find( r => r.enabled !== false && r.do.action === "restock" )?.do;
+		const stock = own?.action === "restock" ?
+			{ npc: own.npc, item: own.item, quantity: own.quantity } :
+			{ ...LEAVE_TOWN_DEFAULT };
+		const want = Math.min(
+			SUPPLY_TRIP_MAX,
+			Math.max(
+				stock.quantity,
+				Math.ceil(
+					this.burnPerMinute() * (SUPPLY_TRIP_MINUTES + SUPPLY_TRIP_ROUNDS * this.lastSupplyTripMs / 60000)
+				)
+			)
+		);
+		const left = potionCount( c, "hp" );
+		if ( left >= want || this.restockAffordable( stock.item ) ) return null;
+		return { ...stock, quantity: want - left };
 	}
 
 	/*
@@ -2050,6 +2441,10 @@ export class Runtime {
 				}: the worn gear cannot cast it (a shield buff needs a shield)`
 			);
 		}
+		// The learned speed skill is kept up like a buff of the plan (owner,
+		// 2026-11-27: the speed ran out and the character never cast it).
+		const speed = this.speedSkill();
+		if ( speed !== undefined && !out.includes( speed ) ) out.push( speed );
 		return out;
 	}
 
@@ -2657,6 +3052,8 @@ export class Runtime {
 		if ( !target ) {
 			this.buildTick( now );
 			this.outfitTick( now );
+			this.speedTick( now );
+			if ( this.bagTick( h, now ) ) return;
 		}
 		if ( !target && h.plan.loot && this.lootTick( h, all, here.point, now ) ) return;
 
@@ -2782,8 +3179,8 @@ export class Runtime {
 	thinArea
 
 	Even the widest search finds too little. Move to the best farm spot
-	remembered for this level (spots.ts) when it did at least
-	SPOT_BETTER times this hunt's rate and lies within SPOT_MOVE_MAX;
+	remembered for this level (spots.ts) when it gave at least
+	SPOT_BETTER times this hunt's EXP a minute and lies within SPOT_MOVE_MAX;
 	else tell the model once to choose another area. True when the hunt
 	moved.
 	================
@@ -2792,13 +3189,17 @@ export class Runtime {
 		if ( h.thinTold ) return false;
 		h.thinTold = true;
 		const minutes = Math.max( (Date.now() - h.startedAt) / 60000, 1 );
-		const rate = (this.client.kills - h.killsAtStart) / minutes;
+		const rate = (this.client.expGained - h.expAtStart) / minutes;
+		const kills = (this.client.kills - h.killsAtStart) / minutes;
 		const here = h.plan.center;
 		const spot = spotsFor( this.spots, level ).find( p =>
 			Math.hypot( p.x - here.x, p.y - here.y ) > SPOT_FAR_ENOUGH &&
-			Math.hypot( p.x - here.x, p.y - here.y ) <= SPOT_MOVE_MAX && spotRate( p ) >= SPOT_BETTER * rate
+			Math.hypot( p.x - here.x, p.y - here.y ) <= SPOT_MOVE_MAX && spotRate( p ) > 0 &&
+			spotRate( p ) >= SPOT_BETTER * rate
 		);
-		const thin = `This area stays thin even at radius ${Math.round( h.reach )} (${rate.toFixed( 1 )} kills/min)`;
+		const thin = `This area stays thin even at radius ${Math.round( h.reach )} (${Math.round( rate )} EXP/min, ${
+			kills.toFixed( 1 )
+		} kills/min)`;
 		if ( !spot ) {
 			this.client.note(
 				"hunt",
@@ -2816,27 +3217,40 @@ export class Runtime {
 	spotTick
 
 	Every SPOT_SAMPLE_MS of a hunt (and at a death, deaths 1), add the
-	minutes and kills since the last sample to the farm spot of the plan's
-	centre (spots.ts). A fight on the way is no spot.
+	minutes, kills, EXP and killed monsters' levels since the last sample
+	to the farm spot of the plan's centre (spots.ts). A fight on the way is
+	no spot.
 	================
 	*/
 	private spotTick( h: HuntState, now: number, deaths = 0 ) {
-		if ( h.returnTo || (!deaths && now - h.spotAt < SPOT_SAMPLE_MS) ) return;
+		if ( h.returnTo || (!deaths && now - h.spotFrom.at < SPOT_SAMPLE_MS) ) return;
 		const level = this.client.gameplay?.progression?.level;
-		const minutes = (now - h.spotAt) / 60000, kills = this.client.kills - h.spotKills;
-		h.spotAt = now;
-		h.spotKills = this.client.kills;
+		const from = h.spotFrom, to = this.farmCounters( now );
+		h.spotFrom = to;
 		if ( !level ) return;
 		this.spots = recordSpot( this.spots, {
 			x: h.plan.center.x,
 			y: h.plan.center.y,
 			radius: h.reach,
 			level,
-			minutes,
-			kills,
-			deaths
+			minutes: (to.at - from.at) / 60000,
+			kills: to.kills - from.kills,
+			deaths,
+			exp: to.exp - from.exp,
+			levelSum: to.levelSum - from.levelSum,
+			levelKills: to.levelKills - from.levelKills
 		}, new Date( now ).toISOString() );
 		this.save();
+	}
+
+	/*
+	================
+	farmCounters
+	================
+	*/
+	private farmCounters( now: number ): FarmCounters {
+		const c = this.client;
+		return { at: now, kills: c.kills, exp: c.expGained, levelSum: c.killLevelSum, levelKills: c.killsLevelled };
 	}
 
 	/*
@@ -2850,8 +3264,14 @@ export class Runtime {
 	================
 	*/
 	private patrolTick( h: HuntState, here: WorldPoint, height: number, now: number ) {
-		if ( !h.idleSince ) h.idleSince = now;
-		if ( now - h.idleSince < PATROL_IDLE_MS || this.client.gameplay?.moving ) return;
+		if ( !h.idleSince ) {
+			h.idleSince = now;
+			h.patrolAt = null;
+		}
+		if ( now - h.idleSince < PATROL_IDLE_MS ) return;
+		// Before the moving check: a mover that never arrives is frozen too.
+		if ( !h.returnTo && this.patrolFrozen( h, here, now ) ) return;
+		if ( this.client.gameplay?.moving ) return;
 		// Nothing left around after a fight on the way: walk on to the hunt.
 		if ( h.returnTo ) {
 			this.startHunt( h.returnTo );
@@ -2884,6 +3304,74 @@ export class Runtime {
 
 	/*
 	================
+	patrolFrozen
+
+	The patrol has not moved PATROL_MOVED for PATROL_FROZEN_MS: every ring
+	point is out of reach from here (a pocket the clicks cannot leave, a
+	mover that never arrives). Say so as a stuck event and walk the route
+	service's way back to the area's centre, where the hunt starts again;
+	frozen again there soon after, the hunt stops for the model to choose
+	another centre. True when it took over.
+	================
+	*/
+	private patrolFrozen( h: HuntState, here: WorldPoint, now: number ): boolean {
+		const gap = now - h.patrolSeenAt > PATROL_GAP_MS;
+		h.patrolSeenAt = now;
+		if ( gap || !h.patrolAt || distance( here, h.patrolAt ) > PATROL_MOVED ) {
+			h.patrolAt = here;
+			h.patrolStillSince = now;
+			return false;
+		}
+		if ( now - h.patrolStillSince < PATROL_FROZEN_MS ) return false;
+		const plan = h.plan, c = this.client, centre = plan.center;
+		const where = `(${here.x.toFixed( 0 )}, ${here.y.toFixed( 0 )})`;
+		const seconds = Math.round( (now - h.patrolStillSince) / 1000 );
+		const again = this.frozenAt && distance( this.frozenAt.centre, centre ) < 1 &&
+			now - this.frozenAt.at < PATROL_REFREEZE_MS;
+		this.frozenAt = { centre, at: now };
+		if ( again ) {
+			c.note( "stuck", `Patrol stuck again at ${where} for ${seconds} s` );
+			this.stopHunt(
+				`the patrol around (${centre.x.toFixed( 0 )}, ${
+					centre.y.toFixed( 0 )
+				}) keeps getting stuck: choose another centre on open ground (sro_guide topic=hunt), then sro_hunt_start`
+			);
+			return true;
+		}
+		c.note( "stuck", `Patrol stuck at ${where} for ${seconds} s: walking back to the hunting area's centre` );
+		this.runTask(
+			"walk back to the hunting area's centre",
+			async () => {
+				const r = await walkTo(
+					c,
+					this.deps.nav,
+					centre,
+					TRIP_TIMEOUT_MS,
+					() =>
+						this.taskAborted || this.underAttack() ||
+						distance( c.localPosition()?.point ?? here, centre ) <=
+							PATROL_STEP
+				);
+				if ( this.taskAborted ) return "cancelled";
+				if ( this.underAttack() ) {
+					this.defendPending = true;
+					return "attacked on the way: fighting back first";
+				}
+				if ( distance( r.at, centre ) > PATROL_STEP ) {
+					throw new Error(
+						`stopped at (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})${r.note ? `: ${r.note}` : ""}`
+					);
+				}
+				return "back at the centre";
+			},
+			false,
+			plan
+		);
+		return true;
+	}
+
+	/*
+	================
 	buffTick
 
 	Keep the plan's buffs up between fights: a buff skill not among the
@@ -2891,11 +3379,15 @@ export class Runtime {
 	================
 	*/
 	private buffTick( h: HuntState, now: number ): boolean {
-		if ( !h.plan.buffs.length || now - h.lastBuffAt < BUFF_GAP_MS ) return false;
+		const buffs = this.usableBuffs( h.plan );
+		if ( !buffs.length || now - h.lastBuffAt < BUFF_GAP_MS ) return false;
 		const active = new Set(
 			(this.client.gameplay?.buffSlots ?? []).filter( s => s.state === "active" ).map( s => s.effect.skill )
 		);
-		const missing = this.usableBuffs( h.plan ).filter( id => !active.has( id ) );
+		// The speed skill waits while another speed effect runs (a scroll's):
+		// the server refuses it as already in use.
+		const speed = this.speedSkill(), fast = this.speedRunning();
+		const missing = buffs.filter( id => !active.has( id ) && !(id === speed && fast) );
 		const ready = this.readySkill( missing );
 		if ( ready === undefined ) return false;
 		this.pressSkill( ready );
@@ -2987,19 +3479,31 @@ export class Runtime {
 		return best;
 	}
 
+	/*
+	================
+	nearestLoot
+
+	The nearest drop worth picking by hand. While a pick-up pet is out
+	with its pickup on, none: the pet loots what its mode and its item list
+	name and the rest stays where it fell (owner, 2026-11-27: the character
+	chased drops beside its rabbit); gear worth a look that the pet's mode
+	skips is noted once instead (leftForPet). Without one, only the owner's
+	pickup list (loot.ts pickupWanted: gold, gear, herbs, elixirs, the worn
+	bow's ammunition, a quest's own drop).
+	================
+	*/
 	private nearestLoot( all: TrackedEntity[], here: WorldPoint, h: HuntState ): TrackedEntity | undefined {
-		// A pick-up pet out with its pickup on takes what its mode names: the
-		// character leaves those drops to it instead of running after them
-		// (owner, 2026-11-27: the character chased gold beside its rabbit).
-		const pet = petLoots( this.client.gameplay?.cosRecords );
+		const c = this.client;
+		if ( ownPets( c ).some( p => pickupOn( p.commandMode ) ) ) {
+			this.leftForPet( all, here, h );
+			return undefined;
+		}
+		const filter = pickupFilter( equippedWeaponKind( c.gameplay?.inventory ?? [] ) );
 		let best: TrackedEntity | undefined, bestDistance = Infinity;
 		for ( const e of all ) {
 			if ( !e.raw.groundItem ) continue;
 			if ( (h.pickupTries.get( e.gid ) ?? 0) >= PICKUP_TRIES ) continue;
-			const gold = GOLD_DROP.test( e.codename ?? "" );
-			if ( gold ? pet & MODE_GOLD : (pet & (MODE_EQUIPMENT | MODE_OTHER)) === (MODE_EQUIPMENT | MODE_OTHER) ) {
-				continue;
-			}
+			if ( !pickupWanted( e.raw.groundItem.typeFlags, filter ) ) continue;
 			const d = distance( e.pos, here );
 			if ( d <= h.plan.lootRadius && d < bestDistance ) {
 				best = e;
@@ -3007,6 +3511,32 @@ export class Runtime {
 			}
 		}
 		return best;
+	}
+
+	/*
+	================
+	leftForPet
+
+	A rare piece of gear on the ground that the pet's mode leaves (gear off,
+	pets.ts DEFAULT_PICKUP): said once per drop with the call that picks
+	it, so the model or the owner decides. The character does not go.
+	================
+	*/
+	private leftForPet( all: TrackedEntity[], here: WorldPoint, h: HuntState ) {
+		if ( petLoots( this.client.gameplay?.cosRecords ) & MODE_EQUIPMENT ) return;
+		for ( const e of all ) {
+			const codename = e.codename ?? "";
+			if ( !e.raw.groundItem || !RARE_GEAR_DROP.test( codename ) || this.leftTold.has( e.gid ) ) continue;
+			if ( distance( e.pos, here ) > h.plan.lootRadius ) continue;
+			this.leftTold.add( e.gid );
+			if ( this.leftTold.size > LEFT_TOLD_MAX ) this.leftTold.delete( this.leftTold.values().next().value! );
+			this.client.note(
+				"loot",
+				`A rare ${
+					nameForCodename( codename )
+				} lies on the ground; the pet does not pick gear: sro_pickup gid=${e.gid} takes it`
+			);
+		}
 	}
 
 	/*
@@ -3339,6 +3869,8 @@ export class Runtime {
 		const now = Date.now();
 		h.skipped.add( gid );
 		if ( h.target === gid ) h.target = 0;
+		for ( const [walled, until] of this.walledUntil ) if ( until <= now ) this.walledUntil.delete( walled );
+		this.walledUntil.set( gid, now + WALLED_ATTACKER_MS );
 		this.client.note( "hunt", `Something blocks the line to ${name ?? "the target"}: taking another target` );
 		this.wallSkips = [ ...this.wallSkips.filter( t => now - t < WALLED_WINDOW_MS ), now ];
 		if ( this.wallSkips.length >= WALLED_SKIPS && !this.warnedWalled ) {
@@ -3407,15 +3939,18 @@ export class Runtime {
 	nearestAttacker
 
 	The nearest live monster striking the character or its pet, within
-	SELF_DEFENCE_RADIUS.
+	SELF_DEFENCE_RADIUS, and not one just left for a wall
+	(WALLED_ATTACKER_MS).
 	================
 	*/
 	private nearestAttacker( all: readonly TrackedEntity[], here: WorldPoint ): TrackedEntity | undefined {
 		const striking = this.attackers();
 		if ( !striking.size ) return undefined;
+		const now = Date.now();
 		let best: TrackedEntity | undefined, bestDistance = Infinity;
 		for ( const e of all ) {
 			if ( e.kind !== "monster" || e.hp === 0 || !striking.has( e.gid ) ) continue;
+			if ( (this.walledUntil.get( e.gid ) ?? 0) > now ) continue;
 			const d = distance( e.pos, here );
 			if ( d <= SELF_DEFENCE_RADIUS && d < bestDistance ) {
 				best = e;

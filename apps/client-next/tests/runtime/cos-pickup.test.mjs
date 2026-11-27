@@ -317,6 +317,50 @@ test("the experimental item filter narrows the native loop by kind and never wid
 	assert.deepEqual( native.owner.step( native.frame ), [ cosPickupRequest( 2, 10 ) ] );
 });
 
+/*
+================
+the AI's item types widen the filter's kinds by single types, never the native loop
+
+Port-only (#841): the AI player's list (apps/mcp) is gold and gear by
+kind plus single types: HP potions but not cures, elixirs but not lucky
+powder or stones. The type key ignores the two flag bits; the native
+quest gate still wins.
+================
+*/
+test("the AI's item types widen the filter's kinds by single types, never the native loop", () => {
+	const kinds = PICKUP_KIND_GOLD | PICKUP_KIND_EQUIPMENT;
+	// HP potion, elixir (TID3 10 TID4 1), advanced elixir (TID4 4).
+	const types = [ 0x08ec, 0x0d6c, 0x256c ];
+	const cases = [
+		[ 0x2ec, true ],
+		[ 0x82c, true ],
+		[ 0x08ec, true ],
+		[ 0x08ed, true ],
+		[ 0x0d6c, true ],
+		[ 0x256c, true ],
+		// Cure (TID3 2), lucky powder (TID3 10 TID4 2), tablet, plain etc.
+		[ 0x096c, false ],
+		[ 0x156c, false ],
+		[ 0x1dec, false ],
+		[ 0x06c, false ]
+	];
+	for ( const [typeFlags, admitted] of cases ) {
+		const f = fixture();
+		f.drop( 10, 1, typeFlags );
+		assert.deepEqual(
+			f.owner.step( { ...f.frame, pickupKinds: kinds, pickupTypes: types } ),
+			admitted ? [ cosPickupRequest( 2, 10 ) ] : [],
+			`0x${typeFlags.toString( 16 )}`
+		);
+	}
+	const typesOnly = fixture();
+	typesOnly.drop( 10, 1, 0x2ec );
+	assert.deepEqual( typesOnly.owner.step( { ...typesOnly.frame, pickupTypes: types } ), [], "types alone: no gold" );
+	const quest = fixture();
+	quest.drop( 10, 1, 0x46c );
+	assert.deepEqual( quest.owner.step( { ...quest.frame, pickupKinds: kinds, pickupTypes: [ 0x46c ] } ), [] );
+});
+
 test("native retry classes expire on simulation time and stale results cannot release a new command", () => {
 	const f = fixture();
 	f.drop( 4, 1 );
@@ -460,13 +504,15 @@ test("the item filter reaches the pickup loop through the experimental slice", (
 	} );
 	gameplay.step( 2, f.frame.local );
 	assert.equal( sent.length, 1 );
+	// The AI's types reach the loop the same way: the elixir passes again.
 	gameplay.experimental( {
 		predictedRunUp: false,
 		webTransport: false,
 		jobKillNotices: true,
 		dropPlusNotices: true,
 		breakNotices: true,
-		petPickupKinds: undefined
+		petPickupKinds: PICKUP_KIND_GOLD,
+		petPickupTypes: [ 0x0d6c ]
 	} );
 	gameplay.step( 3, f.frame.local );
 	assert.deepEqual( sent[1], cosPickupRequest( 2, 21 ) );

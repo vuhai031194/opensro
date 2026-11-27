@@ -28,6 +28,19 @@ silk.
 | Free bag slots | at least 8 |
 | Pick-up pet | out, pickup on, pet bag not full (`sro_pet`) |
 
+## Full bag: the hunt goes by itself
+
+Owner's rule (2026-11-27): when the bag is full, go to town, sell and repair, then go back out to farm.
+The hunt does this on its own between fights when the bag has 3 or fewer free slots and the pet bag is
+full (or no pick-up pet is out): "Bag full (2 free, pet bag full): going to town to sell and repair", then
+the task "bag full: sell and repair" - Blacksmith (a return scroll when far), sell from the bag and the pet
+bag, repair all, top up HP potions, gear-shop upgrades once a level, and back to the same hunt. It ends with
+"Sold N items for G gold; repaired for R gold; ...; back to (x, y)". Do not start a second trip meanwhile:
+`sro_wait` until task-done. It sells gear that is not an upgrade (blue too), other weapons' ammunition and
+alchemy materials; it keeps rare, plussed, mall and rented gear, upgrades, potions, cures, scrolls, quest
+items, elixirs and summoners. "Bag full ... with nothing to sell" or "The bag is still nearly full": the
+rest is kept, so store some in the account storage (sro-inventory) on the next town visit.
+
 ## In town, in this order
 
 1. Sell: `sro_shop_open` at the nearest shop, `sro_shop_sell` the junk (white gear you will not wear,

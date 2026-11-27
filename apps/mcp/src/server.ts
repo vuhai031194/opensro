@@ -60,6 +60,7 @@ import { registerReportTools } from "./tools-report";
 import { leave, registerCoreTools } from "./tools-core";
 import { registerPlanTools } from "./tools-plan";
 import { registerTownTools } from "./tools-town";
+import { registerUniqueTools } from "./tools-uniques";
 import { startWatch, stopWatch } from "./watch";
 
 const VERSION = "0.4.0";
@@ -195,6 +196,7 @@ registerMetaTools( ctx, metrics );
 registerPetTools( ctx );
 registerMallTools( ctx );
 registerGearTools( ctx );
+registerUniqueTools( ctx );
 registerAlchemyTools( ctx );
 // Game facts checked on this shard (facts.ts), not remembered from guides for other versions.
 registerKnowledgeTools( ctx, path.join( GAME_DATA, "textdata" ) );

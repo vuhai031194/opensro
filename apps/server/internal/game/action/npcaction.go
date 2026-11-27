@@ -254,6 +254,11 @@ func (rt *Runtime) HandleNpcAction(divisionID string, character *enterworld.Char
 		}
 		return frames, ""
 	case guildStorageFunction:
+		// Port-only: no guild warehouse while SRO_NO_ITEM_TRANSFER is on
+		// (itemtransfer.go).
+		if itemTransferBlocked() {
+			return npcFunctionRefusal(wire.ErrCodeStorageOperationBlocked), "item transfer is off (SRO_NO_ITEM_TRANSFER)"
+		}
 		// B338 lock 0x4000 makes the client ask for the guild warehouse
 		// (0x7515, npcguildstorage.go); the admission runs there.
 		return []wire.Frame{{Opcode: wire.OpNpcInteractionAck, Payload: wire.EncodeNpcInteractionAck(mask)}}, ""

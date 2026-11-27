@@ -21,6 +21,11 @@ real game window (AI co-pilot) and may take the controls at any time.
 
 ## Open the session
 
+Resuming a character that was hunting: when the `sro_connect` status offers the "last hunt plan
+(sro_hunt_start resume=true)", shows potions and a pet out, and no death or full bag, start that hunt
+first with `sro_hunt_start resume=true` and do steps 1-6 below during the first `sro_wait` windows: the
+hunt plays while you read. Then check the area against the level window (sro-leveling).
+
 1. `sro_connect` (it already returns the status), then `sro_inventory`.
    - Unspent SP or stat points in the status: `sro_build action=apply` spends both by the saved build in one
      call (no build saved yet: see sro-build). Do not spend them by hand with `sro_train` / `sro_raise_stat`
@@ -125,6 +130,9 @@ potions or arrows:
 
 ## Keep watch cheaply
 
+- Send one `sro_wait` per turn: two in one turn just run back to back. Its answer lists the rare events
+  and sums the routine ones (kills, pickups, potions, EXP lines) in one "Also:" line; `all=true` lists
+  everything.
 - Use `sro_wait` with 30-50 s and wake on events. Think again only on an event (level-up, death,
   stuck, no-potion, player-near, unique-near, chat, task-done, goal) or every 5 minutes.
 - Do not poll `sro_status` in a loop; `sro_wait` already returns a status.

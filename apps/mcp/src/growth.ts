@@ -14,7 +14,16 @@ buildTick) so a mastery gap closes the moment the SP allows.
 */
 import { createSkillTrainingContext, masteryTrainingReason } from "@/engine/foundation/gameplay/skill-catalog";
 import type { HeadlessClient } from "./client";
-import { buildByKey, planBuild, type BuildStep, type SavedBuild, type SkillRowView } from "./guide";
+import {
+	buildByKey,
+	buildWait,
+	planBuild,
+	type BuildStep,
+	type BuildWait,
+	type PlanState,
+	type SavedBuild,
+	type SkillRowView
+} from "./guide";
 import { masteryCost, masteryName, nameForSkill } from "./names";
 import type { Store } from "./store";
 
@@ -82,19 +91,26 @@ function learnableNow( c: HeadlessClient ): SkillRowView[] {
 	return out;
 }
 
+// What planBuild and buildWait take after the build.
+type PlanInputs = [
+	state: PlanState,
+	learnable: SkillRowView[],
+	masteryRule: ( id: number, levelNow: number ) => { cost: number; reason?: string; }
+];
+
 /*
 ================
-planFor
+planInputs
 
-planBuild with the character's progression and the client's training
-rules. Only steps the points held pay for: empty means nothing to spend.
+The character's progression and the client's training rules, as
+planBuild and buildWait take them. Undefined before the progression
+arrives.
 ================
 */
-export function planFor( c: HeadlessClient, build: SavedBuild ): BuildStep[] {
+function planInputs( c: HeadlessClient ): PlanInputs | undefined {
 	const p = c.gameplay?.progression;
-	if ( !p ) return [];
-	return planBuild(
-		build,
+	if ( !p ) return undefined;
+	return [
 		{
 			level: p.level ?? 1,
 			skillPoints: p.skillPoints ?? 0,
@@ -115,10 +131,35 @@ export function planFor( c: HeadlessClient, build: SavedBuild ): BuildStep[] {
 				reason: reason ?? undefined
 			};
 		}
-	);
+	];
 }
 
-function skillLabel( c: HeadlessClient, id: number ): string {
+/*
+================
+planFor
+
+planBuild with the character's progression and the client's training
+rules. Only steps the points held pay for: empty means nothing to spend.
+================
+*/
+export function planFor( c: HeadlessClient, build: SavedBuild ): BuildStep[] {
+	const inputs = planInputs( c );
+	return inputs ? planBuild( build, ...inputs ) : [];
+}
+
+/*
+================
+waitFor
+
+buildWait for the character: what an empty plan is saving the SP for.
+================
+*/
+export function waitFor( c: HeadlessClient, build: SavedBuild ): BuildWait {
+	const inputs = planInputs( c );
+	return inputs ? buildWait( build, ...inputs ) : {};
+}
+
+export function skillLabel( c: HeadlessClient, id: number ): string {
 	const row = c.gameplay?.skillCatalog?.find( r => r.id === id );
 	return `${nameForSkill( row?.name )} lv${row?.level ?? "?"}`;
 }

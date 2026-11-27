@@ -14,6 +14,7 @@ import { pathToFileURL as sourceFileUrl } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+const { copilotPetPickup } = await import( sourceFileUrl( "src/engine/runtime/copilot/copilot-commands.ts" ).href );
 const { createCopilot, copilotJson, COPILOT_FIRST_PORT, COPILOT_PAIRING_KEY } = await import(
 	sourceFileUrl( "src/engine/runtime/copilot/copilot.ts" ).href
 );
@@ -475,4 +476,72 @@ test("after the proof every message is sealed; one that fails its seal ends the 
 test("what is sent carries no byte arrays and neither the GM nor the skill catalogue", () => {
 	const text = copilotJson( { a: new Uint8Array( 4 ), gmCatalog: [ 1, 2 ], skillCatalog: [ { id: 1 } ], b: 1 } );
 	assert.deepEqual( JSON.parse( text ), { b: 1 } );
+});
+
+/*
+================
+the AI's pet pickup list
+
+Owner, 2026-11-27: in the watched window too the pet takes the AI's list
+only. The list is bounded type pairs, rebuilt as type keys; it narrows
+the pet filter of the slice handed to the simulation while the AI plays,
+and the player's own slice comes back when they take the controls or the
+AI leaves. The player's slice object is never changed.
+================
+*/
+test("the AI's pet pickup list is bounded type pairs, nothing else", () => {
+	assert.deepEqual( copilotPetPickup( [ [ 1, 1 ], [ 10, 4 ], [ 4, 1 ] ] ), [ 0x08ec, 0x256c, 0x0a6c ] );
+	for (
+		const bad of [
+			[],
+			"1,1",
+			[ [ 1 ] ],
+			[ [ 1, 1, 1 ] ],
+			[ [ 0, 1 ] ],
+			[ [ 16, 1 ] ],
+			[ [ 1, 32 ] ],
+			[ [ 1.5, 1 ] ],
+			[ [ "1", 1 ] ],
+			Array.from( { length: 9 }, () => [ 1, 1 ] )
+		]
+	) {
+		assert.equal( copilotPetPickup( bad ), null, JSON.stringify( bad ) );
+	}
+});
+
+test("the AI's pickup list narrows the window's pet filter while it plays, and only then", () => {
+	const sockets = scriptedSockets();
+	const { copilot, socket } = welcomed( sockets );
+	const player = Object.freeze( {
+		predictedRunUp: false,
+		webTransport: true,
+		jobKillNotices: true,
+		dropPlusNotices: true,
+		breakNotices: true,
+		petPickupKinds: 31
+	} );
+	assert.equal( copilot.experimental( player ), player, "no list yet: the player's own slice" );
+	assert.equal( copilot.experimentalChange(), null );
+	socket.mcpSays( { t: "pet-pickup", types: [ [ 1, 1 ], [ 10, 1 ] ] } );
+	copilot.frame( 600 );
+	assert.deepEqual( copilot.experimentalChange(), {
+		...player,
+		petPickupKinds: 3,
+		petPickupTypes: [ 0x08ec, 0x0d6c ]
+	} );
+	assert.equal( copilot.experimentalChange(), null, "said once" );
+	// The same list again changes nothing; a bad one is dropped.
+	socket.mcpSays( { t: "pet-pickup", types: [ [ 1, 1 ], [ 10, 1 ] ] } );
+	socket.mcpSays( { t: "pet-pickup", types: [ [ 99, 1 ] ] } );
+	copilot.frame( 700 );
+	assert.equal( copilot.experimentalChange(), null );
+	// The player takes the controls: their own slice, untouched.
+	copilot.toggleControl();
+	assert.equal( copilot.experimentalChange(), player );
+	assert.deepEqual( player, { ...player, petPickupKinds: 31 } );
+	copilot.toggleControl();
+	assert.equal( copilot.experimentalChange()?.petPickupKinds, 3 );
+	// The AI leaves (the row off): the player's slice again.
+	copilot.setEnabled( false );
+	assert.equal( copilot.experimentalChange(), player );
 });

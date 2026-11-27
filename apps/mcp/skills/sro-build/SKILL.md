@@ -50,12 +50,22 @@ session start or out of a hunt. It spends in this order:
 
 1. stat points by the build's style;
 2. new skill lines open now (a first heal, the next attack, the imbue) - the most value per SP;
-3. the first mastery up to the character level: no gap, full EXP;
-4. keeps a reserve: the price of the first mastery's next level, so the gap never opens at the next
-   level-up;
+3. the first mastery up to its cap: the character level up to level 8, and from level 9 on always 5 levels
+   below it (the owner's rule: from level 9 every mastery, weapon and force alike, stays at least 5 levels
+   under the character - half the EXP for half again the SP, the owner's choice);
+4. keeps a reserve: the price of the first mastery's next level, paid when the cap rises at the next
+   level-up. A first mastery further above the cap (raised before the rule) keeps no reserve, and the SP
+   goes to the steps below;
 5. above the reserve: upgrades of known lines (attacks, then buffs), and the other masteries raised only
-   as far as the line or tier they open, learned at once;
+   as far as the line or tier they open (never past the same cap), learned at once;
 6. passives last.
+
+A Chinese build without Lightning still raises Lightning to 12 for its running buff (Ghost Walk,
+Gyeonggong A, a timed speed buff: speed scrolls cost 20 silk an hour). The plan buys it once the cap allows
+(level 17 on), right after the first mastery and before any upgrade, and keeps its price (about 50 SP
+with the row) back until then: "Saving for: Lightning to level 12, then learn Ghost Walk". It never
+raises Lightning further for speed. Until the skill is learned the hunt keeps a speed scroll running
+(silk pays); after that it keeps the buff up by itself, casts it before every walk, and buys no scroll.
 
 - Know the SP ahead, not after the level-up: `sro_build action=forecast` (levels=10 by default, up to 30)
   replays this plan level by level with each level's kill SP - what each level-up buys, what waits, and
@@ -64,8 +74,7 @@ session start or out of a hunt. It spends in this order:
 - When it shows skills waiting, add SP without losing EXP first: quests (their skill EXP rewards),
   champions, giants and party monsters when safe (x2 / x15 / x7.5 SP a kill). Premium Gold Time already
   gives +100% skill EXP with its +100% EXP (3 hours of play a day); a skill-only ticket cannot run beside it.
-  A held gap costs 10% EXP a level and, on this server's numbers, helps little below a gap of 3 - keep the
-  gap at 0 while levelling.
+  The owner's 5-level gap is already in the plan; do not widen it further on your own.
 - What pays more SP per kill here (checked in the server's reward code; the community's SP guides agree):
   monsters up to 10 levels above you (+3% EXP and SP per level, at most +39%) - but solo stay within +2;
   champions x2, elites x4, giants x15, party monsters x7.5 (hunt them when safe, sro-elite); quests pay
@@ -74,8 +83,11 @@ session start or out of a hunt. It spends in this order:
   rising when BOW_CRITICAL_B opens at mastery 27), nor on a second element's imbue.
 - SP sitting at the reserve is right, not waste. Do not spend it by hand on masteries or skills the plan
   left out (`sro_train` / `sro_raise_stat` only when the player asks for something off the plan).
-- Keeping a gap on purpose (raising the first mastery late) is for SP farming at the level cap (90),
-  where EXP no longer matters - not while levelling: each level of gap costs 10% of the EXP.
+- "Nothing to spend now" names what the SP is saved for: "Saving for: learn X lv3 (41 SP); SP 15 of 41"
+  and, when the gap holds the first mastery, "Pacheon 19 waits for character level 24". Tell the player
+  that line; the hunt buys the step by itself once the SP reaches the price.
+- The 5-level gap is the owner's rule; tell the player when it holds a raise back ("Pacheon waits at 15
+  until level 21") rather than spending around it by hand.
 - `sro_build` (show) lists what it would do; `sro_train` shows every learnable skill.
 
 ## Use what you learn

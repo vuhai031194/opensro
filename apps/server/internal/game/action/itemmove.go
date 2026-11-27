@@ -34,6 +34,12 @@ func (rt *Runtime) HandleItemMove(
 	if len(payload) > 0 && payload[0] == wire.MoveTypeMallBuy {
 		return rt.HandleMallPurchase(divisionID, character, payload)
 	}
+	// Port-only: no item or gold to another player or the ground while
+	// SRO_NO_ITEM_TRANSFER is on (itemtransfer.go); "You cannot move
+	// items or trade at the moment."
+	if len(payload) > 0 && transferMoveRefused(payload[0]) {
+		return failureResult(wire.ErrCodeStorageOperationBlocked)
+	}
 	request, err := wire.DecodeItemMoveRequest(payload)
 	if err != nil {
 		// Unsupported movement types and malformed bodies both answer the

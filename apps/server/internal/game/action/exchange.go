@@ -69,6 +69,10 @@ func (rt *Runtime) HandleExchangeRequest(division string, c *enterworld.Characte
 	refuse := func(code uint8) OpResult {
 		return OpResult{Frames: []wire.Frame{{Opcode: wire.OpExchangeRequestResult, Payload: wire.EncodeExchangeResult(code)}}}
 	}
+	// Port-only: no trades while SRO_NO_ITEM_TRANSFER is on (itemtransfer.go).
+	if itemTransferBlocked() {
+		return refuse(wire.ExchangeErrCannotTrade)
+	}
 	target := rt.findCharacterByGid(division, gid)
 	if target == nil || target.ID == c.ID || target.DeletePending {
 		return refuse(wire.ExchangeErrInvalidTarget)

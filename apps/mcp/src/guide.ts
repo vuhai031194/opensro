@@ -460,6 +460,8 @@ export interface SkillRowView {
 	// The client's cast gate inputs (skill-catalog.ts): weapon kinds and
 	// item pairs such as a shield.
 	readonly admit?: PressAdmit;
+	// A movement speed buff (skill-catalog.ts speedBuff, the hste/hst2 rows).
+	readonly speedBuff?: { readonly active: boolean; };
 	readonly masteries: readonly { readonly ID: number; readonly Level: number; }[];
 }
 
@@ -468,6 +470,13 @@ export interface PlanState {
 	readonly skillPoints: number;
 	readonly statPoints: number;
 	readonly masteries: readonly { readonly id: number; readonly level: number; }[];
+}
+
+// A row's price to open: the mastery raised (0 when open) to a level, for cost SP.
+interface Opening {
+	readonly id: number;
+	readonly to: number;
+	readonly cost: number;
 }
 
 export type BuildStep =
@@ -521,12 +530,32 @@ export function lineGeneration( codename: string ): { family: string; letter: st
 
 /*
 ================
+speedLine
+
+The one off-build row a Chinese build without Lightning still takes
+(owner, 2026-11-27: speed scrolls are dear, so every Chinese character
+raises Lightning for its running buff): the first Lightning speed row,
+Gyeonggong A at Lightning 12.
+================
+*/
+export function speedLine( build: SavedBuild, row: SkillRowView ): boolean {
+	if ( !row.speedBuff || row.level !== 1 || !row.trainable ) return false;
+	if ( build.masteries.includes( MASTERY.lightning ) ) return false;
+	if ( !build.masteries.length || !build.masteries.every( id => CHINESE_MASTERIES.has( id ) ) ) return false;
+	const needs = row.masteries.filter( m => m.ID );
+	return needs.length > 0 &&
+		needs.every( m => m.ID === MASTERY.lightning && m.Level <= SPEED_LIGHTNING_LEVEL );
+}
+
+/*
+================
 buildRowFilter
 
 The rows of the build worth SP: trainable rows of the build's masteries,
 but not a second element's imbue and not an older generation of a line a
 newer generation has replaced, and not a row that needs a shield when the
-build's weapons are all two-handed. `levels` is read live, so a raise the
+build's weapons are all two-handed; plus the one off-build speed row a
+Chinese build takes (speedLine). `levels` is read live, so a raise the
 plan makes counts at once.
 ================
 */
@@ -561,8 +590,9 @@ export function buildRowFilter(
 	// and had it refused every buff round).
 	const shields = shieldFits( undefined, BUILD_WEAPONS[build.key] );
 	return row =>
+		speedLine( build, row ) ||
 		row.trainable && row.masteries.length > 0 && row.masteries.every( m => !m.ID || buildSet.has( m.ID ) ) &&
-		!spareImbue( row ) && !superseded( row ) && (shields || !needsShield( row ));
+			!spareImbue( row ) && !superseded( row ) && (shields || !needsShield( row ));
 }
 
 /*
@@ -582,8 +612,9 @@ nothing for skills. Hence the order:
 	1. stat points by the build's style;
 	2. new lines of the build's masteries open now (cheap, the most
 	   value per SP: a first heal, an attack, the imbue);
-	3. the first mastery up to the character level (no gap: full EXP),
-	   each raise followed by the lines it opens;
+	3. the first mastery up to masteryCap (the character level, or HELD_GAP
+	   below it from HELD_GAP_FROM_LEVEL on), each raise followed by the
+	   lines it opens;
 	4. a reserve: the price of the first mastery's next level stays
 	   unspent, so the gap never opens at the next level-up;
 	5. from what is left above the reserve: upgrades of known lines,
@@ -596,6 +627,22 @@ spends SP (owner, 2026-11-27: "only raise what the weapon and force
 skills need, never spend at random").
 ================
 */
+/*
+================
+masteryCap
+
+The highest level any mastery may reach at a character level (owner,
+2026-11-27): up to HELD_GAP_FROM_LEVEL - 1 the masteries keep up with
+the level, and from then on every one stays at least HELD_GAP levels
+below it. The server pays a gap of g (level minus the highest mastery)
+EXP x (1 - 0.1g) and skill EXP x (1 + 0.1g) (action/reward.go), so a gap
+of 5 is half the EXP for half again the SP: the owner's choice.
+================
+*/
+export function masteryCap( level: number ): number {
+	return level >= HELD_GAP_FROM_LEVEL ? Math.max( 0, level - HELD_GAP ) : level;
+}
+
 export function planBuild(
 	build: SavedBuild,
 	state: PlanState,
@@ -637,12 +684,13 @@ export function planBuild(
 	};
 	learnFirstLines( 0 );
 
-	// The first mastery to the character level: no gap, full EXP.
+	// The first mastery to the cap (masteryCap: the level, or the held gap).
+	const cap = masteryCap( state.level );
 	const first = build.masteries[0];
 	if ( first !== undefined ) {
 		for ( let guard = 0; guard < 200; guard++ ) {
 			const now = levels.get( first ) ?? 0;
-			if ( now >= state.level ) break;
+			if ( now >= cap ) break;
 			const rule = masteryRule( first, now );
 			if ( rule.reason || rule.cost > sp ) break;
 			sp -= rule.cost;
@@ -652,10 +700,58 @@ export function planBuild(
 		}
 	}
 
-	// The reserve: the first mastery's next level, paid at the next level-up.
+	// The reserve: the first mastery's next level, paid at the next level-up,
+	// kept only when the held gap lets that raise happen at the next level-up.
+	// A mastery held above the cap otherwise locked every SP for levels
+	// (playtest 2026-11-27: Pacheon 18 at level 19 kept 41 SP back for a raise
+	// due at level 24, and nothing was learned).
 	const firstNow = first === undefined ? 0 : levels.get( first ) ?? 0;
-	const nextFirst = first === undefined ? undefined : masteryRule( first, firstNow );
-	const reserve = nextFirst && !nextFirst.reason && nextFirst.cost < Number.MAX_SAFE_INTEGER ? nextFirst.cost : 0;
+	const due = first !== undefined && firstNow < masteryCap( state.level + 1 );
+	const nextFirst = first === undefined || !due ? undefined : masteryRule( first, firstNow );
+	let reserve = nextFirst && !nextFirst.reason && nextFirst.cost < Number.MAX_SAFE_INTEGER ? nextFirst.cost : 0;
+
+	// What opening a row costs: the one other mastery it needs, raised to the
+	// level it needs within the cap. Undefined when it needs the first
+	// mastery or two masteries, or a raise is refused; cost 0 and id 0 when
+	// it is open already.
+	const opening = ( row: SkillRowView ): Opening | undefined => {
+		let cost = 0, id = 0, to = 0;
+		for ( const m of row.masteries ) {
+			if ( !m.ID ) continue;
+			const now = levels.get( m.ID ) ?? 0;
+			if ( now >= m.Level ) continue;
+			if ( m.ID === first || m.Level > cap || id ) return undefined;
+			for ( let l = now; l < m.Level; l++ ) {
+				const rule = masteryRule( m.ID, l );
+				if ( rule.reason ) return undefined;
+				cost += rule.cost;
+			}
+			id = m.ID;
+			to = m.Level;
+		}
+		return { id, to, cost };
+	};
+	const openAndLearn = ( o: Opening, row: SkillRowView ) => {
+		for ( let l = levels.get( o.id ) ?? 0; o.id && l < o.to; l++ ) {
+			const rule = masteryRule( o.id, l );
+			sp -= rule.cost;
+			steps.push( { kind: "mastery", id: o.id, toLevel: l + 1, cost: rule.cost } );
+		}
+		if ( o.id ) levels.set( o.id, o.to );
+		learn( row );
+	};
+
+	// The speed line (speedLine) before any upgrade: Lightning to its row and
+	// the row, paid above the reserve, or its price kept back with the
+	// reserve so upgrades do not eat it (owner, 2026-11-27: a level-19 archer
+	// ran without speed while every SP went to upgrades, and scrolls cost silk).
+	const speed = learnable.find( row => speedLine( build, row ) && !learned.has( row.id ) );
+	const speedOpening = speed && opening( speed );
+	if ( speed && speedOpening ) {
+		const total = speedOpening.cost + speed.spCost;
+		if ( total <= sp - reserve ) openAndLearn( speedOpening, speed );
+		else reserve += total;
+	}
 
 	// Upgrades of known lines that are open now: attacks, then buffs.
 	const upgrades = () =>
@@ -672,45 +768,20 @@ export function planBuild(
 	// The other masteries: raised only as far as a row they would open, and
 	// only when the raise and the row both fit above the reserve.
 	for ( let guard = 0; guard < 200; guard++ ) {
-		let best: { row: SkillRowView; id: number; to: number; cost: number; } | undefined;
+		let best: { row: SkillRowView; open: Opening; } | undefined;
 		for ( const row of learnable ) {
 			if ( row.passive || learned.has( row.id ) || !inBuild( row ) || opened( row ) ) continue;
-			let cost = 0, id = 0, to = 0, blocked = false;
-			for ( const m of row.masteries ) {
-				if ( !m.ID ) continue;
-				const now = levels.get( m.ID ) ?? 0;
-				if ( now >= m.Level ) continue;
-				if ( m.ID === first || m.Level > state.level || id ) {
-					blocked = true;
-					break;
-				}
-				for ( let l = now; l < m.Level; l++ ) {
-					const rule = masteryRule( m.ID, l );
-					if ( rule.reason ) {
-						blocked = true;
-						break;
-					}
-					cost += rule.cost;
-				}
-				id = m.ID;
-				to = m.Level;
-			}
-			if ( blocked || !id ) continue;
-			const total = cost + row.spCost;
+			const open = opening( row );
+			if ( !open?.id ) continue;
+			const total = open.cost + row.spCost;
 			if ( total > sp - reserve ) continue;
 			const better = !best || KIND_ORDER[skillKind( row )] < KIND_ORDER[skillKind( best.row )] ||
 				(KIND_ORDER[skillKind( row )] === KIND_ORDER[skillKind( best.row )] &&
-					total < best.cost + best.row.spCost);
-			if ( better ) best = { row, id, to, cost };
+					total < best.open.cost + best.row.spCost);
+			if ( better ) best = { row, open };
 		}
 		if ( !best ) break;
-		for ( let l = levels.get( best.id ) ?? 0; l < best.to; l++ ) {
-			const rule = masteryRule( best.id, l );
-			sp -= rule.cost;
-			steps.push( { kind: "mastery", id: best.id, toLevel: l + 1, cost: rule.cost } );
-		}
-		levels.set( best.id, best.to );
-		learn( best.row );
+		openAndLearn( best.open, best.row );
 		learnFirstLines( reserve );
 		for ( const row of upgrades() ) {
 			if ( row.spCost <= sp - reserve ) learn( row );
@@ -727,6 +798,81 @@ export function planBuild(
 	return steps;
 }
 
+// Enough SP for any plan: the "what is the SP saved for" plan never runs out.
+const PLAN_SP_UNLIMITED = 1e9;
+// The highest character level the held-gap search looks at.
+const MAX_CHARACTER_LEVEL = 140;
+
+export interface BuildWait {
+	// What the SP is saved for: the first SP step a plan with enough SP would
+	// take, as one goal - a mastery raised to a level, the row that raise
+	// opens, or both - with the whole price.
+	readonly next?: {
+		readonly mastery?: { readonly id: number; readonly toLevel: number; };
+		readonly skill?: { readonly id: number; readonly what: SkillKind; };
+		readonly cost: number;
+	};
+	// The first mastery held by the gap: its next level and the character level that allows it.
+	readonly held?: { readonly id: number; readonly toLevel: number; readonly fromLevel: number; };
+}
+
+/*
+================
+goalOf
+
+The plan's first goal: a run of raises of one mastery and the row right
+after them, or a lone row, with the price of the whole run.
+================
+*/
+function goalOf( steps: readonly BuildStep[] ): BuildWait["next"] {
+	const head = steps[0];
+	if ( !head || head.kind === "stat" ) return undefined;
+	if ( head.kind === "skill" ) return { skill: { id: head.id, what: head.what }, cost: head.cost };
+	let cost = 0, toLevel = head.toLevel, i = 0;
+	for ( ; i < steps.length; i++ ) {
+		const s = steps[i];
+		if ( s.kind !== "mastery" || s.id !== head.id ) break;
+		cost += s.cost;
+		toLevel = s.toLevel;
+	}
+	const after = steps[i];
+	if ( after?.kind !== "skill" ) return { mastery: { id: head.id, toLevel }, cost };
+	return { mastery: { id: head.id, toLevel }, skill: { id: after.id, what: after.what }, cost: cost + after.cost };
+}
+
+/*
+================
+buildWait
+
+Why planBuild has nothing to buy, said for the player and the AI: the step
+the SP is being saved for (the first one a plan with enough SP would take,
+with its price) and, when the held gap stops the first mastery, the level
+from which its next level is allowed. Without it the AI read "nothing to
+spend" as a fault and spent the SP by hand (playtest 2026-11-27).
+================
+*/
+export function buildWait(
+	build: SavedBuild,
+	state: PlanState,
+	learnable: readonly SkillRowView[],
+	masteryRule: ( id: number, levelNow: number ) => { cost: number; reason?: string; }
+): BuildWait {
+	const rich = planBuild(
+		build,
+		{ ...state, skillPoints: PLAN_SP_UNLIMITED, statPoints: 0 },
+		learnable,
+		masteryRule
+	);
+	const next = goalOf( rich.filter( s => s.kind !== "stat" ) );
+	const first = build.masteries[0];
+	const now = first === undefined ? 0 : state.masteries.find( m => m.id === first )?.level ?? 0;
+	if ( first === undefined || now < masteryCap( state.level ) ) return { next };
+	for ( let level = state.level + 1; level <= MAX_CHARACTER_LEVEL; level++ ) {
+		if ( masteryCap( level ) > now ) return { next, held: { id: first, toLevel: now + 1, fromLevel: level } };
+	}
+	return { next };
+}
+
 // ============================================================================
 // SP forecast
 
@@ -737,6 +883,25 @@ const GAP_RATE_MIN = 0.1;
 const GAP_RATE_MAX = 1.9;
 // The Chinese mastery total (progression.TotalMasteryCapChina).
 const MASTERY_TOTAL_CAP = 300;
+// The Chinese masteries: a build of these alone can raise Lightning for
+// its speed line (speedLine).
+const CHINESE_MASTERIES: ReadonlySet<number> = new Set( [
+	MASTERY.bicheon,
+	MASTERY.heuksal,
+	MASTERY.pacheon,
+	MASTERY.cold,
+	MASTERY.lightning,
+	MASTERY.fire,
+	MASTERY.force
+] );
+// The first Lightning speed row is the Gyeonggong A line at Lightning 12
+// (skilldata SKILL_CH_LIGHTNING_GYEONGGONG_A_01, dura hste: a timed speed
+// buff; the B and D lines are the dash, tele). The C line at 52 is not
+// worth raising an off-build mastery that far.
+const SPEED_LIGHTNING_LEVEL = 12;
+// The gap the owner holds from level 9 on (masteryCap).
+const HELD_GAP = 5;
+const HELD_GAP_FROM_LEVEL = 9;
 
 export interface CatalogueRow extends SkillRowView {
 	// The skill line: rows of one group are its levels (tiers).
@@ -834,13 +999,16 @@ export function forecastBuild( q: ForecastQuery ): Forecast {
 		if ( !economy ) break;
 		const learnable = q.catalogue.filter( row => {
 			if ( !row.trainable || learned.has( row.id ) ) return false;
+			if ( speedLine( q.build, row ) ) return true;
 			if ( !row.masteries.length || !row.masteries.every( m => !m.ID || buildSet.has( m.ID ) ) ) return false;
 			if ( row.level <= 1 || row.group === undefined ) return true;
 			const previous = byGroupLevel.get( `${row.group}:${row.level - 1}` );
 			return previous === undefined || learned.has( previous );
 		} );
 		const total = () => [ ...masteries.values() ].reduce( ( s, l ) => s + l, 0 );
-		const cap = first === undefined ? level : level - (q.holdGap ?? 0);
+		// The planner holds the owner's gap itself (masteryCap); a scenario's
+		// held gap can only widen it.
+		const cap = first === undefined ? level : Math.min( masteryCap( level ), level - (q.holdGap ?? 0) );
 		const spAtLevel = sp;
 		const plan = planBuild(
 			q.build,
@@ -872,7 +1040,7 @@ export function forecastBuild( q: ForecastQuery ): Forecast {
 		}
 		sp -= spent;
 		const firstLevel = first === undefined ? level : masteries.get( first ) ?? 0;
-		if ( firstLevel < level - (q.holdGap ?? 0) ) gapLevels.push( level );
+		if ( firstLevel < cap ) gapLevels.push( level );
 		// What the build would still learn now: open non-passive rows it could not pay for.
 		const wanted = buildRowFilter( q.build, learnable, masteries );
 		const waitingRows = learnable.filter( row =>

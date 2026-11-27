@@ -117,6 +117,10 @@ func (rt *Runtime) HandleStallCreate(division string, c *enterworld.Character, p
 	unlock := rt.lockDivision(division)
 	defer unlock()
 	refuse := func(code uint8) OpResult { return stallAnswer(wire.OpStallCreateResult, code) }
+	// Port-only: no stalls while SRO_NO_ITEM_TRANSFER is on (itemtransfer.go).
+	if itemTransferBlocked() {
+		return refuse(wire.StallErrMarketClosed)
+	}
 	if n := utf8.RuneCountInString(title); n == 0 || n > stall.TextLimit {
 		return refuse(wire.StallErrNameLength)
 	}
@@ -782,6 +786,11 @@ func (rt *Runtime) HandleStallBuy(division string, c *enterworld.Character, payl
 	}
 	unlock := rt.lockDivision(division)
 	defer unlock()
+	// Port-only: a stall opened before SRO_NO_ITEM_TRANSFER went on sells
+	// nothing (itemtransfer.go).
+	if itemTransferBlocked() {
+		return stallAnswer(wire.OpStallBuyResult, wire.StallErrMarketClosed)
+	}
 	ownerName, visiting := rt.Stalls.Visiting(division, c.Name)
 	if !visiting {
 		return stallAnswer(wire.OpStallBuyResult, wire.StallErrNotVisiting)

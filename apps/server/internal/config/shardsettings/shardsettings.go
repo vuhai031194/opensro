@@ -450,6 +450,10 @@ var Settings = []Setting{
 	// native.
 	{Env: "SRO_JOB_BLOCK_RESURRECTION_SCROLL", NomadVar: "job_block_resurrection_scroll", Default: "0"},
 	{Env: "SRO_JOB_BLOCK_REVERSE_RETURN_SCROLL", NomadVar: "job_block_reverse_return_scroll", Default: "0"},
+	// Owner, 2026-11-27: no item or gold changes hands between players (no
+	// trade, stall, guild warehouse or ground drop; NPC shops still buy), a
+	// live tunable (game/tunables). 0 is native.
+	{Env: "SRO_NO_ITEM_TRANSFER", NomadVar: "no_item_transfer", Default: "0"},
 	// Owner, 2026-10-15: level-20 thief suits wear the Moonlit Ash look.
 	{Env: "SRO_MOONLIT_THIEF_SUIT", NomadVar: "moonlit_thief_suit", Default: "on"},
 	// Owner, 2026-10-14: no transport summon during the Bandit Den countdown.

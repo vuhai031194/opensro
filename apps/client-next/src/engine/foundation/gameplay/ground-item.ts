@@ -91,6 +91,39 @@ export function pickupItemKind( typeFlags: number ): number {
 	}
 	return PICKUP_KIND_OTHER;
 }
+
+/*
+================
+pickupTypeKey
+
+A drop's type word without its two lowest bits, which are flags and no
+part of the TIDs (TID1 bits 2-4, TID2 5-6, TID3 7-10, TID4 11 up, as
+pickupItemKind reads them): what a pickup type list names (#841,
+ExperimentalGameplay petPickupTypes). An HP potion is 0x08ec, an elixir
+0x0d6c, lucky powder 0x156c.
+================
+*/
+export const PICKUP_TYPE_MASK = 0xfffc;
+
+export function pickupTypeKey( typeFlags: number ): number {
+	return typeFlags & PICKUP_TYPE_MASK;
+}
+
+/*
+================
+etcTypeKey / etcTypePair
+
+The type key of an ETC item (TID1 3, TID2 3) by its TID3 and TID4, as
+pickupTypeKey keys a drop, and back.
+================
+*/
+export function etcTypeKey( tid3: number, tid4: number ): number {
+	return (tid4 << 11) | (tid3 << 7) | (3 << 5) | (3 << 2);
+}
+
+export function etcTypePair( key: number ): [number, number] {
+	return [ (key >>> 7) & 15, key >>> 11 ];
+}
 // CIItem_ParseSpawnPacket 0x86e4e0; server item/wire/grounditemrow.go.
 export function decodeGroundItem( p: Uint8Array, typeFlags: number, appear: boolean, name: string ): EntityState {
 	const v = viewOf( p );

@@ -120,6 +120,11 @@ func (rt *Runtime) HandleGuildStorageOpen(division string, c *enterworld.Charact
 	if c == nil || err != nil || r.Done() != nil {
 		return guildNpcAnswer(opGuildStorageOpened, guildNpcRefused)
 	}
+	// Port-only: no guild warehouse while SRO_NO_ITEM_TRANSFER is on
+	// (itemtransfer.go).
+	if itemTransferBlocked() {
+		return guildNpcAnswer(opGuildStorageOpened, guildNpcRefused)
+	}
 	unlock := rt.lockDivision(division)
 	defer unlock()
 	if !rt.guildManagerNpc(division, c, gid) {

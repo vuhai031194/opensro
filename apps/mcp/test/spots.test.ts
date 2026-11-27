@@ -3,9 +3,10 @@
 
 spots.test.ts - the farm spots a character remembers (spots.ts)
 
-Samples of one area add up; a death weighs as minutes lost; a spot counts
-for a level near the one it was farmed at, once proven. No game server
-needed.
+Samples of one area add up within the remembered window; a spot ranks by
+EXP a minute, a death weighing as minutes lost; a spot counts for a level
+near the one it was farmed at, once proven, and not when its monsters
+are far below the character. No game server needed.
 
 ===========================================================================
 */
@@ -14,10 +15,23 @@ import assert from "node:assert/strict";
 import { recordSpot, spotRate, spotsFor, spotText } from "../src/spots";
 
 const AT = "2026-11-27T18:00:00.000Z";
+const SAMPLE = { radius: 60, deaths: 0, levelSum: 0, levelKills: 0 };
 
 test("Samples within a spot add up; a far one is a new spot, newest first", () => {
-	let spots = recordSpot( [], { x: 5176, y: 788, radius: 60, level: 12, minutes: 1, kills: 4, deaths: 0 }, AT );
-	spots = recordSpot( spots, { x: 5190, y: 800, radius: 90, level: 13, minutes: 2, kills: 6, deaths: 1 }, AT );
+	let spots = recordSpot( [], { ...SAMPLE, x: 5176, y: 788, level: 12, minutes: 1, kills: 4, exp: 400 }, AT );
+	spots = recordSpot( spots, {
+		...SAMPLE,
+		x: 5190,
+		y: 800,
+		radius: 90,
+		level: 13,
+		minutes: 2,
+		kills: 6,
+		deaths: 1,
+		exp: 700,
+		levelSum: 72,
+		levelKills: 6
+	}, AT );
 	assert.equal( spots.length, 1 );
 	assert.deepEqual( spots[0], {
 		x: 5176,
@@ -27,21 +41,62 @@ test("Samples within a spot add up; a far one is a new spot, newest first", () =
 		minutes: 3,
 		kills: 10,
 		deaths: 1,
+		exp: 1100,
+		levelSum: 72,
+		levelKills: 6,
 		seenAt: AT
 	} );
-	spots = recordSpot( spots, { x: 4749, y: 619, radius: 60, level: 13, minutes: 1, kills: 2, deaths: 0 }, AT );
+	spots = recordSpot( spots, { ...SAMPLE, x: 4749, y: 619, level: 13, minutes: 1, kills: 2, exp: 200 }, AT );
 	assert.equal( spots.length, 2 );
 	assert.equal( spots[0].x, 4749 );
 });
 
-test("A death costs ten minutes of kills; spots count once proven and near the level", () => {
+test("The newest quarter hour weighs most: an area that thinned shows its rate now", () => {
+	// An hour at 6 kills a minute, then a sample at 1.7.
+	const busy = { ...SAMPLE, x: 4755, y: 659, level: 18, minutes: 60, kills: 360, exp: 360 * 275 };
+	let spots = recordSpot( [], busy, AT );
+	assert.equal( spots[0].minutes, 60, "a first sample is kept whole" );
+	for ( let i = 0; i < 30; i++ ) {
+		spots = recordSpot( spots, { ...busy, minutes: 1, kills: 1.7, exp: 1.7 * 275 }, AT );
+	}
+	assert.ok( Math.abs( spots[0].minutes - 15 ) < 0.5, "a quarter hour remembered" );
+	assert.ok( spots[0].kills / spots[0].minutes < 2.5, `rate now ${spots[0].kills / spots[0].minutes}` );
+});
+
+test("A spot saved before EXP was counted starts again, and is not offered until proven", () => {
+	const legacy = { x: 0, y: 0, radius: 60, level: 12, minutes: 40, kills: 240, deaths: 0, seenAt: AT };
+	assert.deepEqual( spotsFor( [ legacy ], 12 ), [] );
+	const spots = recordSpot( [ legacy ], { ...SAMPLE, x: 5, y: 5, level: 12, minutes: 1, kills: 3, exp: 300 }, AT );
+	assert.equal( spots.length, 1 );
+	assert.equal( spots[0].minutes, 1 );
+	assert.equal( spots[0].kills, 3 );
+});
+
+test("Spots rank by EXP a minute; a death costs ten minutes; low monsters drop a spot", () => {
 	const base = { radius: 60, deaths: 0, seenAt: AT };
-	const good = { ...base, x: 0, y: 0, level: 12, minutes: 10, kills: 50 };
-	const deadly = { ...base, x: 500, y: 0, level: 12, minutes: 10, kills: 60, deaths: 2 };
-	const young = { ...base, x: 1000, y: 0, level: 12, minutes: 2, kills: 30 };
-	const low = { ...base, x: 1500, y: 0, level: 5, minutes: 20, kills: 200 };
-	assert.equal( spotRate( good ), 5 );
-	assert.equal( spotRate( deadly ), 2 );
-	assert.deepEqual( spotsFor( [ deadly, young, low, good ], 14 ), [ good, deadly ] );
-	assert.equal( spotText( good ), "(0, 0) radius 60: 5.0 kills/min over 10 min at level 12" );
+	// Many kills of low monsters: under the faster EXP of fewer, stronger ones.
+	const many = { ...base, x: 0, y: 0, level: 18, minutes: 10, kills: 60, exp: 6000, levelSum: 960, levelKills: 60 };
+	const strong = {
+		...base,
+		x: 500,
+		y: 0,
+		level: 18,
+		minutes: 10,
+		kills: 30,
+		exp: 9000,
+		levelSum: 570,
+		levelKills: 30
+	};
+	const deadly = { ...strong, x: 900, deaths: 2, exp: 21000 };
+	const young = { ...strong, x: 1000, minutes: 2 };
+	const old = { ...base, x: 1500, y: 0, level: 13, minutes: 20, kills: 200, exp: 9000 };
+	assert.equal( spotRate( strong ), 900 );
+	assert.equal( spotRate( deadly ), 700 );
+	assert.deepEqual( spotsFor( [ many, deadly, young, old, strong ], 18 ), [ strong, deadly, many ] );
+	// At 19 the Lv 16 monsters are three below: that spot is left.
+	assert.deepEqual( spotsFor( [ many, strong ], 19 ), [ strong ] );
+	assert.equal(
+		spotText( strong ),
+		"(500, 0) radius 60: 900 EXP/min, 3.0 kills/min, monsters Lv 19 over the last 10 min at level 18"
+	);
 });

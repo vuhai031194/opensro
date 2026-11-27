@@ -13,7 +13,11 @@ hands the AI's gameplay commands to the simulation, so the AI keeps
 playing while the player watches the real game. The player can take
 control (the AI's commands are then refused here) and give it back.
 When this window closes, the MCP signs the character back in itself;
-turning the row off instead parks the AI (setEnabled).
+turning the row off instead parks the AI (setEnabled). While the AI
+plays here, its pet pickup list (copilotPetPickup) narrows this window's
+pet filter (experimental): the player's own Experimental slice comes
+back when they take the controls or the AI leaves, and their saved
+settings are never written.
 
 Only a paired MCP is trusted. The player pastes the MCP's pairing code
 here once per character (pair; kept in this browser's storage). On each
@@ -39,7 +43,9 @@ import type { EntityState, WorldBatch, WorldEvent } from "@/engine/contracts/wor
 import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay";
 import type { SessionState } from "@/engine/contracts/session";
 import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
-import { copilotCommand } from "./copilot-commands";
+import { PICKUP_KIND_EQUIPMENT, PICKUP_KIND_GOLD } from "@/engine/foundation/gameplay/ground-item";
+import type { ExperimentalGameplay } from "@/engine/foundation/ui/experimental-options";
+import { copilotCommand, copilotPetPickup } from "./copilot-commands";
 import {
 	channelKeys,
 	openSealed,
@@ -105,6 +111,12 @@ export interface Copilot {
 	unpair(): void;
 	// The AI's gameplay commands to issue this frame (none while the player plays).
 	frame( now: number ): readonly GameplayCommand[];
+	// The player's Experimental gameplay slice: the slice for the
+	// simulation now (with the AI's pet pickup list while it plays here).
+	experimental( slice: ExperimentalGameplay ): ExperimentalGameplay;
+	// The slice again when the AI's list came or went since the last one
+	// handed out; null when nothing changed or no slice is known yet.
+	experimentalChange(): ExperimentalGameplay | null;
 	view(): CopilotView;
 	dispose(): void;
 }
@@ -165,6 +177,10 @@ export function createCopilot(
 	let session: SessionState | null = null, sessionDirty = false, simTimeMs = 0;
 	let gameplay: GameplayState | null = null;
 	let outbox: WorldEvent[] = [], needSnapshot = false, berserk = 0;
+	// The AI's pet pickup list (type keys) for this connection, the
+	// player's own Experimental slice, and the list last applied to it.
+	let aiPickup: readonly number[] | null = null;
+	let playerSlice: ExperimentalGameplay | null = null, appliedPickup: readonly number[] | null = null;
 	const entities = new Map<number, EntityState>(), hp = new Map<number, number>(), dead = new Set<number>();
 	const inbox: Inbound[] = [];
 
@@ -334,6 +350,27 @@ export function createCopilot(
 		welcomed = false;
 		keys = null;
 		outbox = [];
+		aiPickup = null;
+	}
+
+	/*
+	================
+	pickupNow / effectiveSlice
+
+	The AI's list while it plays here (null while the player holds the
+	controls or no AI is connected), and the player's slice with it: gold
+	and gear by kind, the list's types besides.
+	================
+	*/
+	function pickupNow(): readonly number[] | null {
+		return enabled && welcomed && aiPlays && inWorld() ? aiPickup : null;
+	}
+
+	function effectiveSlice( slice: ExperimentalGameplay ): ExperimentalGameplay {
+		appliedPickup = pickupNow();
+		return appliedPickup ?
+			{ ...slice, petPickupKinds: PICKUP_KIND_GOLD | PICKUP_KIND_EQUIPMENT, petPickupTypes: appliedPickup } :
+			slice;
 	}
 
 	/*
@@ -414,6 +451,13 @@ export function createCopilot(
 			case "status":
 				if ( welcomed && typeof opened.line === "string" ) line = opened.line.slice( 0, COPILOT_MAX_LINE );
 				return;
+			case "pet-pickup": {
+				// Only the pet filter's types, rebuilt and bounded
+				// (copilot-commands.ts); kept for this connection only.
+				const types = welcomed ? copilotPetPickup( opened.types ) : null;
+				if ( types && types.join() !== aiPickup?.join() ) aiPickup = types;
+				return;
+			}
 			case "command": {
 				// Rebuilt field by field (copilot-commands.ts): only what the
 				// kind allows reaches the simulation.
@@ -584,6 +628,14 @@ export function createCopilot(
 			const due = commands;
 			commands = [];
 			return due;
+		},
+		experimental( slice ) {
+			playerSlice = slice;
+			return effectiveSlice( slice );
+		},
+		experimentalChange() {
+			if ( !playerSlice || pickupNow() === appliedPickup ) return null;
+			return effectiveSlice( playerSlice );
 		},
 		view() {
 			if ( !enabled || !inWorld() ) return { mode: "off", line: "" };

@@ -72,23 +72,36 @@ function scriptedOwner( bagSize: number, bag: ReturnType<typeof row>[], petBag: 
 	return { client: client as unknown as HeadlessClient, commands, pet, gameplay };
 }
 
-test("The pet's potions, arrows and scrolls come into the bag; its gear and elixirs stay", async () => {
-	const { client, gameplay, pet } = scriptedOwner( 10, [], [
+test("The pet's potions, the worn bow's arrows and scrolls come into the bag; gear, elixirs and bolts stay", async () => {
+	// A bow worn (durability: a broken one counts as none).
+	const bow = { ...row( 6, "ITEM_CH_BOW_01_A", 1, WEAPON ), durability: 30 };
+	const { client, gameplay, pet } = scriptedOwner( 10, [ bow ], [
 		row( 0, "ITEM_ETC_HP_POTION_01", 30 ),
 		row( 1, "ITEM_CH_BOW_01_A", 1, WEAPON ),
 		row( 2, "ITEM_ETC_AMMO_ARROW_01", 250 ),
 		row( 3, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A_01", 2 ),
-		row( 4, "ITEM_ETC_SCROLL_RETURN_01", 1 )
+		row( 4, "ITEM_ETC_SCROLL_RETURN_01", 1 ),
+		row( 5, "ITEM_ETC_AMMO_BOLT_01", 20 )
 	] );
 	assert.deepEqual( petSupplies( client ).map( x => x.item.slot ), [ 0, 2, 4 ] );
 	const notes = await unloadPet( client );
 	assert.equal( notes.length, 3 );
 	assert.deepEqual( gameplay.inventory.map( i => i.codename ), [
+		"ITEM_CH_BOW_01_A",
 		"ITEM_ETC_HP_POTION_01",
 		"ITEM_ETC_AMMO_ARROW_01",
 		"ITEM_ETC_SCROLL_RETURN_01"
 	] );
-	assert.deepEqual( pet.inventory.map( i => i.slot ), [ 1, 3 ], "the bow and the elixir stay with the pet" );
+	assert.deepEqual( pet.inventory.map( i => i.slot ), [ 1, 3, 5 ], "the bow, the elixir and the bolts stay" );
+});
+
+test("Herbs and pills in the pet are taken into the bag, a mall potion bag or not", () => {
+	const { client } = scriptedOwner( 10, [
+		row( 13, "ITEM_MALL_HP_SUPERSET_3_BAG", 1000 ),
+		row( 14, "ITEM_MALL_MP_SUPERSET_3_BAG", 1000 )
+	], [ row( 0, "ITEM_ETC_ALL_POTION_01", 40 ), row( 1, "ITEM_ETC_CURE_ALL_01", 5 ) ] );
+	// The owner's pickup list takes herbs whatever the stock (2026-11-27).
+	assert.deepEqual( petSupplies( client ).map( x => x.item.slot ), [ 0, 1 ] );
 });
 
 test("Unloading the pet stops while the bag keeps two slots for drops", async () => {
@@ -108,12 +121,12 @@ test("A transfer the bag has no room for is not taken", async () => {
 	assert.equal( pet.inventory.length, 1 );
 });
 
-test("Only plain equipment is ever junk: potions, elixirs, scrolls and pet items stay", () => {
+test("The bag's potions, elixirs, scrolls and pet items are never junk", () => {
 	const { client } = scriptedOwner( 10, [
 		row( 13, "ITEM_ETC_HP_POTION_01", 30 ),
 		row( 14, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A_01", 2 ),
 		row( 15, "ITEM_ETC_SCROLL_RETURN_01", 1 ),
 		row( 16, "ITEM_COS_P_RABBIT_SCROLL", 1 )
-	], [ row( 0, "ITEM_ETC_AMMO_ARROW_01", 250 ) ] );
+	], [ row( 0, "ITEM_ETC_SCROLL_RETURN_01", 1 ) ] );
 	assert.deepEqual( junkNow( client, undefined, true ), [] );
 });

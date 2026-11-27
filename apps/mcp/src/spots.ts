@@ -5,11 +5,19 @@ spots.ts - the farm spots a character remembers
 
 Owner, 2026-11-27: "lưu lại các vị trí farm tốt" (remember the good farm
 spots). Each hunt's area is sampled while it runs (runtime spotTick): the
-minutes spent, the kills and the deaths there, at the character's level.
-A spot is the plan's centre; hunts within SPOT_MERGE of one add to it.
-A thin area (runtime thinArea) moves to the best spot for the level, and
-the status lists them for the model and the owner. Kept in the
-character's playbook (store.ts).
+minutes spent, the kills, the EXP and the deaths there, the killed
+monsters' levels, at the character's level. A spot is the plan's centre;
+hunts within SPOT_MERGE of one add to it. A thin area (runtime thinArea)
+moves to the best spot for the level, and the status lists them for the
+model and the owner. Kept in the character's playbook (store.ts).
+
+A spot is ranked by EXP a minute, not kills: kills ranked a level 18 on
+level 10-14 tigers, ~1% of a level a minute, for two hours (playtest,
+2026-11-27). Its monsters SPOT_MONSTERS_BELOW or more levels under the
+character drop it (the guide's own window is level-2..+2, guide.ts). A
+spot remembers about SPOT_WINDOW_MINUTES, the newest weighing most: an
+area thinned by other hunters showed "6.2 kills/min" from an hour before
+while it gave 1.7.
 
 ===========================================================================
 */
@@ -24,6 +32,12 @@ export interface FarmSpot {
 	readonly minutes: number;
 	readonly kills: number;
 	readonly deaths: number;
+	// The EXP gained there. Spots saved before it was counted lack it, and
+	// are not offered until farmed again.
+	readonly exp?: number;
+	// The killed monsters' levels added up, over levelKills kills.
+	readonly levelSum?: number;
+	readonly levelKills?: number;
 	readonly seenAt: string;
 }
 
@@ -35,6 +49,9 @@ export interface SpotSample {
 	readonly minutes: number;
 	readonly kills: number;
 	readonly deaths: number;
+	readonly exp: number;
+	readonly levelSum: number;
+	readonly levelKills: number;
 }
 
 // Hunts whose centres lie this close are one spot.
@@ -45,6 +62,12 @@ const SPOTS_KEPT = 30;
 // was farmed at, and once it has this many minutes behind it.
 export const SPOT_LEVEL_BAND = 4;
 export const SPOT_MIN_MINUTES = 5;
+// Monsters this many levels or more under the character: the spot is
+// left (guide.ts DEFAULT_BELOW is 2).
+export const SPOT_MONSTERS_BELOW = 3;
+// A spot remembers about this many minutes: each new sample shrinks the
+// older ones' share to fit (an older quarter hour weighs about a third).
+export const SPOT_WINDOW_MINUTES = 15;
 // A death there weighs as this many minutes of hunting without a kill.
 const SPOT_DEATH_MINUTES = 10;
 
@@ -52,48 +75,95 @@ const SPOT_DEATH_MINUTES = 10;
 ================
 recordSpot
 
-Add a sample to the spot it falls in (or a new one), newest first.
+Add a sample to the spot it falls in (or a new one), newest first. The
+spot's older totals are scaled down so that, with the sample, they cover
+at most SPOT_WINDOW_MINUTES. A spot saved before EXP was counted starts
+again.
 ================
 */
 export function recordSpot( spots: readonly FarmSpot[], s: SpotSample, seenAt: string ): FarmSpot[] {
 	const i = spots.findIndex( p => Math.hypot( p.x - s.x, p.y - s.y ) <= SPOT_MERGE );
-	const old = i >= 0 ? spots[i] : undefined;
+	const found = i >= 0 ? spots[i] : undefined;
+	const old = found?.exp !== undefined ? found : undefined;
+	const keep = old && old.minutes > 0 ?
+		Math.min( 1, Math.max( 0, SPOT_WINDOW_MINUTES - s.minutes ) / old.minutes ) :
+		0;
+	const sum = ( was: number | undefined, add: number ) => round( (was ?? 0) * keep + add );
 	const spot: FarmSpot = {
-		x: old ? old.x : Math.round( s.x ),
-		y: old ? old.y : Math.round( s.y ),
+		x: found ? found.x : Math.round( s.x ),
+		y: found ? found.y : Math.round( s.y ),
 		radius: Math.round( s.radius ),
 		level: s.level,
-		minutes: Math.round( ((old?.minutes ?? 0) + s.minutes) * 10 ) / 10,
-		kills: (old?.kills ?? 0) + s.kills,
-		deaths: (old?.deaths ?? 0) + s.deaths,
+		minutes: sum( old?.minutes, s.minutes ),
+		kills: sum( old?.kills, s.kills ),
+		deaths: sum( old?.deaths, s.deaths ),
+		exp: Math.round( (old?.exp ?? 0) * keep + s.exp ),
+		levelSum: sum( old?.levelSum, s.levelSum ),
+		levelKills: sum( old?.levelKills, s.levelKills ),
 		seenAt
 	};
 	return [ spot, ...spots.filter( ( _, j ) => j !== i ) ].slice( 0, SPOTS_KEPT );
 }
 
+function round( n: number ): number {
+	return Math.round( n * 10 ) / 10;
+}
+
 /*
 ================
-spotRate
+spotMinutes
 
-Kills a minute there, a death counted as SPOT_DEATH_MINUTES lost.
+The minutes a spot is judged over: a death counts as SPOT_DEATH_MINUTES
+lost.
+================
+*/
+function spotMinutes( spot: FarmSpot ): number {
+	return spot.minutes + spot.deaths * SPOT_DEATH_MINUTES;
+}
+
+/*
+================
+spotRate / spotKillRate
+
+EXP and kills a minute there.
 ================
 */
 export function spotRate( spot: FarmSpot ): number {
-	const minutes = spot.minutes + spot.deaths * SPOT_DEATH_MINUTES;
+	const minutes = spotMinutes( spot );
+	return minutes > 0 ? (spot.exp ?? 0) / minutes : 0;
+}
+
+export function spotKillRate( spot: FarmSpot ): number {
+	const minutes = spotMinutes( spot );
 	return minutes > 0 ? spot.kills / minutes : 0;
+}
+
+/*
+================
+spotMonsterLevel
+
+The killed monsters' mean level there, when known.
+================
+*/
+export function spotMonsterLevel( spot: FarmSpot ): number | undefined {
+	return spot.levelKills && spot.levelSum ? spot.levelSum / spot.levelKills : undefined;
 }
 
 /*
 ================
 spotsFor
 
-The spots proven for a level (SPOT_MIN_MINUTES or more, within
-SPOT_LEVEL_BAND), best first.
+The spots proven for a level (SPOT_MIN_MINUTES or more with EXP counted,
+within SPOT_LEVEL_BAND, monsters fewer than SPOT_MONSTERS_BELOW levels
+under it), best EXP a minute first.
 ================
 */
 export function spotsFor( spots: readonly FarmSpot[], level: number ): FarmSpot[] {
-	return spots.filter( p => p.minutes >= SPOT_MIN_MINUTES && Math.abs( p.level - level ) <= SPOT_LEVEL_BAND )
-		.sort( ( a, b ) => spotRate( b ) - spotRate( a ) );
+	return spots.filter( p => {
+		const monsters = spotMonsterLevel( p );
+		return p.exp !== undefined && p.minutes >= SPOT_MIN_MINUTES && Math.abs( p.level - level ) <= SPOT_LEVEL_BAND &&
+			(monsters === undefined || level - monsters < SPOT_MONSTERS_BELOW);
+	} ).sort( ( a, b ) => spotRate( b ) - spotRate( a ) );
 }
 
 /*
@@ -102,7 +172,10 @@ spotText
 ================
 */
 export function spotText( spot: FarmSpot ): string {
-	return `(${spot.x}, ${spot.y}) radius ${spot.radius}: ${spotRate( spot ).toFixed( 1 )} kills/min over ${
+	const monsters = spotMonsterLevel( spot ), deaths = Math.round( spot.deaths );
+	return `(${spot.x}, ${spot.y}) radius ${spot.radius}: ${Math.round( spotRate( spot ) )} EXP/min, ${
+		spotKillRate( spot ).toFixed( 1 )
+	} kills/min${monsters !== undefined ? `, monsters Lv ${Math.round( monsters )}` : ""} over the last ${
 		Math.round( spot.minutes )
-	} min at level ${spot.level}${spot.deaths ? `, ${spot.deaths} death${spot.deaths > 1 ? "s" : ""}` : ""}`;
+	} min at level ${spot.level}${deaths ? `, ${deaths} death${deaths > 1 ? "s" : ""}` : ""}`;
 }

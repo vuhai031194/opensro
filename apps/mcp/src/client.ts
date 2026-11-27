@@ -38,7 +38,10 @@ import type {
 	SessionState
 } from "@/engine/contracts/session";
 import type { HostMessage, WorkerMessage } from "@/engine/contracts/simulation";
-import { codenameForRef, nameForCodename, nameForRef, searchKey, text } from "./names";
+import type { ExperimentalGameplay } from "@/engine/foundation/ui/experimental-options";
+import { etcTypePair } from "@/engine/foundation/gameplay/ground-item";
+import { codenameForRef, nameForCodename, nameForRef, searchKey, text, zoneName } from "./names";
+import { uniqueStatusFlips } from "@/engine/foundation/gameplay/unique-status";
 import { toWorld, type WirePose, type WorldPoint } from "./geo";
 import { MODE_GOLD, petLoots } from "./pets";
 import { parseRefusal, refusalMeaning } from "./refusals";
@@ -57,6 +60,31 @@ const BLOCKED_LINE_NOTICE = "UIIT_SKILL_USE_FAIL_PATH_INTERRUPTED";
 // "Cannot find target" (native notice 259): the target is not there for
 // the server any more.
 const INVALID_TARGET_NOTICE = "UIIT_MSG_STRGERR_INVALID_TARGET";
+// The gain notices: what the native HUD files under "gain" (hud/messages.ts:
+// native type 1, the EXP and skill EXP keys). The EXP one's value is the
+// EXP a kill paid (feedback.ts, 0x3056).
+const EXP_GAIN_NOTICE = "UIIT_MSG_STATE_GAIN_EXP_NEW";
+const GAIN_NOTICE_KEYS: ReadonlySet<string> = new Set( [ EXP_GAIN_NOTICE, "UIIT_MSG_STATE_GET_SKILL_EXP" ] );
+const GAIN_NATIVE_TYPE = 1;
+// The unique announcements' keys (unique-notices.ts uniqueNotice).
+const UNIQUE_APPEARED_NOTICE = /^UIIT_MSG_APPEAR_/;
+const UNIQUE_KILLED_NOTICE = /^UIIT_MSG_(ANYONE_)?DEAD_/;
+// The gameplay slice a page's Experimental window would send, at the
+// simulation's own defaults (gameplay.ts experimental): the pick-up pet's
+// item list rides on it (petPickupFilter) and changes nothing else.
+const HEADLESS_EXPERIMENTAL: ExperimentalGameplay = {
+	predictedRunUp: false,
+	webTransport: false,
+	jobKillNotices: true,
+	dropPlusNotices: true,
+	breakNotices: true,
+	highlightEventNotices: true,
+	homingProjectiles: false,
+	sunDropMarker: false,
+	warpArrivalSound: false,
+	christmasCarols: false,
+	sroMacro: false
+};
 // A filed bug report's answer from the Agent, inside the 50 s tool budget.
 const BUG_REPORT_WAIT_MS = 45000;
 const LOW_HP_RATIO = 0.3;
@@ -126,6 +154,13 @@ export class HeadlessClient {
 	readonly dead = new Set<number>();
 	// Monsters that died while they were this character's selected target.
 	kills = 0;
+	// Their levels added up, over the kills whose level was known, and the
+	// EXP the server's gain notices reported, across level-ups: a farm
+	// spot's EXP a minute and how far below the character its monsters are
+	// (spots.ts).
+	killLevelSum = 0;
+	killsLevelled = 0;
+	expGained = 0;
 	link: ClientLink = "local";
 	// Set while the player has taken the controls in their window: every
 	// command is refused until they hand them back.
@@ -139,6 +174,10 @@ export class HeadlessClient {
 	private windowSend: (( message: Record<string, unknown> ) => void) | null = null;
 	private readonly waiters = new Set<() => void>();
 	private readonly journal: AiEvent[] = [];
+	// The pet item list last sent (petPickupFilter), with its simulation and
+	// entry or its window; windows attached so far.
+	private petFilterKey = "";
+	private windowGeneration = 0;
 	private eventSeq = 0;
 	private inputSeq = 0;
 	private travelRevision = -1;
@@ -219,6 +258,39 @@ export class HeadlessClient {
 
 	private sessionCommand( command: SessionCommand ) {
 		this.post( { kind: "session", command } );
+	}
+
+	/*
+	================
+	petPickupFilter
+
+	The pick-up pet's item list (loot.ts pickupFilter). Headless: into
+	this process's own simulation, through the Experimental gameplay slice
+	(#841, kinds and single types), again after a new simulation or a new
+	entry. In the player's window: as [TID3, TID4] pairs, which the window
+	applies to its pet filter while the AI plays there (client-next
+	copilot.ts, copilotPetPickup; gold and gear go by kind), again for each
+	new window, with one note. Each time the list changes too.
+	================
+	*/
+	petPickupFilter( filter: { readonly kinds: number; readonly types: readonly number[]; readonly text: string; } ) {
+		const list = `${filter.kinds}|${filter.types.join( "," )}`;
+		if ( this.link === "window" ) {
+			const key = `window|${this.windowGeneration}|${list}`;
+			if ( key === this.petFilterKey || !this.windowSend ) return;
+			this.petFilterKey = key;
+			this.windowSend( { t: "pet-pickup", types: filter.types.map( etcTypePair ) } );
+			this.note( "hunt", `AI pet pickup: ${filter.text}` );
+			return;
+		}
+		if ( this.link !== "local" || !this.sim ) return;
+		const key = `${this.simGeneration}|${this.enteredAt}|${list}`;
+		if ( key === this.petFilterKey ) return;
+		this.petFilterKey = key;
+		this.sessionCommand( {
+			kind: "experimental-gameplay",
+			value: { ...HEADLESS_EXPERIMENTAL, petPickupKinds: filter.kinds, petPickupTypes: [ ...filter.types ] }
+		} );
 	}
 
 	/*
@@ -485,20 +557,49 @@ export class HeadlessClient {
 		if ( notices.length < this.noticeSeen ) this.noticeSeen = 0;
 		for ( const notice of notices.slice( this.noticeSeen ) ) {
 			const words = noticeText( notice );
-			if ( words ) this.note( "notice", words );
+			// What a kill or a pickup paid (EXP, skill EXP, gold) is a gain:
+			// sro_wait counts those instead of listing them.
+			if ( words ) this.note( gainNotice( notice ) ? "gain" : "notice", words );
+			const key = (notice as { key?: unknown; } | null)?.key;
+			if ( key === EXP_GAIN_NOTICE ) {
+				const value = Number( (notice as { value?: unknown; }).value );
+				if ( Number.isFinite( value ) && value > 0 ) this.expGained += value;
+			}
 			// The blocked line comes back as a refusal once, then as this
 			// notice alone on every later swing: the hunt counts either
 			// (playtest, 2026-11-27: a bow shot at one blocked target for
 			// minutes while the owner watched).
-			const key = (notice as { key?: unknown; } | null)?.key;
 			if ( key === BLOCKED_LINE_NOTICE ) {
 				this.note( "blocked", "Something blocks the line of attack" );
 			}
 			// "Cannot find target": the target the hunt chose is gone or out of
 			// reach of the server's view; the hunt drops it (runtime.ts).
 			if ( key === INVALID_TARGET_NOTICE ) this.note( "target-lost", "The server cannot find the target" );
+			// The native unique announcements (0x3058 kinds 5 and 6,
+			// unique-notices.ts) by name: the event of their own, unless the
+			// status feed below tells the same with the region.
+			if ( typeof key === "string" && words && !after.uniqueStatus ) {
+				if ( UNIQUE_APPEARED_NOTICE.test( key ) ) this.note( "unique-spawn", words );
+				else if ( UNIQUE_KILLED_NOTICE.test( key ) ) this.note( "unique-killed", words );
+			}
 		}
 		this.noticeSeen = notices.length;
+		// The server's unique status feed (port-only, SRO_UNIQUE_STATUS): a
+		// row that turned alive spawned, one that turned dead was killed.
+		const feedBefore = before?.uniqueStatus?.rows, feedAfter = after.uniqueStatus?.rows;
+		if ( feedBefore && feedAfter && after.uniqueStatus !== before?.uniqueStatus ) {
+			for ( const flip of uniqueStatusFlips( feedBefore, feedAfter ) ) {
+				const row = flip.row, where = zoneName( row.regionId ) ?? `region ${row.regionId}`;
+				this.note(
+					flip.spawned ? "unique-spawn" : "unique-killed",
+					flip.spawned ?
+						`${row.name} (level ${row.level}) spawned in ${where}` :
+						`${row.name} (level ${row.level}) was killed${
+							row.killer ? ` by ${row.killer}` : ""
+						} in ${where}`
+				);
+			}
+		}
 		const me = this.localVitals();
 		if ( me?.hp !== undefined && me.maxHp ) {
 			const low = me.hp / me.maxHp < LOW_HP_RATIO;
@@ -559,6 +660,10 @@ export class HeadlessClient {
 		// view are not news.
 		if ( entity?.kind === "monster" && gid === this.gameplay?.target ) {
 			this.kills++;
+			if ( entity.level ) {
+				this.killLevelSum += entity.level;
+				this.killsLevelled++;
+			}
 			this.note( "kill", `${this.displayName( entity )} was killed` );
 		}
 	}
@@ -610,6 +715,7 @@ export class HeadlessClient {
 		this.resetModel();
 		this.link = "window";
 		this.windowSend = send;
+		this.windowGeneration++;
 		this.session = snapshot.session;
 		this.lastPhase = snapshot.session?.phase ?? "";
 		this.gameplay = snapshot.gameplay && !snapshot.gameplay.skillCatalog && skillCatalog ?
@@ -1116,6 +1222,20 @@ const INVITATION_KINDS: Readonly<Record<number, string>> = {
 
 export function monsterRank( rarity: number | undefined ): string | undefined {
 	return rarity ? MONSTER_RANKS[rarity] ?? `rank ${rarity}` : undefined;
+}
+
+/*
+================
+gainNotice
+
+A notice telling what a kill or a pickup paid (GAIN_NOTICE_KEYS, or the
+native gain type).
+================
+*/
+function gainNotice( notice: unknown ): boolean {
+	if ( !notice || typeof notice !== "object" ) return false;
+	const n = notice as { key?: unknown; nativeType?: unknown; };
+	return n.nativeType === GAIN_NATIVE_TYPE || (typeof n.key === "string" && GAIN_NOTICE_KEYS.has( n.key ));
 }
 
 /*

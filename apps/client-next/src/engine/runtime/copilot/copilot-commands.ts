@@ -19,7 +19,9 @@ guild. Kinds the AI never sends stay outside it and never pass: trades,
 drops, stalls, GM paths, guild storage and the rest of guild and union
 business. Companions pass only the character's own (cosRecords), items
 leave a pet but never go into one, and an invitation may be accepted only
-when it is a party's.
+when it is a party's. The AI's pet pickup list (copilotPetPickup) is no
+command: a bounded list of item types for this window's pet filter while
+the AI plays (copilot.ts), never the player's saved settings.
 
 ===========================================================================
 */
@@ -27,6 +29,7 @@ import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay
 import type { AlchemyMode } from "@/engine/contracts/item-process";
 import type { PremiumCommand } from "@/engine/foundation/gameplay/count-job";
 import { JOB_ALIAS_MAX_LENGTH } from "@/engine/foundation/gameplay/job-guild";
+import { etcTypeKey } from "@/engine/foundation/gameplay/ground-item";
 import {
 	STORAGE_GOLD_DEPOSIT,
 	STORAGE_GOLD_WITHDRAW,
@@ -35,6 +38,11 @@ import {
 	STORAGE_MOVE_WITHDRAW
 } from "@/engine/foundation/gameplay/storage-room";
 
+// The AI's pet pickup list (copilotPetPickup): at most this many ETC
+// item types, each a TID3 (4 bits) and TID4 (5 bits) pair.
+const MAX_PICKUP_TYPES = 8;
+const MAX_TID3 = 15;
+const MAX_TID4 = 31;
 // Item slots are a byte on the wire.
 const MAX_SLOT = 0xff;
 const MAX_ID = 0xffffffff;
@@ -140,6 +148,28 @@ A mall purchase rebuilt field by field, passed only for an offer this
 window's catalogue lists at that exact place; null for anything else.
 ================
 */
+/*
+================
+copilotPetPickup
+
+The AI's pet pickup list (owner, 2026-11-27: the pet takes gold, gear,
+herbs, elixirs and the bow's arrows only, in this window too): 1 to
+MAX_PICKUP_TYPES ETC types as [TID3, TID4] pairs, rebuilt as type keys
+(ground-item etcTypeKey). Anything else in it refuses the whole list.
+================
+*/
+export function copilotPetPickup( value: unknown ): readonly number[] | null {
+	if ( !Array.isArray( value ) || !value.length || value.length > MAX_PICKUP_TYPES ) return null;
+	const out: number[] = [];
+	for ( const pair of value ) {
+		if ( !Array.isArray( pair ) || pair.length !== 2 ) return null;
+		const tid3 = int( pair[0], 1, MAX_TID3 ), tid4 = int( pair[1], 1, MAX_TID4 );
+		if ( tid3 === undefined || tid4 === undefined ) return null;
+		out.push( etcTypeKey( tid3, tid4 ) );
+	}
+	return out;
+}
+
 function mallBuy( value: unknown, gameplay: GameplayState | null ): object | null {
 	if ( !value || typeof value !== "object" ) return null;
 	const r = value as Record<string, unknown>;

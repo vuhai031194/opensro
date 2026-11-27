@@ -142,8 +142,19 @@ export const SUMMON_WAIT_MS = 8000;
 const SUMMON_ATTEMPTS = 3;
 const SUMMON_RETRY_MS = 6000;
 const MODE_WAIT_MS = 4000;
+// What the pet takes: its mode admits gold, gear and other items, and the
+// runtime's item list (loot.ts pickupFilter) narrows the other items.
+const PICKUP_TEXT =
+	"gold, gear, herbs, elixirs and the worn bow's or crossbow's ammunition, nothing else; a full bag goes to town to sell what the build does not use (sro_pet action=pickup equipment=false leaves gear on the ground)";
+export const PICKUP_SHORT = "gold, gear, herbs, elixirs and the worn bow's ammunition";
 // A pick-up pet can be summoned from this character level.
 export const PET_SUMMON_LEVEL = 5;
+// What the pet picks unless told otherwise: everything (owner, 2026-11-27,
+// later the same day: "Pet đang chỉ nhặt vàng ko nhặt đồ. Khi đầy thùng đồ
+// thì về thành bán đồ và sửa đồ"). Gear sells for gold: a full bag sends
+// the hunt to town to sell what the build does not use and repair
+// (runtime bagTick). An earlier default left gear on the ground, and the
+// pet brought little but gold. sro_pet equipment=false still leaves it.
 export const DEFAULT_PICKUP: PickupChoice = { gold: true, equipment: true, other: true, ownerless: true };
 
 /*
@@ -188,8 +199,8 @@ export async function setPickup(
 ================
 summonPickupPet
 
-Bring a pick-up pet out (or take the one out) and turn its pickup on for
-everything. ok false with the reason when it cannot.
+Bring a pick-up pet out (or take the one out) and turn its pickup on
+(DEFAULT_PICKUP). ok false with the reason when it cannot.
 ================
 */
 export async function summonPickupPet( c: HeadlessClient ): Promise<{ ok: boolean; text: string; }> {
@@ -197,7 +208,7 @@ export async function summonPickupPet( c: HeadlessClient ): Promise<{ ok: boolea
 	if ( out ) {
 		const done = await setPickup( c, out, true, DEFAULT_PICKUP );
 		return done ?
-			{ ok: true, text: "The pet is already out; pickup is on." } :
+			{ ok: true, text: `The pet is already out; pickup is on (${PICKUP_TEXT}).` } :
 			{ ok: false, text: "The pet is out but did not take the pickup order." };
 	}
 	const items = summoners( c );
@@ -240,6 +251,8 @@ export async function summonPickupPet( c: HeadlessClient ): Promise<{ ok: boolea
 	const picking = await setPickup( c, ownPets( c )[0], true, DEFAULT_PICKUP );
 	return {
 		ok: true,
-		text: picking ? "Pet out, pickup on." : "Pet out, but pickup did not switch on yet: try sro_pet action=pickup."
+		text: picking ?
+			`Pet out, pickup on (${PICKUP_TEXT}).` :
+			"Pet out, but pickup did not switch on yet: try sro_pet action=pickup."
 	};
 }

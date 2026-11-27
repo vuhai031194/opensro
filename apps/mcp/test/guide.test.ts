@@ -10,13 +10,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fromWorld } from "../src/geo";
 import {
+	buildWait,
 	forecastBuild,
+	masteryCap,
 	huntAreas,
 	levelSkillPoints,
 	lineGeneration,
 	MASTERY,
 	parseAtlas,
 	planBuild,
+	speedLine,
 	statSplit,
 	type AtlasEntry,
 	type CatalogueRow,
@@ -249,7 +252,8 @@ test("A secondary mastery rises only as far as the row it opens, above the reser
 	const steps = planBuild(
 		build,
 		{
-			level: 9,
+			// Level 14 holds every mastery at 9 (the owner's gap of 5 from level 9).
+			level: 14,
 			skillPoints: 50,
 			statPoints: 0,
 			masteries: [ { id: MASTERY.bicheon, level: 9 }, { id: MASTERY.fire, level: 5 } ]
@@ -279,7 +283,7 @@ test("A secondary mastery rises only as far as the row it opens, above the reser
 	const short = planBuild(
 		build,
 		{
-			level: 9,
+			level: 14,
 			skillPoints: 10,
 			statPoints: 0,
 			masteries: [ { id: MASTERY.bicheon, level: 9 }, { id: MASTERY.fire, level: 7 } ]
@@ -301,11 +305,68 @@ test("The build plan never raises a mastery past the character level or the call
 	assert.equal( steps.length, 0 );
 	const capped = planBuild(
 		build,
-		{ level: 9, skillPoints: 1000, statPoints: 0, masteries: [ { id: MASTERY.force, level: 3 } ] },
+		{ level: 8, skillPoints: 1000, statPoints: 0, masteries: [ { id: MASTERY.force, level: 3 } ] },
 		[],
 		( _id, now ) => now >= 5 ? { cost: 1, reason: "total mastery cap" } : { cost: 1 }
 	);
 	assert.deepEqual( capped.map( s => s.kind === "mastery" ? s.toLevel : 0 ), [ 4, 5 ] );
+});
+
+test("From level 9 every mastery stays at least 5 levels below the character (owner's gap)", () => {
+	assert.equal( masteryCap( 8 ), 8 );
+	assert.equal( masteryCap( 9 ), 4 );
+	assert.equal( masteryCap( 20 ), 15 );
+	const build = { key: "bicheon", masteries: [ MASTERY.bicheon, MASTERY.fire ], stats: "str" as const };
+	const raises = ( level: number, now: number, fire: number, rows: SkillRowView[] = [] ) =>
+		planBuild(
+			build,
+			{
+				level,
+				skillPoints: 1000,
+				statPoints: 0,
+				masteries: [ { id: MASTERY.bicheon, level: now }, { id: MASTERY.fire, level: fire } ]
+			},
+			rows,
+			() => ({ cost: 1 })
+		).map( s => s.kind === "mastery" ? `${s.id}:${s.toLevel}` : s.kind === "skill" ? `skill:${s.id}` : "" );
+	// Level 8 still keeps up; level 9 with Bicheon 8 waits until level 13.
+	assert.deepEqual( raises( 8, 7, 1 ), [ `${MASTERY.bicheon}:8` ] );
+	assert.deepEqual( raises( 9, 8, 1 ), [] );
+	assert.deepEqual( raises( 15, 8, 1 ), [ `${MASTERY.bicheon}:9`, `${MASTERY.bicheon}:10` ] );
+	// A secondary mastery is held the same: a row at Fire 11 waits at level 15.
+	assert.deepEqual( raises( 15, 10, 1, [ row( 40, MASTERY.fire, 11, 1, "attack", 2 ) ] ), [] );
+});
+
+test("A mastery the gap holds keeps no SP back, and the plan says what the SP waits for", () => {
+	// The playtest case: level 19, Pacheon 18 (raised before the gap rule), 41 SP. The reserve held 41 SP for
+	// Pacheon 19, which the gap allows only at level 24, so the 41-SP upgrade waited forever.
+	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "str" as const };
+	const state = {
+		level: 19,
+		skillPoints: 41,
+		statPoints: 0,
+		masteries: [ { id: MASTERY.pacheon, level: 18 }, { id: MASTERY.fire, level: 5 } ]
+	};
+	const upgrade = row( 50, MASTERY.pacheon, 18, 41, "attack", 3 );
+	const rule = () => ({ cost: 41 });
+	assert.deepEqual( planBuild( build, state, [ upgrade ], rule ), [ {
+		kind: "skill",
+		id: 50,
+		cost: 41,
+		what: "attack"
+	} ] );
+	// With 15 SP nothing fits: the wait names the upgrade and Pacheon 19 at level 24.
+	const poor = { ...state, skillPoints: 15 };
+	assert.deepEqual( planBuild( build, poor, [ upgrade ], rule ), [] );
+	assert.deepEqual( buildWait( build, poor, [ upgrade ], rule ), {
+		next: { skill: { id: 50, what: "attack" }, cost: 41 },
+		held: { id: MASTERY.pacheon, toLevel: 19, fromLevel: 24 }
+	} );
+	// Under the cap the raises up to it are the wait (level 30: Pacheon 25, 7 x 41 SP), nothing is held.
+	const under = { ...poor, level: 30 };
+	assert.deepEqual( buildWait( build, under, [], rule ), {
+		next: { mastery: { id: MASTERY.pacheon, toLevel: 25 }, cost: 287 }
+	} );
 });
 
 // ============================================================================
@@ -365,7 +426,7 @@ test("The forecast replays the plan level by level and shows what waits", () => 
 		targetRequired: true,
 		masteries: [ { ID: MASTERY.bicheon, Level: need } ]
 	});
-	const catalogue = [ tier( 1, 1, 5, 3 ), tier( 2, 2, 7, 4 ), tier( 3, 3, 9, 30 ) ];
+	const catalogue = [ tier( 1, 1, 5, 3 ), tier( 2, 2, 7, 4 ), tier( 3, 3, 8, 30 ) ];
 	const f = forecastBuild( {
 		build,
 		level: 5,
@@ -374,16 +435,17 @@ test("The forecast replays the plan level by level and shows what waits", () => 
 		learned: [],
 		catalogue,
 		economy,
-		levels: 5
+		// Levels 5-8: from level 9 the owner's gap holds the masteries back.
+		levels: 4
 	} );
-	assert.equal( f.steps.length, 5 );
+	assert.equal( f.steps.length, 4 );
 	// Level 5: Bicheon 4 -> 5 (5 SP), then the first tier (3 SP).
 	assert.deepEqual( f.steps[0].bought, [ 1 ] );
 	assert.equal( f.steps[0].firstMastery, 5 );
-	// The tier at 7 needs the tier at 5 learned first; the 30-SP tier at 9 waits for the SP to build up.
+	// The tier at 7 needs the tier at 5 learned first; the 30-SP tier at 8 waits for the SP to build up.
 	assert.ok( f.steps.some( s => s.bought.includes( 2 ) ) );
-	const at9 = f.steps.find( s => s.level === 9 );
-	assert.ok( at9 && at9.waitingRows.includes( 3 ) );
+	const at8 = f.steps.find( s => s.level === 8 );
+	assert.ok( at8 && at8.waitingRows.includes( 3 ) );
 	assert.deepEqual( f.gapLevels, [] );
 	// Holding a gap of 2 keeps Bicheon two behind and pays more SP a level.
 	const held = forecastBuild( {
@@ -394,11 +456,11 @@ test("The forecast replays the plan level by level and shows what waits", () => 
 		learned: [],
 		catalogue,
 		economy,
-		levels: 5,
+		levels: 4,
 		holdGap: 2
 	} );
-	assert.equal( held.steps[4].firstMastery, held.steps[4].level - 2 );
-	assert.ok( held.steps[4].income > f.steps[4].income );
+	assert.equal( held.steps[3].firstMastery, held.steps[3].level - 2 );
+	assert.ok( held.steps[3].income > f.steps[3].income );
 });
 
 test("Skill line generations are read from codenames", () => {
@@ -437,4 +499,88 @@ test("An older generation's tiers wait once a newer generation of the line is op
 		() => ({ cost: 1 })
 	);
 	assert.deepEqual( steps.filter( s => s.kind === "skill" ).map( s => s.kind === "skill" ? s.id : 0 ), [ 2 ] );
+});
+
+test("The speed line comes before upgrades, and the SP is saved for it", () => {
+	// The playtest case: a level-19 archer, Pacheon held at 18, every SP going to upgrades and no speed skill.
+	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "str" as const };
+	const ghostWalk: SkillRowView = {
+		id: 113,
+		name: "SKILL_CH_LIGHTNING_GYEONGGONG_A_01",
+		level: 1,
+		spCost: 5,
+		trainable: true,
+		passive: false,
+		targetRequired: false,
+		speedBuff: { active: false },
+		masteries: [ { ID: MASTERY.lightning, Level: 12 } ]
+	};
+	const rows = [ row( 50, MASTERY.pacheon, 18, 20, "attack", 3 ), ghostWalk ];
+	// Lightning 0 -> 12: the first level free, then 11 x 4 = 44 SP; the row 5 more: 49.
+	const rule = ( _id: number, now: number ) => ({ cost: now === 0 ? 0 : 4 });
+	const state = ( sp: number ) => ({
+		level: 19,
+		skillPoints: sp,
+		statPoints: 0,
+		masteries: [ { id: MASTERY.pacheon, level: 18 }, { id: MASTERY.fire, level: 5 } ]
+	});
+	const names = ( sp: number ) =>
+		planBuild( build, state( sp ), rows, rule ).map( s =>
+			s.kind === "skill" ? `skill:${s.id}` : s.kind === "mastery" ? `${s.id}:${s.toLevel}` : ""
+		);
+	// 60 SP: the speed line (49) first; the upgrade (20) no longer fits.
+	const rich = names( 60 );
+	assert.equal( rich.at( -1 ), "skill:113" );
+	assert.equal( rich.filter( n => n.startsWith( `${MASTERY.lightning}:` ) ).length, 12 );
+	assert.ok( !rich.includes( "skill:50" ) );
+	// 30 SP: the speed line's price is kept back, so the upgrade waits too, and the wait names it.
+	assert.deepEqual( names( 30 ), [] );
+	assert.deepEqual( buildWait( build, state( 30 ), rows, rule ).next, {
+		mastery: { id: MASTERY.lightning, toLevel: 12 },
+		skill: { id: 113, what: "buff" },
+		cost: 49
+	} );
+});
+
+test("A Chinese build without Lightning raises it to the first speed row, and no further", () => {
+	const speed = ( id: number, need: number ): SkillRowView => ({
+		id,
+		name: `SKILL_CH_LIGHTNING_GYEONGGONG_${need === 12 ? "A" : "C"}_01`,
+		level: 1,
+		spCost: 10,
+		trainable: true,
+		passive: false,
+		targetRequired: false,
+		speedBuff: { active: false },
+		masteries: [ { ID: MASTERY.lightning, Level: need } ]
+	});
+	const rows = [ speed( 113, 12 ), speed( 115, 52 ) ];
+	const plan = ( masteries: number[], level: number ) =>
+		planBuild(
+			{ key: "pacheon", masteries, stats: "str" as const },
+			{
+				level,
+				skillPoints: 100000,
+				statPoints: 0,
+				masteries: masteries.map( ( id, i ) => ({ id, level: i === 0 ? level - 5 : 1 }) )
+			},
+			rows,
+			() => ({ cost: 1 })
+		);
+	const bow = plan( [ MASTERY.pacheon, MASTERY.fire ], 60 );
+	const lightning = bow.flatMap( s => s.kind === "mastery" && s.id === MASTERY.lightning ? [ s.toLevel ] : [] );
+	assert.equal( lightning.at( -1 ), 12 );
+	assert.deepEqual( bow.filter( s => s.kind === "skill" ).map( s => s.kind === "skill" ? s.id : 0 ), [ 113 ] );
+	// The owner's gap holds it back: at level 16 Lightning 12 is out of reach (cap 11).
+	assert.equal(
+		plan( [ MASTERY.pacheon, MASTERY.fire ], 16 ).some( s => s.kind === "skill" && s.id === 113 ),
+		false
+	);
+	// A Lightning build takes it as its own line; a European build never does.
+	assert.equal(
+		speedLine( { key: "nuker", masteries: [ MASTERY.heuksal, MASTERY.lightning ] } as never, rows[0] ),
+		false
+	);
+	assert.equal( speedLine( { key: "warrior", masteries: [ MASTERY.warrior ] } as never, rows[0] ), false );
+	assert.equal( speedLine( { key: "pacheon", masteries: [ MASTERY.pacheon ] } as never, rows[1] ), false );
 });
