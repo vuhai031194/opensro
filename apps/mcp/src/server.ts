@@ -128,7 +128,9 @@ const server = new McpServer(
 	}
 );
 
+const quests = loadQuestCatalog( fileURLToPath( new URL( SRO_MCP_QUESTS, import.meta.url ) ) );
 const ctx: Ctx = {
+	quests,
 	server,
 	env,
 	nav,
@@ -184,7 +186,6 @@ registerActionTools( ctx );
 registerTownTools( ctx );
 registerPlanTools( ctx );
 // The quests the shard runs (sro-questdump at build time, beside the bundle).
-const quests = loadQuestCatalog( fileURLToPath( new URL( SRO_MCP_QUESTS, import.meta.url ) ) );
 console.error( `[sro-mcp] quests: ${quests.all.length} live quests` );
 registerGuideTools( ctx, quests );
 registerQuestTools( ctx, quests );

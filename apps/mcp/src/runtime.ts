@@ -43,6 +43,8 @@ import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission
 import { BERSERK_FULL, type HeadlessClient, type TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { premiumReverses, REVERSE_SCROLL, reverseToSpot } from "./reverse";
+import { autoQuests, QuestDuty, questHunt } from "./quest-duty";
+import type { QuestCatalog } from "./quests";
 import { openStorage } from "./storage";
 import { applyBuild, planFor, savedBuild } from "./growth";
 import { skillGearFits } from "./gear";
@@ -480,6 +482,7 @@ const FOLLOW_GAP_MS = 1200;
 // nearly full, is said once and not walked again for BAG_TRIP_RETRY_MS.
 const BAG_CHECK_MS = 5000;
 const BAG_TRIP_FREE = 5;
+const QUEST_CHECK_MS = 60000;
 const BAG_TRIP_MIN_SALE = 3;
 const BAG_TRIP_RETRY_MS = 30 * 60000;
 const BAG_TRIP_SHOP = "Blacksmith";
@@ -597,6 +600,8 @@ export interface RuntimeDeps {
 	readonly chat: ChatGuard;
 	readonly store: Store | null;
 	readonly character: string;
+	// The shard's quests; without them no quest errands run.
+	readonly quests?: QuestCatalog;
 }
 
 /*
@@ -639,6 +644,10 @@ export class Runtime {
 	private bagCheckAt = 0;
 	private bagTripBlockedUntil = 0;
 	private handingOver = false;
+	// The quest check (questTick).
+	private questCheckAt = 0;
+	private questing = false;
+	private readonly questDuty: QuestDuty;
 	// When the premium package may be tried again (ensurePremium).
 	private premiumRetryAt = 0;
 	private premiumBuying = false;
@@ -752,6 +761,7 @@ export class Runtime {
 	constructor( private readonly deps: RuntimeDeps ) {
 		this.client = deps.client;
 		this.eventCursor = deps.client.lastEventSeq();
+		this.questDuty = new QuestDuty( deps.client, deps.nav, deps.store, deps.character );
 		const saved = deps.store?.loadPlaybook( deps.character );
 		if ( saved ) this.restore( saved );
 	}
@@ -2274,6 +2284,40 @@ export class Runtime {
 
 	/*
 	================
+	questTick
+
+	Between fights, at most every QUEST_CHECK_MS: the quests' plan
+	(quest-duty.ts) - hand in, visit and take at the NPCs in one errand, or
+	move the hunt to a running quest's monsters.
+	================
+	*/
+	private questTick( h: HuntState, now: number ) {
+		const cat = this.deps.quests;
+		if ( !cat || this.questing || h.returnTo || this.held() || now < this.questCheckAt ) return;
+		this.questCheckAt = now + QUEST_CHECK_MS;
+		if ( !autoQuests( this.deps.store, this.deps.character ) ) return;
+		this.questing = true;
+		void this.questDuty.step( cat, h.plan.center, now ).then( step => {
+			if ( !step || this.hunt !== h || this.task || this.held() ) return;
+			const plan = questHunt( workingPlan( h ), step.area?.center, step.champion );
+			if ( step.errand ) {
+				this.runTask( "quests", () => step.errand!( () => this.taskAborted ), true, plan );
+			} else if ( step.area ) {
+				this.client.note( "hunt", `Quest ${step.area.quest}: moving the hunt to its monsters` );
+				this.startHunt( plan );
+			} else if ( plan.ranks.length !== h.plan.ranks.length ) {
+				this.client.note( "hunt", "A quest asks for champions: fighting those met here" );
+				this.startHunt( plan, false );
+			}
+		} ).catch( error => {
+			this.client.note( "hunt", `Quests: ${error instanceof Error ? error.message : String( error )}` );
+		} ).finally( () => {
+			this.questing = false;
+		} );
+	}
+
+	/*
+	================
 	bagTick
 
 	A full bag between fights (BAG_TRIP_FREE): first the pet's load into
@@ -3085,6 +3129,7 @@ export class Runtime {
 			this.outfitTick( now );
 			this.speedTick( now );
 			if ( this.bagTick( h, now ) ) return;
+			this.questTick( h, now );
 		}
 		if ( !target && h.plan.loot && this.lootTick( h, all, here.point, now ) ) return;
 

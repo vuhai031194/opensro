@@ -15,6 +15,16 @@ benchmark: tools/live/wave1.mjs
 Quest counts and rewards come from the server's own definitions (the client's quest text can show other
 numbers); only the quests that run on this shard are listed.
 
+## The hunt does quests by itself
+
+Owner, 2026-11-28: automatic quests. Between fights the hunt hands in finished quests, visits the NPC a
+talk or delivery stage points at, takes up to 3 new kill or collect quests at the character's level (and the
+talk and delivery ones nearby), picks the reward that fits the character, wears what a stage asks for, and
+moves the hunt to a quest's monsters ("Quest X: moving the hunt to its monsters"). It never moves only for
+champion targets or drops rarer than 20%. Do not move the hunt away from a quest area it chose; report its
+"quests: ..." task results to the player. `sro_quest action=auto enabled=false` only when the player asks.
+The steps below are for what it cannot do or when the player names a quest.
+
 ## Pick
 
 1. `sro_guide topic=quest` - quests you can take now, closest to your level first, with the giver, where it

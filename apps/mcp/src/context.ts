@@ -10,6 +10,7 @@ one Ctx, and answer in words through ok/fail/guard.
 
 ===========================================================================
 */
+import type { QuestCatalog } from "./quests";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { potionCount, potionSlot } from "./actions";
 import type { HeadlessClient } from "./client";
@@ -36,6 +37,8 @@ export interface Ctx {
 	watchUrl: string;
 	// The player's game window link (copilot.ts); null when it is off.
 	copilot: Copilot | null;
+	// The shard's quest definitions (quests.ts), for the hunt's own errands.
+	readonly quests?: QuestCatalog;
 }
 
 export type ToolResult = { content: { type: "text"; text: string; }[]; isError?: boolean; };

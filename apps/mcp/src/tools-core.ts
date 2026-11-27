@@ -106,7 +106,14 @@ function newClient( ctx: Ctx ): HeadlessClient {
 }
 
 function newRuntime( ctx: Ctx, c: HeadlessClient, character: string ): Runtime {
-	return new Runtime( { client: c, nav: ctx.nav, chat: ctx.chat, store: ctx.store, character } );
+	return new Runtime( {
+		client: c,
+		nav: ctx.nav,
+		chat: ctx.chat,
+		store: ctx.store,
+		character,
+		quests: ctx.quests
+	} );
 }
 
 function loadedText( rt: Runtime ): string {

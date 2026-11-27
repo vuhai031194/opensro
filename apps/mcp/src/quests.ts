@@ -78,6 +78,17 @@ export class QuestCatalog {
 	}
 }
 
+// sro-questdump writes an objective's rank bytes (Go []byte) as base64.
+function withRanks( q: QuestDef ): QuestDef {
+	return {
+		...q,
+		objectives: (q.objectives ?? []).map( o => {
+			const ranks = o.killRanks as unknown;
+			return typeof ranks === "string" ? { ...o, killRanks: [ ...Buffer.from( ranks, "base64" ) ] } : o;
+		} )
+	};
+}
+
 /*
 ================
 loadQuestCatalog
@@ -89,7 +100,7 @@ export function loadQuestCatalog( path: string ): QuestCatalog {
 	if ( !path || !existsSync( path ) ) return new QuestCatalog( [] );
 	try {
 		const rows = JSON.parse( readFileSync( path, "utf8" ) );
-		return new QuestCatalog( Array.isArray( rows ) ? rows as QuestDef[] : [] );
+		return new QuestCatalog( Array.isArray( rows ) ? (rows as QuestDef[]).map( withRanks ) : [] );
 	} catch {
 		return new QuestCatalog( [] );
 	}
