@@ -106,6 +106,25 @@ export function requireWorld( ctx: Ctx ): { c: HeadlessClient; rt: Runtime; } {
 	return { c: client, rt: runtime };
 }
 
+/*
+================
+requireAlive
+
+requireWorld for the tools that walk, talk, trade or fight: a dead
+character answers with the way back instead. Walks while dead read as
+"kept getting stuck" three times over (playtest, 2026-11-27).
+================
+*/
+export function requireAlive( ctx: Ctx ): { c: HeadlessClient; rt: Runtime; } {
+	const world = requireWorld( ctx );
+	if ( world.c.isDead() ) {
+		throw new Error(
+			"The character is dead (HP 0). Call sro_revive first: where=town (any level) or where=here (up to level 10)."
+		);
+	}
+	return world;
+}
+
 // ============================================================================
 // formatting
 
@@ -168,6 +187,8 @@ export function statusText( c: HeadlessClient, rt: Runtime ): string {
 			potionCount( c, "mp" )
 		} (next: ${potionName( c, potionSlot( c, "mp" ) )})`
 	];
+	const ammo = rt.ammoStatus();
+	if ( ammo ) lines.push( ammo );
 	if ( statLine ) lines.splice( 2, 0, `Stats: ${statLine}` );
 	if ( c.presence ) lines.push( `Played: ${c.presence}` );
 	if ( rt.goals.length ) {

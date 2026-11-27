@@ -12,7 +12,7 @@ the background as runtime tasks so the model is not held for minutes.
 import { z } from "zod";
 import { buy, closeNpc, goToNpc, openShop, repairAll, restock, sell, shopText, BAG_FIRST_SLOT } from "./actions";
 import type { HeadlessClient } from "./client";
-import { fail, guard, ok, requireWorld, type Ctx } from "./context";
+import { fail, guard, ok, requireAlive, requireWorld, type Ctx } from "./context";
 import { itemSearch, text } from "./names";
 
 // A background trip may cross a town and back.
@@ -42,7 +42,7 @@ export function registerTownTools( ctx: Ctx ) {
 			inputSchema: { gid: z.number().int().optional(), name: z.string().optional() }
 		},
 		guard( async ( { gid, name }: { gid?: number; name?: string; } ) => {
-			const { c } = requireWorld( ctx );
+			const { c } = requireAlive( ctx );
 			const { npc, services } = await goToNpc( c, ctx.nav, { gid, name } );
 			return ok( `Selected ${npc.name} (gid ${npc.gid}). Offers: ${services.join( ", " ) || "nothing"}.` );
 		} )
@@ -57,7 +57,7 @@ export function registerTownTools( ctx: Ctx ) {
 			inputSchema: { choice: z.number().int().optional() }
 		},
 		guard( async ( { choice }: { choice?: number; } ) => {
-			const { c } = requireWorld( ctx );
+			const { c } = requireAlive( ctx );
 			const revision = () =>
 				(c.gameplay?.npcConversation as { dialogueRevision?: number; } | undefined)?.dialogueRevision ?? -1;
 			const before = revision();
@@ -79,7 +79,7 @@ export function registerTownTools( ctx: Ctx ) {
 			inputSchema: {}
 		},
 		guard( async () => {
-			const { c } = requireWorld( ctx );
+			const { c } = requireAlive( ctx );
 			await openShop( c );
 			return ok( shopText( c ) );
 		} )
@@ -90,16 +90,20 @@ export function registerTownTools( ctx: Ctx ) {
 		{
 			title: "Buy from the open shop",
 			description:
-				"Buy goods from the open shop by (part of) name or by tab and slot. Large quantities are split into lines the shop accepts.",
+				'Buy goods from the open shop by (part of) name or by tab and slot. Large quantities are split into lines the shop accepts. Gear above your level is refused unless ahead=true (the shop list marks it "needs level N").',
 			inputSchema: {
 				name: z.string().optional(),
 				tab: z.number().int().optional(),
 				slot: z.number().int().optional(),
-				quantity: z.number().int().positive().max( 1000 ).default( 1 )
+				quantity: z.number().int().positive().max( 1000 ).default( 1 ),
+				ahead: z.boolean().default( false ).describe( "Buy even what your level cannot wear or use yet" )
 			}
 		},
-		guard( async ( a: { name?: string; tab?: number; slot?: number; quantity: number; } ) => {
-			const { c } = requireWorld( ctx );
+		guard( async ( a: { name?: string; tab?: number; slot?: number; quantity: number; ahead: boolean; } ) => {
+			const { c } = requireAlive( ctx );
+			// (Re)open the selected merchant's shop first: the server sells only
+			// while its shop function is open, which closing or walking away ends.
+			await openShop( c );
 			const r = await buy( c, a, a.quantity );
 			return ok(
 				`Bought ${r.bought} x ${r.name} for ${r.spent} gold. Gold now ${c.gameplay?.progression?.gold}.`
@@ -121,7 +125,8 @@ export function registerTownTools( ctx: Ctx ) {
 			}
 		},
 		guard( async ( a: { slot?: number; name?: string; all_matching?: string; quantity: number; } ) => {
-			const { c } = requireWorld( ctx );
+			const { c } = requireAlive( ctx );
+			await openShop( c );
 			const bag = (c.gameplay?.inventory ?? []).filter( i => i.slot >= BAG_FIRST_SLOT );
 			const match = ( s: string ) => ( i: { codename?: string; } ) =>
 				itemSearch( i.codename ).includes( s.toLowerCase() );
@@ -167,12 +172,14 @@ export function registerTownTools( ctx: Ctx ) {
 			inputSchema: { npc: z.string().default( "Blacksmith" ) }
 		},
 		guard( ( { npc }: { npc: string; } ) => {
-			const { c, rt } = requireWorld( ctx );
+			const { c, rt } = requireAlive( ctx );
 			const started = rt.runTask( "repair", async () => {
 				const { npc: who } = await goToNpc( c, ctx.nav, { name: npc }, TRIP_TIMEOUT_MS );
 				const cost = await repairAll( c );
 				closeNpc( c );
-				return `${who.name} repaired everything for ${cost} gold`;
+				return cost ?
+					`${who.name} repaired everything for ${cost} gold` :
+					`nothing was worn down, so ${who.name} had nothing to repair`;
 			} );
 			return started ?
 				ok( `Going to ${npc} to repair; watch for task-done.` ) :
@@ -187,15 +194,29 @@ export function registerTownTools( ctx: Ctx ) {
 			description:
 				"Walk to the nearest NPC called `npc` (e.g. Herbalist), buy `quantity` of `item`, and, if a hunt was running, walk back and resume it. Runs in the background; task-done or task-failed reports the result.",
 			inputSchema: {
-				item: z.string().describe(
-					'Part of the item name, e.g. "Vigor Recovery Herb"; or "hp-potion" / "mp-potion" for the cheapest potion of that kind the shop sells'
+				// A default, not required: a call without it failed validation
+				// before the model saw why (playtest, 2026-11-27).
+				item: z.string().default( "hp-potion" ).describe(
+					'Part of the item name, e.g. "Vigor Recovery Herb"; or "hp-potion" (the default) / "mp-potion" for the cheapest potion of that kind the shop sells'
 				),
 				quantity: z.number().int().positive().max( 500 ).default( 20 ),
 				npc: z.string().default( "Herbalist" )
 			}
 		},
 		guard( ( a: { item: string; quantity: number; npc: string; } ) => {
-			const { c, rt } = requireWorld( ctx );
+			const { c, rt } = requireAlive( ctx );
+			// A purse that buys not even one: the walk would end in a refused
+			// purchase. (An asked-for trip spends all the gold; no reserve.)
+			const gold = c.gameplay?.progression?.gold;
+			if ( gold !== undefined && Number( gold ) <= 0 ) {
+				return fail( "No gold to buy with. Hunt first (monsters drop gold), then restock." );
+			}
+			const price = rt.supplyPrice( a.item );
+			if ( gold !== undefined && price && Number( gold ) < price ) {
+				return fail(
+					`${gold} gold buys no ${a.item} (${price} gold each). Hunt for gold first, then restock.`
+				);
+			}
 			const started = rt.runTask(
 				`restock ${a.item}`,
 				() => restock( c, ctx.nav, a.npc, a.item, a.quantity, TRIP_TIMEOUT_MS )

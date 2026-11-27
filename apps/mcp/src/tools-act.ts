@@ -17,7 +17,8 @@ import {
 } from "@/engine/foundation/gameplay/skill-catalog";
 import { BAG_FIRST_SLOT } from "./actions";
 import { chatChannelName, type HeadlessClient } from "./client";
-import { fail, guard, ok, requireWorld, statusText, type Ctx } from "./context";
+import { fail, guard, ok, requireAlive, requireWorld, statusText, type Ctx } from "./context";
+import { distance } from "./geo";
 import {
 	itemSearch,
 	masteryCost,
@@ -33,6 +34,9 @@ const CHANNEL_IDS = { all: 1, whisper: 2, party: 4, guild: 5 } as const;
 const STAT_PRESS_GAP_MS = 150;
 const REVIVE_SETTLE_MS = 3500;
 const TRAINING_LIST = 25;
+// sro_attack names ranked or much stronger monsters this close to its target.
+const ATTACK_WARN_RADIUS = 20;
+const ATTACK_WARN_LEVELS = 3;
 
 /*
 ================
@@ -133,16 +137,38 @@ export function registerActionTools( ctx: Ctx ) {
 		{
 			title: "Attack",
 			description:
-				"Select a monster by gid and attack it with normal attacks (the character keeps attacking until it dies or you act).",
+				"Select a monster, or a player (PvP is allowed on this shard; the game's own PK rules apply), by gid and attack it with normal attacks (the character keeps attacking until it dies or you act).",
 			inputSchema: { gid: z.number().int() }
 		},
 		guard( ( { gid }: { gid: number; } ) => {
-			const { c } = requireWorld( ctx );
+			const { c } = requireAlive( ctx );
 			const e = c.tracked().find( t => t.gid === gid );
 			if ( !e ) return fail( `No entity with gid ${gid} in view.` );
+			// Owner decision 2026-11-27: the AI may fight players. SRO_MCP_PVP=0
+			// takes that back for a shard that does not want it.
+			if ( e.kind === "player" && env.SRO_MCP_PVP === "0" ) {
+				return fail( "PvP is off for the AI on this shard (SRO_MCP_PVP=0)." );
+			}
 			c.command( { kind: "select", gid } );
 			c.command( { kind: "attack", gid } );
-			return ok( `Attacking ${e.name} (gid ${gid}). Use sro_wait to follow the fight.` );
+			// Say what else the fight may bring: a level-1 character attacked a
+			// plain monster beside a champion and died with no word of it
+			// (playtest, 2026-11-27). Champions raise no strong-near event.
+			const level = c.gameplay?.progression?.level ?? 0;
+			const risky = c.tracked().filter( t =>
+				t.kind === "monster" && t.hp !== 0 && distance( t.pos, e.pos ) <= ATTACK_WARN_RADIUS &&
+				(!!t.rank || (t.level ?? 0) > level + ATTACK_WARN_LEVELS)
+			);
+			const careful = risky.length ?
+				` Careful: ${
+					risky.slice( 0, 3 ).map( t =>
+						`${t.rank ? `${t.rank} ` : ""}${t.name} (Lv${t.level ?? "?"}) ${
+							t.gid === gid ? "is the target" : `${distance( t.pos, e.pos ).toFixed( 0 )} units from it`
+						}`
+					).join( ", " )
+				}; it may well join in. Watch low-hp and step away with sro_move if HP falls fast.` :
+				"";
+			return ok( `Attacking ${e.name} (gid ${gid}). Use sro_wait to follow the fight.${careful}` );
 		} )
 	);
 
@@ -155,7 +181,7 @@ export function registerActionTools( ctx: Ctx ) {
 			inputSchema: { skill: z.union( [ z.number().int(), z.string() ] ), gid: z.number().int().optional() }
 		},
 		guard( async ( { skill, gid }: { skill: number | string; gid?: number; } ) => {
-			const { c, rt } = requireWorld( ctx );
+			const { c, rt } = requireAlive( ctx );
 			const id = rt.resolveSkill( skill );
 			if ( id === undefined ) return fail( `No learned skill matches "${skill}". See sro_skills.` );
 			const denied = c.gameplay?.skillDenied;
@@ -177,7 +203,7 @@ export function registerActionTools( ctx: Ctx ) {
 			inputSchema: { gid: z.number().int().optional() }
 		},
 		guard( ( { gid }: { gid?: number; } ) => {
-			const { c } = requireWorld( ctx );
+			const { c } = requireAlive( ctx );
 			c.command( gid !== undefined ? { kind: "pickup", gid } : { kind: "pickup-nearest" } );
 			return ok( gid !== undefined ? `Picking up gid ${gid}.` : "Picking up the nearest item." );
 		} )
@@ -193,7 +219,10 @@ export function registerActionTools( ctx: Ctx ) {
 		guard( ( { slot, name }: { slot?: number; name?: string; } ) => {
 			const { c } = requireWorld( ctx );
 			const items = c.gameplay?.inventory ?? [];
-			const wanted = (name ?? "").toLowerCase();
+			const wanted = (name ?? "").trim().toLowerCase();
+			// An empty name matches every item: never use whatever comes first
+			// (playtest, 2026-11-27: an unknown argument used a glove).
+			if ( slot === undefined && !wanted ) return fail( "Say which item: slot=<n> or name=<part of its name>." );
 			const item = slot !== undefined ?
 				items.find( i => i.slot === slot ) :
 				items.find( i =>
@@ -241,8 +270,8 @@ export function registerActionTools( ctx: Ctx ) {
 		},
 		guard( async ( { where }: { where: "town" | "here"; } ) => {
 			const { c, rt } = requireWorld( ctx );
-			if ( !c.isDead() ) return ok( "You are alive." );
-			c.command( { kind: "rebirth", choice: where === "town" ? 1 : 2 } );
+			const skipped = rt.requestRevive( where );
+			if ( skipped === "You are alive." ) return ok( skipped );
 			const back = await c.sleepUntil( () => !c.isDead(), 20000 );
 			if ( !back ) {
 				return fail(

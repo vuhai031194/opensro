@@ -37,6 +37,8 @@ export interface Playbook {
 	potion?: { enabled: boolean; hpBelow: number; mpBelow: number; };
 }
 
+export type RecordKind = "builds" | "notes" | "sessions";
+
 export interface ScoreRow {
 	readonly character: string;
 	readonly goal: string;
@@ -114,6 +116,38 @@ export class Store {
 		} catch {
 			return [];
 		}
+	}
+
+	/*
+	================
+	loadRecord / saveRecord
+
+	Per-character records beside the playbooks, one folder per kind
+	(builds/, notes/, sessions/). The runtime rewrites the playbook file
+	from its own fields, so anything else a character keeps lives here.
+	A damaged file is set aside and reads as missing.
+	================
+	*/
+	loadRecord<T>( kind: RecordKind, character: string ): T | undefined {
+		const path = this.recordPath( kind, character );
+		if ( !existsSync( path ) ) return undefined;
+		try {
+			return JSON.parse( readFileSync( path, "utf8" ) ) as T;
+		} catch {
+			renameSync( path, `${path}.damaged-${Date.now()}` );
+			return undefined;
+		}
+	}
+
+	saveRecord( kind: RecordKind, character: string, value: unknown ) {
+		const path = this.recordPath( kind, character );
+		mkdirSync( join( this.dir, kind ), { recursive: true } );
+		writeFileSync( `${path}.tmp`, JSON.stringify( value, null, 2 ) );
+		renameSync( `${path}.tmp`, path );
+	}
+
+	private recordPath( kind: RecordKind, character: string ): string {
+		return join( this.dir, kind, `${character.replace( /[^A-Za-z0-9_-]/g, "_" )}.json` );
 	}
 
 	addScore( row: ScoreRow ) {

@@ -25,9 +25,12 @@ or between the two).
 import { clearCookies } from "./shims";
 import { createSimulation } from "@/engine/runtime/simulation/worker/simulation";
 import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
+import type { SystemNotice } from "@/engine/foundation/gameplay/system-notices";
+import { noticeText as formatNotice } from "@/engine/foundation/ui/notice-text";
 import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay";
 import type { EntityState, WorldEvent } from "@/engine/contracts/world";
 import type {
+	BugReportResult,
 	CharacterDraft,
 	CharacterRecord,
 	ServerRecord,
@@ -35,13 +38,46 @@ import type {
 	SessionState
 } from "@/engine/contracts/session";
 import type { HostMessage, WorkerMessage } from "@/engine/contracts/simulation";
-import { codenameForRef, nameForCodename, nameForRef, searchKey } from "./names";
+import { codenameForRef, nameForCodename, nameForRef, searchKey, text } from "./names";
 import { toWorld, type WirePose, type WorldPoint } from "./geo";
+
+// How long sign-in waits for the server list, then for the login; a caller
+// with a tool deadline passes a smaller budget (sro_connect retries).
+const SIGN_IN_LIST_MS = 20000;
+const SIGN_IN_LOGIN_MS = 30000;
 
 const JOURNAL_LIMIT = 400;
 // The chargen answer for a name the server's filter or roster refuses.
 const NAME_REFUSED_CODE = 12;
 const CHAT_HISTORY_SLACK_MS = 2000;
+// What the server's item refusals (0xB06D [2, code]) mean, from its own
+// table (item/wire/opcodes.go): "Inventory rejected: 18" read as noise to
+// the model (playtest, 2026-11-27).
+const INVENTORY_REFUSALS: Readonly<Record<number, string>> = {
+	0x02: "invalid request: most often a shop that is no longer open",
+	0x03: "the item is already gone",
+	0x07: "the bag is full",
+	0x0e: "that item cannot be worn there",
+	0x0f: "not enough gold",
+	0x10: "level too low",
+	0x12: "the drop still belongs to another player",
+	0x16: "made for the other gender",
+	0x2f: "made for the other race (Chinese or European)",
+	0x30: "not enough STR",
+	0x31: "not enough INT",
+	0x32: "cannot mix heavy armour, light armour and clothes: change every piece together",
+	0x35: "not while talking to an NPC or trading",
+	0x37: "a broken item cannot be worn",
+	0x39: "this item cannot be picked up",
+	0x3b: "this shop does not deal in that item",
+	0x5b: "the item is still cooling down",
+	0x6c: "level too low to use it",
+	0x89: "not while dead"
+};
+// The notice the client shows for a blocked line of attack (0x3010).
+const BLOCKED_LINE_NOTICE = "UIIT_SKILL_USE_FAIL_PATH_INTERRUPTED";
+// A filed bug report's answer from the Agent, inside the 50 s tool budget.
+const BUG_REPORT_WAIT_MS = 45000;
 const LOW_HP_RATIO = 0.3;
 const SNAPSHOT_TIME_OFFSET = 8;
 
@@ -122,6 +158,8 @@ export class HeadlessClient {
 	private inputSeq = 0;
 	private travelRevision = -1;
 	private readyRevision = -1;
+	// A travel event came since world-ready was last sent (maybeWorldReady).
+	private travelAnswerDue = false;
 	private lowHpRaised = false;
 	private chatSeen = 0;
 	private noticeSeen = 0;
@@ -234,12 +272,23 @@ export class HeadlessClient {
 
 	The page tells the worker its scene is loaded once per travel; the
 	worker then sends 0x3012 and the server starts publishing the world.
-	A headless host has no scene to load, so it answers at once.
+	A headless host has no scene to load, so it answers every travel event
+	once the character is in the world, not once per revision: a revival
+	in town or a teleport resets the client (0x3017), and the worker
+	publishes the travel at the reset and again when the new world's
+	bootstrap binds. A world-ready sent at the reset finds the world
+	unbound and is dropped ("World is not bound"); answered once per
+	revision, the bootstrap's copy went unanswered, 0x3012 was never sent
+	and the server ignored every walk (sro-a4, 2026-11-27: stuck at the
+	Jangan revive point after sro_revive where=town). The page waits for
+	its scene, so it only ever answers after the bootstrap. A repeat for a
+	travel already answered is ignored by the worker (world.ready).
 	================
 	*/
 	private maybeWorldReady() {
 		if ( this.link !== "local" || this.session?.phase !== "world" ) return;
-		if ( this.travelRevision < 0 || this.travelRevision === this.readyRevision ) return;
+		if ( this.travelRevision < 0 || !this.travelAnswerDue || !this.localGid() ) return;
+		this.travelAnswerDue = false;
 		this.readyRevision = this.travelRevision;
 		this.sessionCommand( { kind: "world-ready", travelRevision: this.travelRevision } );
 	}
@@ -281,6 +330,7 @@ export class HeadlessClient {
 				break;
 			case "travel":
 				this.travelRevision = event.travel.revision ?? 0;
+				this.travelAnswerDue = true;
 				break;
 			case "gameplay":
 				this.applyGameplay( event.state, event.delta === true );
@@ -308,6 +358,50 @@ export class HeadlessClient {
 
 	/*
 	================
+	noteInvitation
+
+	A new invitation (party, trade, guild, union, guild war) or a player's
+	offer to revive this character, as an "invite" event naming who asks:
+	the prompt lapses within seconds, and a hunting model hears nothing
+	but events (playtest, 2026-11-27: four party invitations lapsed).
+	================
+	*/
+	private noteInvitation( before: GameplayState | null, after: GameplayState ) {
+		const was = before?.social?.invitation, now = after.social?.invitation;
+		if ( now && (now.type !== was?.type || now.gid !== was?.gid) ) {
+			const who = this.inviterName( now.gid );
+			const what = INVITATION_KINDS[now.type] ?? `invitation (type ${now.type})`;
+			const answer = now.type === 2 || now.type === 3 ?
+				"answer with sro_party accept or decline" :
+				"decline it with sro_party decline unless the player asked for it";
+			this.note( "invite", `${who} sent a ${what}: ${answer}` );
+		}
+		// The party as it changes: who joined, who left (the inviter heard
+		// nothing when its invitation was taken; playtest, 2026-11-27).
+		const own = after.social?.localName;
+		const hadMembers = new Set( (before?.social?.members ?? []).map( m => m.name ) );
+		const hasMembers = new Set( (after.social?.members ?? []).map( m => m.name ) );
+		if ( before?.social ) {
+			for ( const name of hasMembers ) {
+				if ( !hadMembers.has( name ) && name !== own ) this.note( "party", `${name} joined the party` );
+			}
+			for ( const name of hadMembers ) {
+				if ( !hasMembers.has( name ) && name !== own ) this.note( "party", `${name} left the party` );
+			}
+		}
+		const raise = after.social?.resurrection;
+		if ( raise && raise.gid !== before?.social?.resurrection?.gid ) {
+			this.note( "invite", `${this.inviterName( raise.gid )} offers to revive you here` );
+		}
+	}
+
+	private inviterName( gid: number ): string {
+		const entity = this.entities.get( gid );
+		return entity ? this.displayName( entity ) : `player gid ${gid}`;
+	}
+
+	/*
+	================
 	detectGameplayEvents
 
 	Edges the AI should hear about without polling: loot, level, chat,
@@ -324,18 +418,45 @@ export class HeadlessClient {
 		if ( this.lootArmed && goldAfter > goldBefore ) {
 			this.note( "loot", `Picked up ${goldAfter - goldBefore} gold (now ${goldAfter})` );
 		}
-		if ( this.lootArmed && before?.inventory && after.inventory !== before.inventory ) {
-			const old = new Map( before.inventory.map( item => [ item.slot, item ] ) );
-			for ( const item of after.inventory ) {
-				const prior = old.get( item.slot );
-				const gained = !prior || prior.codename !== item.codename ?
-					item.quantity :
-					item.quantity - prior.quantity;
-				if ( gained > 0 && item.codename ) {
-					this.note( "loot", `Obtained ${nameForCodename( item.codename )} x${gained} (slot ${item.slot})` );
+		// Loot is more of an item than before, counted by kind: an equip,
+		// an unequip or a sort only moves items between slots, and a bag
+		// that comes back after a re-entry (a revival in town, a teleport)
+		// starts from empty (playtest, 2026-11-27: the whole bag reported as
+		// "Obtained" after a death).
+		if ( this.lootArmed && before?.inventory?.length && after.inventory !== before.inventory ) {
+			const count = ( items: readonly { codename?: string; quantity: number; }[] ) => {
+				const out = new Map<string, number>();
+				for ( const item of items ) {
+					if ( item.codename ) out.set( item.codename, (out.get( item.codename ) ?? 0) + item.quantity );
+				}
+				return out;
+			};
+			const had = count( before.inventory );
+			for ( const [codename, now] of count( after.inventory ?? [] ) ) {
+				const gained = now - (had.get( codename ) ?? 0);
+				if ( gained <= 0 ) continue;
+				const slot = (after.inventory ?? []).find( item => item.codename === codename )?.slot;
+				this.note( "loot", `Obtained ${nameForCodename( codename )} x${gained} (slot ${slot})` );
+			}
+		}
+		// A pick-up pet loots into its own bag (gold goes straight to the owner).
+		if ( this.lootArmed && before?.cosRecords && after.cosRecords && after.cosRecords !== before.cosRecords ) {
+			for ( const pet of after.cosRecords ) {
+				const prior = before.cosRecords.find( p => p.gid === pet.gid );
+				if ( !prior?.inventory || !pet.inventory || prior.inventory === pet.inventory ) continue;
+				const old = new Map( prior.inventory.map( item => [ item.slot, item ] ) );
+				for ( const item of pet.inventory ) {
+					const was = old.get( item.slot );
+					const gained = !was || was.codename !== item.codename ?
+						item.quantity :
+						item.quantity - was.quantity;
+					if ( gained > 0 && item.codename ) {
+						this.note( "loot", `Pet picked up ${nameForCodename( item.codename )} x${gained}` );
+					}
 				}
 			}
 		}
+		this.noteInvitation( before, after );
 		const lines = after.chat?.lines ?? [];
 		if ( lines.length < this.chatSeen ) this.chatSeen = 0;
 		for ( const line of lines.slice( this.chatSeen ) ) {
@@ -356,6 +477,13 @@ export class HeadlessClient {
 		for ( const notice of notices.slice( this.noticeSeen ) ) {
 			const words = noticeText( notice );
 			if ( words ) this.note( "notice", words );
+			// The blocked line comes back as a refusal once, then as this
+			// notice alone on every later swing: the hunt counts either
+			// (playtest, 2026-11-27: a bow shot at one blocked target for
+			// minutes while the owner watched).
+			if ( (notice as { key?: unknown; } | null)?.key === BLOCKED_LINE_NOTICE ) {
+				this.note( "blocked", "Something blocks the line of attack" );
+			}
 		}
 		this.noticeSeen = notices.length;
 		const me = this.localVitals();
@@ -368,7 +496,9 @@ export class HeadlessClient {
 			this.note( "refused", `Skill refused: ${JSON.stringify( after.skillDenied )}` );
 		}
 		if ( after.error && after.error !== before?.error ) {
-			this.note( "refused", `Game refused an action: ${String( after.error )}` );
+			const code = /^Inventory rejected: (\d+)$/.exec( String( after.error ) )?.[1];
+			const meaning = code !== undefined ? INVENTORY_REFUSALS[Number( code )] : undefined;
+			this.note( "refused", `Game refused an action: ${String( after.error )}${meaning ? ` (${meaning})` : ""}` );
 		}
 	}
 
@@ -435,6 +565,7 @@ export class HeadlessClient {
 		this.dead.clear();
 		this.travelRevision = -1;
 		this.readyRevision = -1;
+		this.travelAnswerDue = false;
 		this.lowHpRaised = false;
 		this.chatSeen = 0;
 		this.noticeSeen = 0;
@@ -548,6 +679,22 @@ export class HeadlessClient {
 	login of this character replaced it.
 	================
 	*/
+	/*
+	================
+	travelState
+
+	How many travels (teleports, return scrolls, revivals in town) the
+	world has started, and whether the last one has been answered: the
+	headless host answers each with world-ready once its world is back.
+	================
+	*/
+	travelState(): { revision: number; settled: boolean; } {
+		return {
+			revision: this.travelRevision,
+			settled: !this.travelAnswerDue && this.travelRevision === this.readyRevision
+		};
+	}
+
 	sessionReplaced(): boolean {
 		const s = this.session;
 		if ( !s || s.phase !== "disconnected" ) return false;
@@ -638,12 +785,13 @@ export class HeadlessClient {
 	// ============================================================================
 	// title: servers, login, roster, character creation, entry
 
-	async signIn(): Promise<readonly CharacterRecord[]> {
+	async signIn( budgetMs = SIGN_IN_LIST_MS + SIGN_IN_LOGIN_MS ): Promise<readonly CharacterRecord[]> {
 		const apiBase = `${this.config.origin.replace( /\/$/, "" )}/api`;
+		const until = Date.now() + budgetMs;
 		this.sessionCommand( { kind: "servers", apiBase } );
 		const servers = await this.waitFor(
 			() => this.session?.servers?.length ? this.session.servers : this.failIfFailed(),
-			20000,
+			Math.max( 1000, Math.min( SIGN_IN_LIST_MS, until - Date.now() ) ),
 			"the server list"
 		);
 		const server = pickServer( servers, this.config.serverId );
@@ -654,7 +802,11 @@ export class HeadlessClient {
 			password: this.config.password,
 			serverId: server.id
 		} );
-		await this.waitFor( () => this.session?.phase === "character-select" || this.failIfFailed(), 30000, "sign-in" );
+		await this.waitFor(
+			() => this.session?.phase === "character-select" || this.failIfFailed(),
+			Math.max( 1000, Math.min( SIGN_IN_LOGIN_MS, until - Date.now() ) ),
+			"sign-in"
+		);
 		return this.roster();
 	}
 
@@ -693,6 +845,28 @@ export class HeadlessClient {
 				}${result.error ? `: ${result.error}` : ""}`
 			);
 		}
+	}
+
+	/*
+	================
+	fileBugReport
+
+	Files a report through the session's own lane: the worker posts it to
+	the Agent with the session token, as the browser's report button does
+	(session.ts fileBugReport). Resolves with the Agent's answer.
+	================
+	*/
+	fileBugReport( parts: { description: string; meta: string; diagnostics?: Blob; } ): Promise<BugReportResult> {
+		const operationId = Date.now() % 1000000;
+		this.sessionCommand( { kind: "bug-report", operationId, ...parts } );
+		return this.waitFor(
+			() => {
+				const result = this.session?.bugReportResult;
+				return result && result.operationId === operationId ? result : undefined;
+			},
+			BUG_REPORT_WAIT_MS,
+			"the bug report"
+		);
 	}
 
 	async enterWorld( characterName: string ): Promise<void> {
@@ -900,17 +1074,43 @@ const MONSTER_RANKS: Record<number, string> = {
 	20: "party giant"
 };
 
+// The 0x3393 invitation types (social.ts, guild-war.ts).
+const INVITATION_KINDS: Readonly<Record<number, string>> = {
+	1: "trade request",
+	2: "party invitation",
+	3: "party invitation",
+	5: "guild invitation",
+	6: "guild union proposal",
+	10: "guild war proposal"
+};
+
 export function monsterRank( rarity: number | undefined ): string | undefined {
 	return rarity ? MONSTER_RANKS[rarity] ?? `rank ${rarity}` : undefined;
 }
 
+/*
+================
+noticeText
+
+A notice as the HUD prints it: a keyed notice goes through the client's
+own formatter (its %d/%s filled from the notice's value and arguments),
+so EXP and drop lines carry their numbers (playtest, 2026-11-27: "Thu
+được [%d] điểm kinh nghiệm" reached the model unfilled).
+================
+*/
 function noticeText( notice: unknown ): string {
 	if ( !notice || typeof notice !== "object" ) return "";
 	const n = notice as Record<string, unknown>;
+	if ( typeof n.key === "string" && n.key ) {
+		const line = formatNotice( key => text( key ) ?? "", notice as SystemNotice );
+		if ( line ) return line;
+	}
 	for ( const key of [ "text", "message", "line" ] ) {
 		if ( typeof n[key] === "string" && n[key] ) return n[key] as string;
 	}
 	const dialog = n.dialog as { title?: string; lines?: string[]; } | undefined;
 	if ( dialog?.lines?.length ) return `${dialog.title ?? ""} ${dialog.lines.join( " " )}`.trim();
+	// A native refusal carries only its text key (UIIT_MSG_STRGERR_...).
+	if ( typeof n.key === "string" && n.key ) return text( n.key ) ?? n.key;
 	return "";
 }

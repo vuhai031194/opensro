@@ -21,10 +21,17 @@ import { decodeTcvn3 } from "./tcvn3";
 export type Language = "en" | "vi";
 
 const COL_ID = 1, COL_CODENAME = 2, COL_NAMESTRID = 5;
+// itemdata only: the item's base shop price (ITEM_ETC_HP_POTION_01 60), and
+// its first requirement: type 1 is the character level (a D2 spear: 1, 8).
+const COL_ITEM_PRICE = 26, COL_ITEM_REQ_TYPE = 32, COL_ITEM_REQ_LEVEL = 33;
+const REQ_CHARACTER_LEVEL = 1;
 const COL_EN = 8, COL_VI = 9;
 
 const codenameById = new Map<number, string>();
+const idByCodename = new Map<string, number>();
 const nameStrByCodename = new Map<string, string>();
+const priceByCodename = new Map<string, number>();
+const levelByCodename = new Map<string, number>();
 const textByKey = new Map<string, { en: string; vi: string; }>();
 let language: Language = "en";
 
@@ -69,7 +76,7 @@ let loadedFrom = "";
 readUtf16Rows
 ================
 */
-function readUtf16Rows( path: string ): string[][] {
+export function readUtf16Rows( path: string ): string[][] {
 	const raw = readFileSync( path );
 	const text = raw[0] === 0xff && raw[1] === 0xfe ? raw.toString( "utf16le" ).slice( 1 ) : raw.toString( "utf8" );
 	const rows: string[][] = [];
@@ -92,11 +99,19 @@ export function loadNames( dir: string, lang: Language ): string {
 	let refRows = 0, textRows = 0;
 	for ( const file of files ) {
 		if ( !/^(characterdata|itemdata)(_\d+)?\.txt$/i.test( file ) ) continue;
+		const items = /^itemdata/i.test( file );
 		for ( const row of readUtf16Rows( join( dir, file ) ) ) {
 			const id = Number( row[COL_ID] ), codename = row[COL_CODENAME], nameStr = row[COL_NAMESTRID];
 			if ( !Number.isInteger( id ) || !codename ) continue;
 			codenameById.set( id, codename );
+			idByCodename.set( codename, id );
 			if ( nameStr && nameStr !== "xxx" ) nameStrByCodename.set( codename, nameStr );
+			const price = Number( row[COL_ITEM_PRICE] );
+			if ( items && price > 0 ) priceByCodename.set( codename, price );
+			const required = Number( row[COL_ITEM_REQ_LEVEL] );
+			if ( items && Number( row[COL_ITEM_REQ_TYPE] ) === REQ_CHARACTER_LEVEL && required > 1 ) {
+				levelByCodename.set( codename, required );
+			}
 			refRows++;
 		}
 	}
@@ -142,6 +157,29 @@ export function loadNames( dir: string, lang: Language ): string {
 	}
 	loadedFrom = dir;
 	return `names: ${refRows} reference rows, ${textRows} text rows, ${places.length} NPC places from ${dir}`;
+}
+
+/*
+================
+priceForCodename
+
+An item's base shop price from itemdata; undefined when unknown.
+================
+*/
+export function priceForCodename( codename: string ): number | undefined {
+	return priceByCodename.get( codename );
+}
+
+/*
+================
+levelForCodename
+
+The character level an item asks before it can be worn or used, from
+itemdata; undefined when it asks none above 1.
+================
+*/
+export function levelForCodename( codename: string ): number | undefined {
+	return levelByCodename.get( codename );
 }
 
 export function namesLoaded(): string {
@@ -197,7 +235,11 @@ its level suffix (SKILL_CH_SWORD_SMASH_A_01 -> SN_SKILL_CH_SWORD_SMASH_A).
 export function nameForSkill( codename: string | undefined ): string {
 	if ( !codename ) return "";
 	const family = codename.replace( /_\d+$/, "" );
-	return text( `SN_${codename}` ) ?? text( `SN_${family}` ) ?? text( codename ) ??
+	// A chain's steps (SKILL_CH_SWORD_CHAIN_A_1S_01) share the chain's name
+	// key (SN_SKILL_CH_SWORD_CHAIN_A, skilldata column 62); without it the
+	// model read "Sword Chain A 1s 01" (playtest, 2026-11-27).
+	const chain = family.replace( /_\d+S$/, "" );
+	return text( `SN_${codename}` ) ?? text( `SN_${family}` ) ?? text( `SN_${chain}` ) ?? text( codename ) ??
 		tidyCodename( codename.replace( /^SKILL_/, "" ) );
 }
 
@@ -208,6 +250,15 @@ codenameForRef
 */
 export function codenameForRef( refObjId: number ): string | undefined {
 	return codenameById.get( refObjId );
+}
+
+/*
+================
+refForCodename
+================
+*/
+export function refForCodename( codename: string ): number | undefined {
+	return idByCodename.get( codename );
 }
 
 /*

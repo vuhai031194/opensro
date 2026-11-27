@@ -6,7 +6,8 @@ watch.ts - a live page for the player: watch your AI play
 The AI plays without a screen. This serves one small page on localhost
 that shows what it is doing: bars, a radar of what is around it, the
 current behaviour, playbook and goals, and the event stream. Read only:
-the page cannot command the character.
+the page cannot command the character. /login (login.ts) is where the
+player gives the AI its game account.
 
 The same port carries the AI co-pilot's WebSocket (copilot.ts): the
 player's game window connects to it to let the AI play there.
@@ -18,6 +19,7 @@ import type { Duplex } from "node:stream";
 import { potionCount, potionSlot } from "./actions";
 import { experiencePercent, type Ctx } from "./context";
 import { distance } from "./geo";
+import { handleLogin } from "./login";
 import { zoneName } from "./names";
 import { describeRule } from "./rules";
 import { describeGoal, potionName } from "./runtime";
@@ -129,6 +131,11 @@ export async function startWatch(
 			return;
 		}
 		res.setHeader( "x-content-type-options", "nosniff" );
+		// The player's own sign-in for the AI (an installed kit has no password in its registration).
+		if ( req.url === "/login" || req.url?.startsWith( "/login?" ) ) {
+			handleLogin( ctx, req, res, boundPort );
+			return;
+		}
 		if ( req.url?.startsWith( "/state" ) ) {
 			res.writeHead( 200, { "content-type": "application/json", "cache-control": "no-store" } );
 			res.end( JSON.stringify( watchState( ctx ) ) );

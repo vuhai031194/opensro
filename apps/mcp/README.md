@@ -10,9 +10,12 @@ Local addition on the `vsro-local` branch; not part of the game client or server
 
 ```
 AI model (any MCP client)
-   |  MCP over stdio, 36 tools; one process plays one character
+   |  MCP over stdio, 52 tools and 25 play skills (prompts); one process plays one character
 apps/mcp (Node)
-   ├─ tools-*.ts   the tools, in four groups: core, act, town, plan
+   ├─ tools-*.ts   the tools: core, act, town, plan, guide, gear, quest, travel, mall, pet, job, social, alchemy, meta
+   ├─ guide.ts     knowledge from the shard's own data: hunting areas (spawn atlas), builds (gear.ts, quests.ts, teleports.ts)
+   ├─ metrics.ts   session numbers sampled every 10 s (EXP/h, deaths, idle, stuck, tool calls)
+   ├─ prompts.ts   the play skills (skills/) as MCP prompts and sro://skills resources
    ├─ runtime.ts   every 300 ms: rules -> goals -> potions -> follow -> hunt (patrols when nothing is in sight)
    ├─ rules.ts     the playbook engine (pure, unit tested)
    ├─ actions.ts   errands: NPCs, shops, buying/selling, repairs, supply trips
@@ -25,6 +28,7 @@ apps/mcp (Node)
    ├─ names.ts     English/Vietnamese display names (tcvn3.ts), NPC directory, EXP and SP tables
    └─ client.ts    the client simulation of apps/client-next, unchanged, hosted headless
 apps/server/cmd/tools/sro-navquery   the GameWorld's own route planner and player clip, as a helper process
+apps/server/cmd/tools/sro-questdump  the quests the shard really runs, dumped at build time to dist/quests.json
 OpenSRO Agent (HTTP /api) + GameWorld (WebSocket): unchanged
 ```
 
@@ -61,13 +65,15 @@ Live checks need a running stack (`pnpm local`) and a dedicated account in `SRO_
 | `grind.mjs [level] [minutes]` | unattended levelling, then learning and using a skill |
 | `social-check.mjs`, `party-check.mjs` | two characters (`SRO_ACCOUNT_B` / `SRO_PASSWORD_B`): LAN, party, follow, chat |
 | `copilot.mjs [minutes]` | the AI side of a handoff; a person signs in to the same character with "AI co-pilot" on |
+| `wave1.mjs [level] [minutes]` | the wave-1 skills without a model: build, hunt guide, level-ups, a pick-up pet bought with silk at level 5 |
+| `town-check.mjs` | the town services a VSRO base left empty: priced shop goods, mall silk and pets, teleports, storage, quests |
 
 ## Configuration
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `SRO_ORIGIN` | the client edge (`/api`, `/shards`) | `http://127.0.0.1:5180` |
-| `SRO_ACCOUNT`, `SRO_PASSWORD` | the AI's account; never shown to the model | required |
+| `SRO_ACCOUNT`, `SRO_PASSWORD` | the AI's account; never shown to the model | the account saved at `/login` |
 | `SRO_CHARACTER`, `SRO_SERVER` | character and server | the first |
 | `SRO_LANG` | `en` or `vi` (names in Vietnamese; searches still match English) | `en` |
 | `SRO_MCP_DATA` | playbooks and scoreboard | the local world's `mcp/` |
@@ -79,6 +85,7 @@ Live checks need a running stack (`pnpm local`) and a dedicated account in `SRO_
 | `SRO_COPILOT_ORIGINS` | more page origins the co-pilot may connect from (comma list) | `SRO_ORIGIN` only |
 | `SRO_COPILOT_RETURN_S` | seconds a closed window has before the AI signs back in | `15` |
 | `SRO_MCP_DEBUG`, `SRO_MCP_NAV_DEBUG` | simulation log, per-leg walk log, on stderr | off |
+| `SRO_MCP_PVP` | `0` stops the AI from attacking players (`sro_attack`) | PvP allowed (owner, 2026-11-27) |
 
 Give the AI its own account. Signing in to that account in a browser takes the character from the AI; with
 the AI co-pilot on (below) the AI plays on in that window instead.
@@ -135,6 +142,22 @@ Then, for example: "Enter the game, hunt Mangyang outside Jangan's west gate up 
 40% HP; when fewer than 3 potions are left, buy 20 Vigor Recovery Herbs at the Herbalist and come back. Tell me if
 a player comes close."
 
+Without `SRO_ACCOUNT` / `SRO_PASSWORD`, `sro_connect` answers with a link to the watch page's `/login` form
+(`src/login.ts`): the player types the game account on their own computer, `src/account.ts` keeps it in
+`account.json` in the data folder, and the model only ever sees the link. Credentials in the environment win.
+
+## Other players' computers (the kit)
+
+A player's computer has no checkout, Go or game data. `node tools/pack-kit.mjs --out <dir>` (after a build) packs
+everything the MCP reads at run time into one `sro-ai-kit-<version>.tar.gz` plus `kit.json` (size, SHA-256):
+this machine's `node.exe`, the bundle with `sro-navquery.exe`, `quests.json` and `knowledge-anchors.json`, the game
+data (`textdata`, `world-authority`) under `mcp/game-data/`, and the Agent Skills. About 240 MB; Windows' own
+`tar` unpacks it. When a `game-data/` folder sits beside the bundle the MCP runs in kit mode: it reads the game data
+there instead of the path baked in at build time, and keeps its data folder at `<kit>/data`.
+
+The installer that downloads the kit, registers the MCP with Claude Code (no password) and copies the skills is
+served by the LAN host, outside the repository; the player runs one line from its `/ai` page.
+
 ## Tools
 
 | Group | Tools |
@@ -149,6 +172,30 @@ a player comes close."
 | Goals | `sro_goal` (stopwatch and scoreboard) |
 | Social | `sro_chat` (rate limited), `sro_party`, `sro_follow` |
 | Raw | `sro_command`: allowlisted client gameplay commands (pet control, quick slots, quest rewards, ...) |
+| Knowledge | `sro_guide` (topics hunt, build, skills, gear, quest), `sro_build` (show/set/apply a build plan) |
+| Gear, quests | `sro_equip`, `sro_quest` (list/accept/turn_in/abandon), `sro_alchemy` (only with `player_asked=true`) |
+| Travel, storage | `sro_teleport` (list/go), `sro_storage` (list/deposit/withdraw/gold) |
+| Mall, pet | `sro_mall` (list/pets/buy/balance; enhancement goods only when the player asked), `sro_pet` (summon/pickup/renew) |
+| Jobs, social | `sro_job` (join/suit/leave), `sro_trade` (cart/buy/sell), `sro_guild` (accept only the player's guild), `sro_event` |
+| Review | `sro_session_report`, `sro_notes`, `sro_coach` (a tip in the player's badge while they have the controls) |
+
+## Play skills
+
+`skills/<name>/SKILL.md` (plus `roles/<build>.md` modules) is the one source of the AI's play skills: when to
+use them, the decision rules, the steps. The build lints them (every tool they name is registered, every skill
+they mention exists, every benchmark file exists), bundles them as MCP prompts and `sro://skills/...` resources
+for any MCP client, and writes Agent Skill folders for Claude to `dist/skills`
+(`node tools/build-skills.mjs --install <project>/.claude/skills` copies them into a project).
+
+| Wave | Skills |
+| --- | --- |
+| 1 (P0) | sro-play, sro-playbook, sro-recovery, sro-leveling, sro-build (bicheon, pacheon, force), sro-town-trip, sro-pet |
+| 2 (P1) | sro-review, sro-combat, sro-gear, sro-quest, sro-mall, sro-inventory, sro-travel, sro-social, sro-threat |
+| 3 (P2) | sro-alchemy, sro-budget, sro-party, sro-trader, sro-elite |
+| 4 (P3) | sro-coach, sro-guild, sro-hunter, sro-thief, sro-endgame |
+
+`tools/live/wave1.mjs` plays the first wave end to end without a model; `tools/live/bench-session.mjs "<scenario>"`
+lets Claude Code play a scenario with the skills and prints the session numbers to compare changes by.
 
 ### Playbook vocabulary
 

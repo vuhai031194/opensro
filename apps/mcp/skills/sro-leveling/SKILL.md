@@ -1,0 +1,72 @@
+---
+name: sro-leveling
+title: Level up
+description: Level the character as fast as is safe - pick an area for its level from the shard's own spawn atlas, prepare, hunt with skills and a pick-up pet, and move on when the area stops paying. Use when the player says "lên cấp", "đi săn", "cày tới cấp N", "level up", "grind".
+version: 0.1.0
+wave: 1
+priority: P0
+stages: [T0, T1, T2, T3, T4]
+roles: all
+tools: [sro_guide, sro_hunt_start, sro_hunt_stop, sro_autopotion, sro_goal, sro_wait, sro_build, sro_pet, sro_session_report, sro_notes, sro_status]
+args:
+  to_level: The level to reach
+benchmark: tools/live/grind.mjs
+---
+# Level up
+
+## Choose the area
+
+0. Quests first (sro-quest): when a quest you hold names monsters in your level window, hunt at the spawn
+   it names (`sro_hunt_start targets=[...]` there): the kills pay twice. Otherwise:
+1. `sro_guide topic=hunt`. It ranks areas from the shard's spawn atlas for your level and checks the route.
+   Take the first area with a route unless `sro_notes` says it is bad.
+2. Monsters from level - 2 to level + 2 are the window; slightly above your level pays more EXP a kill.
+   The guide also weighs the walk to the nearest Herbalist (printed per area): every supply trip pays it.
+3. Tell the player the area, monster levels and walking time in one line.
+
+## Prepare (before leaving town)
+
+- sro-town-trip checklist: potions for the planned time, 2 return scrolls, repaired gear, free bag slots.
+- sro-pet: the pick-up pet out with pickup on. With the pet looting, hunt with `loot=false`.
+- `sro_build action=apply` if there are points to spend.
+- `sro_goal kind=level target=<to_level>` so the time is measured.
+
+## Hunt
+
+- Never start a hunt in town or at the revive point: take the centre from `sro_guide topic=hunt`. Start
+  with the call `sro_guide` printed, e.g. `sro_hunt_start center_x=... center_y=... radius=... loot=false`.
+  Without a skill list the runtime fights with the learned attack skills; pass `skills` and `buffs` only
+  to override (see sro-build for the build's rotation).
+- Level with the hunt, not with `sro_attack` one monster at a time, above all at levels 1-5: the hunt
+  loots, rests between fights and skips a target that stands near a champion or giant it does not fight
+  (champions raise no strong-near event, and one 2 levels up kills a level-1 character with no potions).
+  `sro_attack` is for a single chosen target; when it warns "Careful: champion ...", pick another.
+- `sro_hunt_start` answers "Busy with <task>" while a supply trip or the walk to the area runs; the hunt
+  starts by itself when it ends. Do not call it again: `sro_wait` (it returns on task-done / hunt), or
+  `sro_hunt_stop` first if you want a different plan.
+- `sro_autopotion` at about 50% HP and 30% MP unless the player chose otherwise.
+- Watch with `sro_wait` 45 s. On `level-up`: `sro_build action=apply`, then `sro_guide topic=hunt`; when
+  its first area is not this one, move there now (below level 10 a level takes minutes, and an area two
+  levels down pays little: 24 EXP a kill on level-1 Ma Rơm at level 3).
+
+## Move on when
+
+- Potions go faster than about 10 a minute (45 herbs gone in 90 s at the level-7 swamp at level 6):
+  the area is too strong, move one step lower at once.
+- A supply trip's potions last less than about 3 round trips to town (5 a minute with an 8-minute round
+  trip). The runtime then hunts on to the last potion and says "N HP potions last under M minutes here
+  ... An easier or nearer area would pay better": move to an area nearer town or with weaker monsters.
+- The next area is far (over about 600 units) or across stronger monsters: `sro_hunt_stop` first and go
+  by town (return scroll, then walk out from town), not straight across; walking a level-7 archer 840
+  units east to Ma Bia with the hunt on ended in a death on the way.
+- Monsters are 2 or more levels below you (EXP falls off), or the guide ranks another area first.
+- `sro_session_report` shows EXP/h in the last 15 minutes below 70% of what this area gave at first.
+- You died twice here in 30 minutes (sro-recovery).
+- Other players crowd the area for more than 5 minutes.
+
+Then `sro_hunt_stop`, `sro_guide topic=hunt` again, and walk to the next area.
+
+## Done
+
+At the target level: `sro_hunt_stop`, report the time from `sro_goal` and the session numbers, save a
+`sro_notes tag=hunt` line for areas that paid well.

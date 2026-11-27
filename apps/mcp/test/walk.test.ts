@@ -36,12 +36,14 @@ function scriptedMover( start: { x: number; y: number; } ) {
 		entities: new Map(),
 		gameplay: { moving: false } as { moving: boolean; },
 		simTimeMs: 0,
+		dead: false,
+		isDead: () => client.dead,
 		localEntity: () => ({ runSpeed: 50 }),
 		localPosition() {
 			return { point: { ...at, dungeon: false }, regionId: 0, height: 0, wire: fromWorld( at.x, at.y, 0 ) };
 		},
 		command( command: { kind: string; destination?: WirePose; } ) {
-			if ( command.kind !== "move" || !command.destination ) return 0;
+			if ( command.kind !== "move" || !command.destination || client.dead ) return 0;
 			clicks++;
 			const to = toWorld( command.destination.regionId, command.destination.x, command.destination.z );
 			moving = true;
@@ -56,7 +58,7 @@ function scriptedMover( start: { x: number; y: number; } ) {
 			return clicks;
 		}
 	};
-	return { client: client as unknown as HeadlessClient, clicks: () => clicks };
+	return { client: client as unknown as HeadlessClient, clicks: () => clicks, die: () => (client.dead = true) };
 }
 
 /*
@@ -128,4 +130,164 @@ test("A hunt without a skill list fights with the attack skills learned, stronge
 	// A newly learned skill joins the rotation.
 	client.gameplay.skills.push( 40 );
 	assert.deepEqual( rt.attackSkills( plan ), [ 40, 30, 10 ] );
+});
+
+test("Leaving town short of potions buys first, unless the purse is empty", () => {
+	const gameplay: { inventory: unknown[]; progression?: { gold: number; }; } = { inventory: [] };
+	const client = { gameplay, lastEventSeq: () => 0 };
+	const rt = new Runtime( {
+		client: client as unknown as HeadlessClient,
+		nav: null,
+		chat: new ChatGuard(),
+		store: null,
+		character: "Tester"
+	} );
+	// Progression not loaded yet: an unknown purse still tries.
+	assert.equal( rt.leaveTownStock()?.item, "hp-potion" );
+	gameplay.progression = { gold: 0 };
+	assert.equal( rt.leaveTownStock(), null, "no gold: no walk to the Herbalist" );
+	gameplay.progression = { gold: 500 };
+	assert.deepEqual( rt.leaveTownStock(), { npc: "Herbalist", item: "hp-potion", quantity: 20 } );
+	gameplay.inventory = [ { slot: 13, codename: "ITEM_ETC_HP_POTION_01", quantity: 9 } ];
+	assert.equal( rt.leaveTownStock(), null, "enough potions: nothing to buy" );
+});
+
+test("A cancelled walk stops at its next leg, and a walk closes an open NPC first", async () => {
+	const { client, clicks } = scriptedMover( { x: 6300, y: 1140 } );
+	const { nav } = oneLegRoutes();
+	let cancelled = false;
+	setTimeout( () => (cancelled = true), 10 );
+	const stopped = await walkTo( client, nav, { x: 6100, y: 1140 }, 30000, () => cancelled );
+	assert.equal( stopped.arrived, false );
+	assert.equal( stopped.note, "cancelled" );
+	assert.ok( clicks() <= 2, "no more clicks once cancelled" );
+	// A shop still open: the walk closes it before it sets off.
+	const sent: string[] = [];
+	const shopper = client as unknown as {
+		gameplay: Record<string, unknown>;
+		command: ( c: { kind: string; } ) => number;
+		sleepUntil: ( p: () => boolean, ms: number ) => Promise<boolean>;
+	};
+	shopper.gameplay.shop = { npc: 7 };
+	const move = shopper.command.bind( shopper );
+	shopper.command = c => {
+		sent.push( c.kind );
+		if ( c.kind === "npc-close" ) shopper.gameplay.shop = undefined;
+		return move( c );
+	};
+	shopper.sleepUntil = async p => p();
+	await walkTo( client, nav, { x: 6290, y: 1140 }, 30000 );
+	assert.equal( sent[0], "npc-close" );
+	assert.ok( sent.includes( "move" ) );
+});
+
+test("A hunt fights only with skills the worn weapon can use, else normal attacks", () => {
+	const SWORD = 2, SPEAR = 4, ANY = 0xff;
+	const row = ( id: number, level: number, kinds: [number, number] ) => ({
+		id,
+		level,
+		name: `S${id}`,
+		group: 0,
+		spCost: 1,
+		cooldownMs: 0,
+		trainable: true,
+		targetRequired: true,
+		admit: { weaponKinds: kinds }
+	});
+	const notes: string[] = [];
+	const gameplay = {
+		skills: [ 10, 20, 30 ],
+		skillCatalog: [ row( 10, 3, [ SWORD, 3 ] ), row( 20, 9, [ SPEAR, SPEAR ] ), row( 30, 5, [ ANY, ANY ] ) ],
+		// The starter sword in the weapon socket (the weapon kind rides bits 11-15).
+		inventory: [ { slot: 6, typeFlags: SWORD << 11, durability: 30, quantity: 1 } ]
+	};
+	const client = { gameplay, lastEventSeq: () => 0, note: ( _k: string, w: string ) => notes.push( w ) };
+	const rt = new Runtime( {
+		client: client as unknown as HeadlessClient,
+		nav: null,
+		chat: new ChatGuard(),
+		store: null,
+		character: "Tester"
+	} );
+	const plan = { skills: [] as number[] } as unknown as HuntPlan;
+	assert.deepEqual( rt.attackSkills( plan ), [ 30, 10 ], "the spear skill is left out" );
+	assert.deepEqual( rt.attackSkills( { ...plan, skills: [ 20 ] } ), [] );
+	assert.match( notes.join( "\n" ), /Skipping skills that are not attacks .*: 20 \(fighting with normal attacks\)/ );
+	// With a spear in hand the spear skill comes back.
+	gameplay.inventory = [ { slot: 6, typeFlags: SPEAR << 11, durability: 30, quantity: 1 } ];
+	assert.deepEqual( rt.attackSkills( plan ), [ 20, 30 ] );
+	// An imbue (cast on oneself) named among the skills is not an attack.
+	gameplay.skillCatalog.push( { ...row( 60, 5, [ ANY, ANY ] ), targetRequired: false } );
+	gameplay.skills.push( 60 );
+	assert.deepEqual( rt.attackSkills( { ...plan, skills: [ 60, 30 ] } ), [ 30 ] );
+});
+
+test("A dead character does not walk: the walk ends at once, or where it fell", async () => {
+	const { client, clicks, die } = scriptedMover( { x: 6300, y: 1140 } );
+	const { nav } = oneLegRoutes();
+	setTimeout( die, 10 );
+	const fell = await walkTo( client, nav, { x: 6000, y: 1140 }, 30000 );
+	assert.equal( fell.arrived, false );
+	assert.equal( fell.note, "dead" );
+	assert.ok( clicks() <= 2, "no clicks after the death" );
+	const after = clicks();
+	const again = await walkTo( client, nav, { x: 6000, y: 1140 }, 30000 );
+	assert.equal( again.note, "dead" );
+	assert.equal( clicks(), after, "a walk asked while dead sends nothing" );
+});
+
+test("A hunt casts the learned level of a skill's line and never presses a skill twice in flight", () => {
+	const PIERCE = 196;
+	const row = ( id: number, level: number ) => ({
+		id,
+		level,
+		name: `S${id}`,
+		group: PIERCE,
+		spCost: 1,
+		cooldownMs: 4000,
+		trainable: true,
+		targetRequired: true
+	});
+	const sent: number[] = [];
+	const gameplay = { skills: [ 701 ], skillCatalog: [ row( 41, 1 ), row( 701, 2 ) ], skillCooldowns: [] };
+	const client = {
+		gameplay,
+		simTimeMs: 0,
+		lastEventSeq: () => 0,
+		note: () => 0,
+		localVitals: () => ({ mp: 100 }),
+		command: ( c: { skillId?: number; } ) => (c.skillId && sent.push( c.skillId ), 1)
+	};
+	const rt = new Runtime( {
+		client: client as unknown as HeadlessClient,
+		nav: null,
+		chat: new ChatGuard(),
+		store: null,
+		character: "Tester"
+	} );
+	const plan = { skills: [ 41 ] } as unknown as HuntPlan;
+	// Level 1 named in the plan, level 2 learned: the hunt casts level 2.
+	assert.deepEqual( rt.attackSkills( plan ), [ 701 ] );
+	gameplay.skills = [ 41, 701 ];
+	assert.deepEqual( rt.attackSkills( plan ), [ 701 ], "both levels listed: the higher one, once" );
+	// A press holds the skill until the server answers.
+	const inner = rt as unknown as {
+		pressSkill( id: number, gid?: number ): void;
+		skillRefused( now: number, code: number ): void;
+		skillRefusals: Map<number, number>;
+	};
+	assert.equal( rt.readySkill( [ 701 ] ), 701 );
+	inner.pressSkill( 701, 5 );
+	assert.deepEqual( sent, [ 701 ] );
+	assert.equal( rt.readySkill( [ 701 ] ), undefined, "pressed and unanswered: not pressed again" );
+	// Refused for another reason (out of reach): free to press again.
+	inner.skillRefused( Date.now(), 16 );
+	assert.equal( rt.readySkill( [ 701 ] ), 701 );
+	// Refused as early (cooldown): held a moment, and not a step towards a rest.
+	inner.skillRefusals.clear();
+	inner.pressSkill( 701, 5 );
+	inner.skillRefused( Date.now(), 5 );
+	inner.skillRefused( Date.now(), 5 );
+	assert.equal( rt.readySkill( [ 701 ] ), undefined );
+	assert.equal( inner.skillRefusals.size, 0, "cooldown refusals do not count towards a rest" );
 });

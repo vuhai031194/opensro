@@ -49,6 +49,13 @@ import { watchHostAllowed } from "./watch";
 
 // 2: the pairing proof (hello carries a nonce; welcome and auth carry proofs).
 export const COPILOT_PROTOCOL = 2;
+// What the AI does once the player's window holds the character: wait.
+// "or sro_connect takes the character back" read as an invitation, and a
+// model signed in again five seconds after the owner opened the window to
+// watch, throwing the owner out (playtest, 2026-11-27).
+const ONLY_THE_PLAYER = "Only the player may ask the AI to take it back (sro_connect take_back=true).";
+const WAIT_FOR_WINDOW =
+	`The AI waits: it plays on in that window once its AI co-pilot connects (Experimental settings), or signs back in by itself when the window closes. ${ONLY_THE_PLAYER}`;
 const NONCE_HEX = /^[0-9a-f]{32}$/;
 const NONCE_BYTES = 16;
 export const COPILOT_PATH = "/copilot";
@@ -262,6 +269,11 @@ export function readSnapshot( m: Record<string, unknown>, character: string ): W
 Copilot
 ================
 */
+// The AI's tips for a player who has the controls (sro_coach).
+const TIP_GAP_MS = 120000;
+const TIP_SHOWN_MS = 60000;
+const TIP_MAX = 200;
+
 export class Copilot {
 	private mode: CopilotMode = "headless";
 	private client: HeadlessClient | null = null;
@@ -276,6 +288,7 @@ export class Copilot {
 	private returnAt = 0;
 	private returnTries = 0;
 	private returning = false;
+	private tip: { text: string; at: number; } | null = null;
 	// Bumped whenever the character's link changes hands: a sign-in still
 	// running from before then gives up quietly.
 	private generation = 0;
@@ -559,13 +572,13 @@ export class Copilot {
 			this.mode = "displaced";
 			c.note(
 				"displaced",
-				`${rt.character} was signed in from another window. The AI waits for that window's co-pilot, or sro_connect takes the character back.`
+				`${rt.character} was signed in from another window. ${WAIT_FOR_WINDOW}`
 			);
 		} else if ( this.parked ) {
 			this.mode = "parked";
 			c.note(
 				"window",
-				"The player turned the AI co-pilot off and keeps playing; the AI waits. sro_connect takes the character back."
+				`The player turned the AI co-pilot off and keeps playing; the AI waits. ${ONLY_THE_PLAYER}`
 			);
 		} else {
 			this.mode = "returning";
@@ -592,6 +605,19 @@ export class Copilot {
 		this.channel = null;
 		this.attached = false;
 		peer?.close();
+	}
+
+	/*
+	================
+	playerHolds
+
+	True while the character is in the player's own window, with the
+	co-pilot or without: a sign-in now would throw the player out, so
+	sro_connect refuses unless the player asked to take it back.
+	================
+	*/
+	playerHolds(): boolean {
+		return this.mode === "window" || this.mode === "displaced" || this.mode === "parked";
 	}
 
 	/*
@@ -632,7 +658,7 @@ export class Copilot {
 			rt.hold( "away" );
 			c.note(
 				"displaced",
-				`${rt.character} was signed in from another window. The AI waits: it plays on in that window once its AI co-pilot connects (Experimental settings), or sro_connect takes the character back.`
+				`${rt.character} was signed in from another window. ${WAIT_FOR_WINDOW}`
 			);
 		}
 		if ( this.mode === "returning" && !this.returning && Date.now() >= this.returnAt ) {
@@ -709,11 +735,35 @@ export class Copilot {
 	private present( c: HeadlessClient, rt: Runtime ) {
 		c.presence = this.describe( c );
 		if ( this.attached && this.peer ) {
-			// Paused, the hunt's last news is stale: the line says only why.
+			// Paused, the hunt's last news is stale: the line says only why,
+			// or the AI's tip for the player who has the controls (sro_coach).
 			const news = rt.held() ? [] : c.eventsSince( c.lastEventSeq() - LINE_EVENTS );
-			const line = copilotLine( rt.huntSummary(), news );
+			const tip = this.tip && Date.now() - this.tip.at < TIP_SHOWN_MS && rt.held() ? this.tip.text : "";
+			const line = tip ? `AI tip: ${tip}` : copilotLine( rt.huntSummary(), news );
 			this.sendSealed( { t: "status", line } );
 		}
+	}
+
+	/*
+	================
+	showTip
+
+	A tip for the player in the window's badge (the line under the title,
+	which wraps), shown while the player has the controls. At most one
+	every TIP_GAP_MS; undefined when shown, else why not.
+	================
+	*/
+	showTip( text: string, playerHasControls: boolean ): string | undefined {
+		if ( !this.attached || !this.peer ) return "No game window is linked (AI co-pilot).";
+		if ( !playerHasControls ) return "Tips are for when the player has taken the controls.";
+		const now = Date.now();
+		if ( this.tip && now - this.tip.at < TIP_GAP_MS ) {
+			return `One tip every ${TIP_GAP_MS / 60000} minutes: wait ${
+				Math.ceil( (TIP_GAP_MS - (now - this.tip.at)) / 1000 )
+			} s.`;
+		}
+		this.tip = { text: text.replace( /\s+/g, " " ).trim().slice( 0, TIP_MAX ), at: now };
+		return undefined;
 	}
 
 	private describe( c: HeadlessClient ): string {
@@ -723,13 +773,13 @@ export class Copilot {
 					"in the player's game window; the player has the controls and the AI waits" :
 					"in the player's game window; the AI plays while the player watches";
 			case "displaced":
-				return "signed in from another window; the AI waits for that window's co-pilot (or sro_connect)";
+				return "signed in from another window; the AI waits for that window's co-pilot, or for the window to close";
 			case "returning":
 				return `the player's window closed; signing back in ${
 					Math.max( 0, Math.ceil( (this.returnAt - Date.now()) / 1000 ) )
 				} s from now`;
 			case "parked":
-				return "with the player (co-pilot off, or signing back in failed); sro_connect takes it back";
+				return "with the player (co-pilot off, or signing back in failed); the AI waits";
 			default:
 				return "headless (no game window attached)";
 		}

@@ -37,6 +37,8 @@ const PROGRESS_STEP = 0.3;
 // few bumps along the way still arrives.
 const MAX_REPLANS = 6;
 const STALL_PAUSE_MS = 1000;
+// How long a walk waits for an open NPC to close before it sets off.
+const NPC_CLOSE_MS = 2000;
 const REPLAN_PROGRESS = 8;
 // After two stalls in a row, a short step aside before the next plan:
 // what a player does when the character rubs along a wall or a gate post.
@@ -47,6 +49,8 @@ const SIDESTEP = 5;
 const CLICK_END_MS = 500;
 // A click that gained less than this toward the leg end made no headway.
 const CLICK_HEADWAY = 2;
+// A leg whose end comes no nearer for this long has stalled.
+const LEG_NO_HEADWAY_MS = 20000;
 // The headless mover's pose is published when a click starts and ends,
 // not along the way: a walker that reports moving is trusted for as long
 // as the click should take at its run speed (region units a second; 50 is
@@ -65,7 +69,11 @@ const QUERY_TIMEOUT_MS = 15000;
 const NAV_DEBUG = process.env.SRO_MCP_NAV_DEBUG === "1";
 
 function trace( ...words: unknown[] ) {
-	if ( NAV_DEBUG ) console.error( "[nav]", ...words.map( w => typeof w === "string" ? w : JSON.stringify( w ) ) );
+	if ( !NAV_DEBUG ) return;
+	console.error(
+		`[nav ${Date.now() % 1000000}]`,
+		...words.map( w => typeof w === "string" ? w : JSON.stringify( w ) )
+	);
 }
 
 // Blind fallback walk.
@@ -195,18 +203,33 @@ export async function walkTo(
 	c: HeadlessClient,
 	nav: NavQuery | null,
 	goal: { x: number; y: number; },
-	timeoutMs: number
+	timeoutMs: number,
+	// Asked between legs: true ends the walk where it stands (a cancelled task).
+	cancelled?: () => boolean
 ): Promise<WalkResult> {
 	const deadline = Date.now() + timeoutMs;
+	// A dead character does not walk: the clicks went nowhere and the walk
+	// read as "kept getting stuck" three times (playtest, 2026-11-27).
+	const abort = () => c.isDead() || !!cancelled?.();
+	const why = () => c.isDead() ? "dead" : "cancelled";
+	if ( c.isDead() ) {
+		const at = c.localPosition()?.point ?? { x: goal.x, y: goal.y, dungeon: false };
+		return { arrived: false, blocked: false, at, legs: 0, note: "dead" };
+	}
+	if ( npcOpen( c ) ) {
+		closeNpc( c );
+		await c.sleepUntil( () => !npcOpen( c ), NPC_CLOSE_MS );
+	}
 	if ( !nav?.available() ) {
 		const blind = await walkBlind( c, goal, deadline );
-		return { ...blind, note: "no route service: walked blind" };
+		return { ...blind, note: blind.note ?? "no route service: walked blind" };
 	}
 	let legs = 0, stalls = 0, plans = 0;
 	let nearest = Infinity;
 	while ( stalls <= MAX_REPLANS && Date.now() < deadline ) {
 		const here = c.localPosition();
 		if ( !here ) throw new Error( "Own position is not known." );
+		if ( abort() ) return { arrived: false, blocked: false, at: here.point, legs, note: why() };
 		const left = Math.hypot( goal.x - here.point.x, goal.y - here.point.y );
 		if ( left <= ARRIVE ) {
 			return { arrived: true, blocked: false, at: here.point, legs };
@@ -227,13 +250,22 @@ export async function walkTo(
 				return {
 					...blind,
 					legs: legs + blind.legs,
-					note: `route service: ${route.status ?? route.error}; walked blind`
+					note: blind.note ?? `route service: ${route.status ?? route.error}; walked blind`
 				};
 			}
 			return { arrived: false, blocked: true, at: here.point, legs, note: `no route (${route.status})` };
 		}
 		let stalled = false;
 		for ( const leg of route.points ) {
+			if ( abort() ) {
+				return {
+					arrived: false,
+					blocked: false,
+					at: c.localPosition()?.point ?? here.point,
+					legs,
+					note: why()
+				};
+			}
 			if ( Date.now() > deadline ) {
 				return { arrived: false, blocked: false, at: c.localPosition()?.point ?? here.point, legs };
 			}
@@ -241,9 +273,19 @@ export async function walkTo(
 				c,
 				{ regionId: leg.region, x: leg.x, y: leg.y, z: leg.z, angle: 0 },
 				deadline,
-				nav
+				nav,
+				abort
 			);
 			legs++;
+			if ( abort() ) {
+				return {
+					arrived: false,
+					blocked: false,
+					at: c.localPosition()?.point ?? here.point,
+					legs,
+					note: why()
+				};
+			}
 			trace(
 				"leg",
 				leg,
@@ -266,7 +308,36 @@ export async function walkTo(
 	}
 	const at = c.localPosition()?.point ?? { x: goal.x, y: goal.y, dungeon: false };
 	if ( Date.now() >= deadline ) return { arrived: false, blocked: false, at, legs };
+	// The session numbers count these, and the model reads where walking
+	// sticks (a note worth keeping with sro_notes tag=stuck).
+	c.note(
+		"stuck",
+		`Stuck at (${at.x.toFixed( 0 )}, ${at.y.toFixed( 0 )}) walking to (${goal.x.toFixed( 0 )}, ${
+			goal.y.toFixed( 0 )
+		})`
+	);
 	return { arrived: false, blocked: true, at, legs, note: "kept getting stuck" };
+}
+
+/*
+================
+npcOpen / closeNpc
+
+A conversation or a shop still open with an NPC. The server refuses a
+walk while one is (playtest, 2026-11-27: "kept getting stuck" beside the
+Herbalist until sro_npc_close), so every walk closes it first, as the
+game window does when the player walks away.
+================
+*/
+function npcOpen( c: HeadlessClient ): boolean {
+	const phase = (c.gameplay?.npcConversation as { phase?: string; } | undefined)?.phase;
+	return !!c.gameplay?.shop || (phase !== undefined && phase !== "closed");
+}
+
+export function closeNpc( c: HeadlessClient ) {
+	if ( c.gameplay?.shop || (c.gameplay?.npcConversation as { phase?: string; } | undefined)?.phase !== "closed" ) {
+		c.command( { kind: "npc-close" } );
+	}
 }
 
 /*
@@ -308,18 +379,31 @@ async function walkSegments(
 	c: HeadlessClient,
 	leg: WirePose,
 	deadline: number,
-	nav: NavQuery | null = null
+	nav: NavQuery | null = null,
+	abort?: () => boolean
 ): Promise<boolean> {
 	const end = toWorld( leg.regionId, leg.x, leg.z );
 	const from = c.localPosition();
 	if ( !from ) return false;
 	const start = from.point, startHeight = from.height;
 	const length = Math.hypot( end.x - start.x, end.y - start.y );
+	let nearest = Infinity, nearestAt = Date.now();
 	while ( Date.now() <= deadline ) {
 		const here = c.localPosition();
-		if ( !here ) return false;
+		if ( !here || abort?.() ) return false;
 		const before = Math.hypot( end.x - here.point.x, end.y - here.point.y );
 		if ( before <= ARRIVE ) return true;
+		// Clicks that each move but never bring the leg's end nearer (a
+		// jitter against an NPC or a wall) are a stall too: one such walk
+		// ran out its four-minute deadline with nothing reported (playtest,
+		// 2026-11-27).
+		if ( before < nearest - CLICK_HEADWAY ) {
+			nearest = before;
+			nearestAt = Date.now();
+		} else if ( Date.now() - nearestAt > LEG_NO_HEADWAY_MS ) {
+			trace( "leg made no headway", { left: Math.round( before * 10 ) / 10 } );
+			return false;
+		}
 		let aim = leg;
 		if ( before > MAX_CLICK && length > 0 ) {
 			// Aim at the chord the route service passed, a click ahead of
@@ -366,6 +450,7 @@ async function walkLeg( c: HeadlessClient, aimed: WirePose, deadline: number ): 
 	const leg = clickable( c, aimed );
 	const end = toWorld( leg.regionId, leg.x, leg.z );
 	c.command( { kind: "move", destination: leg } );
+	trace( "click", { to: { x: Math.round( end.x ), y: Math.round( end.y ) } } );
 	const start = c.localPosition()?.point;
 	let best = start ? Math.hypot( end.x - start.x, end.y - start.y ) : Infinity, bestAt = Date.now();
 	let started = false;
@@ -464,6 +549,7 @@ async function walkBlind( c: HeadlessClient, goal: { x: number; y: number; }, de
 		const dx = goal.x - here.point.x, dy = goal.y - here.point.y, left = Math.hypot( dx, dy );
 		if ( left <= ARRIVE ) return { arrived: true, blocked: false, at: here.point, legs };
 		if ( Date.now() > deadline ) return { arrived: false, blocked: false, at: here.point, legs };
+		if ( c.isDead() ) return { arrived: false, blocked: false, at: here.point, legs, note: "dead" };
 		const reach = Math.min( STEP, left );
 		const moved = await stepTo(
 			c,

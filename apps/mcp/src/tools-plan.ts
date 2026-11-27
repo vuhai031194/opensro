@@ -10,9 +10,11 @@ player to follow. Playbook and plan are saved per character.
 ===========================================================================
 */
 import { z } from "zod";
-import { fail, fmtPoint, guard, ok, requireWorld, type Ctx } from "./context";
+import { fail, fmtPoint, guard, ok, requireAlive, requireWorld, type Ctx } from "./context";
 import { describeRule, validateRules, type Rule } from "./rules";
 import { describeGoal, formatDuration, type HuntPlan } from "./runtime";
+import { distance } from "./geo";
+import { zoneName } from "./names";
 
 // Ranks a hunt may take on besides ordinary monsters.
 const RANKS = [
@@ -140,8 +142,12 @@ export function registerPlanTools( ctx: Ctx ) {
 			stop_at_level?: number;
 			max_minutes?: number;
 		} ) => {
-			const { c, rt } = requireWorld( ctx );
-			if ( rt.task ) return fail( `Busy with ${rt.task.name}; the hunt resumes after it.` );
+			const { c, rt } = requireAlive( ctx );
+			if ( rt.task ) {
+				return fail(
+					`Busy with ${rt.task.name}; the hunt resumes after it. sro_hunt_stop cancels it to start another plan.`
+				);
+			}
 			if ( a.resume ) {
 				if ( !rt.lastPlan ) return fail( "There is no saved hunt plan yet." );
 				rt.startHunt( rt.lastPlan );
@@ -205,8 +211,11 @@ export function registerPlanTools( ctx: Ctx ) {
 		guard( () => {
 			const { rt } = requireWorld( ctx );
 			rt.stopHunt( "asked to stop" );
+			const cancelled = rt.cancelTask( "asked to stop" ) ?
+				` The walk (${rt.task?.name}) stops at its next leg.` :
+				"";
 			rt.follow = null;
-			return ok( "Stopped." );
+			return ok( `Stopped.${cancelled}` );
 		} )
 	);
 
@@ -308,9 +317,11 @@ export function registerPlanTools( ctx: Ctx ) {
 			inputSchema: { name: z.string(), distance: z.number().min( 1 ).max( 30 ).default( 4 ) }
 		},
 		guard( ( a: { name: string; distance: number; } ) => {
-			const { rt } = requireWorld( ctx );
+			const { rt } = requireAlive( ctx );
+			// Following replaces whatever the character was walking to.
+			const cancelled = rt.cancelTask( "following instead" ) ? " (the running walk stops at its next leg)" : "";
 			rt.setFollow( a.name, a.distance );
-			return ok( `Following ${a.name} at ${a.distance} units.` );
+			return ok( `Following ${a.name} at ${a.distance} units${cancelled}.` );
 		} )
 	);
 
@@ -326,7 +337,7 @@ export function registerPlanTools( ctx: Ctx ) {
 			}
 		},
 		guard( async ( a: { action: "status" | "invite" | "accept" | "decline" | "leave"; name?: string; } ) => {
-			const { c } = requireWorld( ctx );
+			const { c, rt } = requireWorld( ctx );
 			const social = c.gameplay?.social;
 			switch ( a.action ) {
 				case "invite": {
@@ -359,6 +370,15 @@ export function registerPlanTools( ctx: Ctx ) {
 				case "accept":
 				case "decline":
 					if ( !social?.invitation ) return fail( "There is no pending invitation." );
+					// Consent answers whatever invitation is current: only party
+					// invitations (types 2 and 3) may be accepted here. A trade
+					// (1), guild (5), union (6) or guild war (10) is declined or
+					// left to its own tool, as the co-pilot window already does.
+					if ( a.action === "accept" && ![ 2, 3 ].includes( social.invitation.type ) ) {
+						return fail(
+							`That invitation is not a party invitation (type ${social.invitation.type}); sro_party only accepts parties. Decline it, or ask the player.`
+						);
+					}
 					c.command( { kind: "social-consent", accept: a.action === "accept" } );
 					await c.sleepUntil( () => !c.gameplay?.social?.invitation, 3000 );
 					return ok( a.action === "accept" ? "Accepted." : "Declined." );
@@ -370,9 +390,18 @@ export function registerPlanTools( ctx: Ctx ) {
 					const invite = social?.invitation ?
 						`Pending invitation (type ${social.invitation.type}) from gid ${social.invitation.gid}; answer with accept or decline.` :
 						"No pending invitation.";
-					const list = members.map( m =>
-						`- ${m.name} Lv${m.level}${m.id === social?.leader ? " (leader)" : ""}`
-					).join( "\n" );
+					const here = c.localPosition()?.point;
+					const list = members.map( m => {
+						const at = rt.partyMemberAt( m.name );
+						const where = at ?
+							` at (${at.x.toFixed( 0 )}, ${at.y.toFixed( 0 )}) ${zoneName( m.region ) ?? ""}${
+								here && m.name !== social?.localName ?
+									`, ${distance( here, at ).toFixed( 0 )}u away` :
+									""
+							}` :
+							"";
+						return `- ${m.name} Lv${m.level}${m.id === social?.leader ? " (leader)" : ""}${where}`;
+					} ).join( "\n" );
 					return ok( `${members.length ? `Party:\n${list}` : "Not in a party."}\n${invite}` );
 				}
 			}
