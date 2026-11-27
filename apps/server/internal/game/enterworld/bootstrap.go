@@ -175,6 +175,17 @@ func buildBootstrap(deps *Deps, request BootstrapRequest) *BootstrapResult {
 			return Failure(nativeErrorCharacter, "characterNotFound")
 		}
 	}
+	// LOCAL VSRO PATCH: the one-time starter gold (SRO_VSRO_STARTER_GOLD),
+	// credited through its own door so the economy ledger reads it as
+	// starting gold. The hook has already recorded the grant as made.
+	if deps.EntryStarterGold != nil {
+		if amount := deps.EntryStarterGold(character); amount > 0 {
+			deps.Mutate(liveCharacter, domain.DoorVsroStarterGold, func() { CreditStarterGold(liveCharacter, amount) })
+			if character = readCharacterSnapshot(deps, divisionID, liveCharacter); character == nil {
+				return Failure(nativeErrorCharacter, "characterNotFound")
+			}
+		}
+	}
 
 	if deps.PrepareEntry != nil {
 		if err := deps.PrepareEntry(divisionID, character.Name); err != nil {

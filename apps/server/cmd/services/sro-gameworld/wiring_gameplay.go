@@ -375,6 +375,14 @@ func newGameplayPlane(
 	if err != nil {
 		return nil, err
 	}
+	// LOCAL VSRO PATCH: every account starts with silk (wiring_vsrosilk.go).
+	if mallAuthority, err = applyVsroStarterSilk(authorityStore, mallAuthority, deps); err != nil {
+		return nil, err
+	}
+	// LOCAL VSRO PATCH: the one-time starter gold (wiring_vsrogold.go).
+	if err := applyVsroStarterGold(authorityStore, deps); err != nil {
+		return nil, err
+	}
 	// The Item Mall's catalogue and its port-only goods (wiring_itemmall.go).
 	if err := configureItemMall(items, devPaths.TextdataDir, mallAuthority, deps.ItemReferences()); err != nil {
 		return nil, err

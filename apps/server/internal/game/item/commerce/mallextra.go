@@ -237,8 +237,15 @@ func addMallExtraRows(tables map[string][][]string, goods []MallExtraGood, refs 
 			}
 		}
 	}
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the VSRO 1.188 mall
+	// already lists, or already authors, some of the goods v1.150 lacked.
+	// Such a good keeps the VSRO listing instead of refusing the whole mall.
+	vsro := os.Getenv("SRO_VSRO_BASE") == "1"
 	for _, good := range goods {
-		if good.Item != "" {
+		if vsro && listed[good.Package] {
+			continue
+		}
+		if good.Item != "" && !(vsro && authored[good.Package]) {
 			if authored[good.Package] {
 				return fmt.Errorf("%s: %s already has package data; list it as tab:package", EnvMallExtraGoods, good.Package)
 			}

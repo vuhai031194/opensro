@@ -397,11 +397,12 @@ func mallPackage(tables map[string][][]string, code string) (MallPackage, error)
 	}
 	seen := map[uint64]bool{}
 	for _, row := range tables["refpricepolicyofitem"] {
-		if len(row) < 5 || row[2] != code {
+		amountColumn := priceAmountColumn(row) // LOCAL VSRO PATCH: price_column.go
+		if len(row) <= amountColumn || row[2] != code {
 			continue
 		}
 		currency, currencyError := strconv.ParseUint(row[3], 10, 8)
-		amount, amountError := strconv.ParseUint(row[4], 10, 32)
+		amount, amountError := strconv.ParseUint(row[amountColumn], 10, 32)
 		if currencyError != nil || amountError != nil || seen[currency] {
 			return offer, fmt.Errorf("mall: invalid or repeated price for %s", code)
 		}

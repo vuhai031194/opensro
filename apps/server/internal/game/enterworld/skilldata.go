@@ -527,6 +527,10 @@ type TextdataSkills struct {
 	// never a parse-time environment read, so an exported switch
 	// in a developer shell cannot rewrite a table built without it.
 	tomb bool
+	// LOCAL VSRO PATCH (vsro-local): vsroBase pins SRO_VSRO_BASE=1 at
+	// construction, as tomb is pinned: the tomb merge then keeps the VSRO
+	// table's own rows (overlayRowShipped).
+	vsroBase bool
 
 	once    sync.Once
 	rows    skillStorage
@@ -572,7 +576,24 @@ at parse time can flip the table later (#2850).
 ================
 */
 func NewTextdataSkillsWithTomb(dir string, tomb bool) *TextdataSkills {
-	return &TextdataSkills{dir: dir, tomb: tomb}
+	return &TextdataSkills{dir: dir, tomb: tomb, vsroBase: os.Getenv("SRO_VSRO_BASE") == "1"}
+}
+
+/*
+================
+overlayRowShipped
+
+LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): whether the shipped table
+already holds an overlay row's ID or its codename. Either way the overlay
+row would replace or duplicate a skill the VSRO base defines itself.
+================
+*/
+func (t *TextdataSkills) overlayRowShipped(id uint32, codename string) bool {
+	if _, taken := t.rows.lookup(id); taken {
+		return true
+	}
+	_, taken := t.byCodename[codename]
+	return taken
 }
 
 /*
@@ -691,13 +712,18 @@ func (t *TextdataSkills) parse(shards []string) {
 	assistSets := skillAniSetAssists(t.dir)
 	recordSources := map[uint32]skillRecordSource{}
 
-	parseRows := func(table [][]string) {
+	// keepShipped: an overlay row never replaces a shipped row (see the tomb
+	// merge below).
+	parseRows := func(table [][]string, keepShipped bool) {
 		for _, fields := range table {
 			if len(fields) < skilldataMinColumns {
 				continue
 			}
 			id, ok := textdataInt(fields[skilldataColID])
 			if !ok || id < 1 || id > 0xffffffff {
+				continue
+			}
+			if keepShipped && t.overlayRowShipped(uint32(id), fields[skilldataColCodename]) {
 				continue
 			}
 			row := SkillRow{
@@ -911,7 +937,7 @@ func (t *TextdataSkills) parse(shards []string) {
 		}
 	}
 	for _, shard := range shards {
-		parseRows(readTextdataFile(filepath.Join(t.dir, shard)))
+		parseRows(readTextdataFile(filepath.Join(t.dir, shard)), false)
 	}
 	if t.rows.len() == 0 {
 		t.loadErr = fmt.Errorf("skilldata not found under verified projection %s", t.dir)
@@ -921,7 +947,12 @@ func (t *TextdataSkills) parse(shards []string) {
 	if t.tomb {
 		// Port-only, not native: append the 238 Qin-Shi Emperor Tomb monster
 		// skills mapped into the v1.150 skill ID gaps (monster/qinshi_tomb.go).
-		parseRows(monster.SplitTabbedText(qinshiTombSkillDataTSV))
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO base fills those
+		// gaps with its own skills (205 collide, SKILL_EU_WAND_WARLOCK_BASE_01's
+		// 10625 among them, which broke European character creation) and
+		// already ships 230 of the tomb skills under its own IDs, as it ships
+		// the tomb's monsters. Its own rows win over the remapped overlay.
+		parseRows(monster.SplitTabbedText(qinshiTombSkillDataTSV), t.vsroBase)
 	}
 	// Chain sub-rows are the TARGETS of other rows' links. Marking them
 	// needs the whole table, so it runs after every shard loaded.

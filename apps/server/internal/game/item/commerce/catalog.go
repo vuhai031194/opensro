@@ -158,10 +158,11 @@ func Load(dir string, refs enterworld.ItemRefSource) (*Catalog, error) {
 	}
 	goldPrices, guildPointPrices, honorPrices := map[string]uint64{}, map[string]uint64{}, map[string]uint64{}
 	for _, r := range tables["refpricepolicyofitem"] {
-		if len(r) < 5 || r[0] != "1" {
+		amount := priceAmountColumn(r) // LOCAL VSRO PATCH: price_column.go
+		if len(r) <= amount || r[0] != "1" {
 			continue
 		}
-		n, e := strconv.ParseUint(r[4], 10, 32)
+		n, e := strconv.ParseUint(r[amount], 10, 32)
 		currency, ce := strconv.ParseUint(r[3], 10, 8)
 		if e != nil || ce != nil || n == 0 {
 			blocked[r[2]] = true

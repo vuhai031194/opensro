@@ -36,11 +36,16 @@ import { buildServerGameDataArchive } from "./serverGameDataArchive.mjs";
 import { completeItemTextProjection, completeItemReferenceProjection } from "../shared/itemTextCompletions.mjs";
 import { completeEnglishTextProjection, ENGLISH_COMPLETION_FILES } from "../shared/englishCompletions.mjs";
 import { assertItemNameCoverage } from "../shared/itemNameCoverage.mjs";
-import { readLocalizedTextDataRowsSync } from "../shared/textDataIo.mjs";
+import { readLocalizedTextDataRowsSync, readVsroIndexedText } from "../shared/textDataIo.mjs";
 import { compareText } from "../shared/textOrder.mjs";
 import { buildObjectNavProjection, hasObjectNavPayload } from "./objectNavProjection.mjs";
 import { readJson, worldAuthorityPath, writeJson } from "./projectionFiles.mjs";
 import { sha256Hex } from "../shared/hash.mjs";
+import {
+	normalizeVsroCharacterDataBytes,
+	normalizeVsroCharacterRow,
+	vsroCharacterLayoutEnabled
+} from "../shared/vsroCharacterData.mjs";
 
 const MANIFEST_FORMAT = "sro-game-data-bundle";
 const SCHEMA_VERSION = 1;
@@ -149,7 +154,11 @@ export async function buildCharacterAuthorityProjection( bundleRoot, textdataRoo
 	} );
 	const models = [];
 	const seenRefObjIds = new Map();
-	for ( const [codename, columns] of rows ) {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): read the v1.150 columns of
+	// a VSRO row, as the projected textdata does (shared/vsroCharacterData.mjs).
+	const vsroLayout = vsroCharacterLayoutEnabled();
+	for ( const [codename, rowColumns] of rows ) {
+		const columns = vsroLayout ? normalizeVsroCharacterRow( rowColumns ) : rowColumns;
 		if ( columns[0] !== "1" ) continue;
 		const refObjId = Number( columns[1] );
 		const charBit = Number( columns[8] );
@@ -209,10 +218,19 @@ async function copyTextdataProjection( bundleRoot, sourceRoot ) {
 	for ( const entry of sourceFiles ) {
 		const source = path.join( sourceRoot, entry.name ), target = path.join( targetRoot, entry.name.toLowerCase() );
 		const name = entry.name.toLowerCase();
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): a VSRO textdataname.txt
+		// (and textquest.txt) is an index of shard files; the Go readers open
+		// only the named file, so every monster, NPC and item name fell back to
+		// its codename. Project the joined shards, as the client catalogs read
+		// them (readVsroIndexedText). Null off VSRO: the native bytes as before.
+		const joined = readVsroIndexedText( source );
+		const joinedBytes = joined === null ?
+			null :
+			Buffer.from( String.fromCharCode( 0xfeff ) + joined, "utf16le" );
 		if ( ENGLISH_COMPLETION_FILES.includes( name ) ) {
 			// Same English policy as the client catalogs: item names first, then the
 			// authored completions for every other untranslated row.
-			const bytes = await readFile( source );
+			const bytes = joinedBytes ?? await readFile( source );
 			await writeFile(
 				target,
 				completeEnglishTextProjection(
@@ -222,6 +240,12 @@ async function copyTextdataProjection( bundleRoot, sourceRoot ) {
 			);
 		} else if ( /^itemdata.*\.txt$/i.test( entry.name ) ) {
 			await writeFile( target, completeItemReferenceProjection( await readFile( source ) ) );
+		} else if ( vsroCharacterLayoutEnabled() && /^characterdata_\d+\.txt$/i.test( entry.name ) ) {
+			// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): VSRO rows lack v1.150's
+			// six resistance columns; every server reader expects them.
+			await writeFile( target, normalizeVsroCharacterDataBytes( await readFile( source ) ) );
+		} else if ( joinedBytes ) {
+			await writeFile( target, joinedBytes );
 		} else {
 			await copyFile( source, target );
 		}

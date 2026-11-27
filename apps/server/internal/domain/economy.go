@@ -29,6 +29,10 @@ const EconomyReasonUnattributed = "unattributed"
 // as unknown a kind as unattributed, and its item rows this door word.
 const EconomyDoorUndeclared = "undeclared-write"
 
+// DoorVsroStarterGold is the one-time starter gold's door (LOCAL VSRO
+// PATCH, SRO_VSRO_STARTER_GOLD): a gain the ledger reads as starting gold.
+const DoorVsroStarterGold = "vsro-starter-gold"
+
 // EconomyReasonUndeclared is the reason of an undeclared change's gold.
 const EconomyReasonUndeclared = "undeclared"
 
@@ -54,6 +58,9 @@ var economyDoorReasons = map[string]economyDoorReason{
 	// before the creation seed existed) at its first world entry.
 	"create-character": {gain: "starting_gold"},
 	"bootstrap-seed":   {gain: "starting_gold"},
+	// LOCAL VSRO PATCH: the one-time starter gold at world entry
+	// (SRO_VSRO_STARTER_GOLD, enterworld/startergold.go).
+	DoorVsroStarterGold: {gain: "starting_gold"},
 	// An EventBot win (social/eventbot, port-only #3533): the prize
 	// item lands in the winner's bag through this door.
 	"eventbot-reward": {gain: "event_reward"},

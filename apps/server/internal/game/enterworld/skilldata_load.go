@@ -38,11 +38,15 @@ func (t *TextdataSkills) load() {
 	if t.tomb {
 		t.sharedKey += "+qinshi_tomb"
 	}
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the tomb merge differs.
+	if t.vsroBase {
+		t.sharedKey += "+vsro_base"
+	}
 	// The rank index is a pure function of the rows, so it is built once
 	// with the parse and shared read-only: decoding every resident row per
 	// loader cost each test binary tens of seconds.
 	parsed := sharedSkillParses.Get(t.sharedKey, func() *TextdataSkills {
-		p := &TextdataSkills{dir: t.dir, tomb: t.tomb}
+		p := &TextdataSkills{dir: t.dir, tomb: t.tomb, vsroBase: t.vsroBase}
 		p.parse(shards)
 		p.indexLearnedRanks()
 		return p

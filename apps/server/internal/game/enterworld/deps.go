@@ -183,6 +183,11 @@ type Deps struct {
 	// EntryBetaSilk grants the beta's starter silk once per account
 	// (SRO_BETA_SILK, port-only, action/betasilk.go); nil in native mode.
 	EntryBetaSilk func(character *Character)
+	// EntryStarterGold answers the one-time starter gold this character is
+	// owed at entry, recording the grant as made (LOCAL VSRO PATCH,
+	// SRO_VSRO_STARTER_GOLD, cmd/services/sro-gameworld/wiring_vsrogold.go);
+	// 0 credits nothing. Nil on a native shard.
+	EntryStarterGold func(character *Character) int64
 	// RemoveExpiredEventBoxes retires a finished event's boxes from every
 	// container (port-only, action/halloween.go); false leaves every row
 	// untouched, so the entry door writes only for a character that

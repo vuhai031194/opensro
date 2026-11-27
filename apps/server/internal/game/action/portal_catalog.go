@@ -305,7 +305,14 @@ links:
 			}
 			values[j] = v
 		}
-		if values[3] != 1 || values[4] != 0 {
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): every VSRO 1.188 link
+		// carries 0 in column 4 where v1.150's carry 1. Dropped, they left no
+		// town gate, ferry or soldier hop on the shard; read as 1, they load.
+		restrict := values[3]
+		if vsroBase && restrict == 0 {
+			restrict = 1
+		}
+		if restrict != 1 || values[4] != 0 {
 			if vsroBase {
 				continue links
 			}
