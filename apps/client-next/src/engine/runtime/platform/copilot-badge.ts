@@ -4,11 +4,14 @@
 copilot-badge.ts - the AI co-pilot badge over the game
 
 Port-only, not native (Experimental row "AI co-pilot"). The page shell
-carries the badge hidden (index.html #ai-copilot); this owner shows what
-the local AI is doing, the one button that hands control between the AI
-and the player, and, until this browser is paired with the AI, the field
-the player pastes its pairing code into. Each press is a one-shot action
-the runtime takes (takeAction), like the platform's other triggers.
+carries the badge hidden (index.html #ai-copilot); this owner shows it
+until this window is paired with the local AI: the field the player
+pastes its pairing code into, then the search for the AI, with the New
+code button. Once paired the badge hides, since at the top centre it
+covered the target's HP bar: the chat's AI tab (copilot-chat-hud.ts)
+carries the AI's lines and the button that hands control between the AI
+and the player. Each press is a one-shot action the runtime takes
+(takeAction), like the platform's other triggers.
 
 Keys typed into the code field stay in it: the game's window-wide key
 handler would otherwise read them as hotkeys and swallow the letters.
@@ -21,19 +24,21 @@ even an unchanged value invalidates style.
 import type { CopilotAction, CopilotView } from "@/engine/contracts/runtime";
 
 // The badge's words for each mode; the AI's own line follows the title.
+// A mode without a title hides the badge: off, and both paired modes,
+// which the chat's AI tab shows instead.
 const COPILOT_TITLE = {
 	off: "",
 	unpaired: "Pair this window with your AI",
 	searching: "AI co-pilot: looking for your AI on this computer",
-	ai: "AI is playing",
-	player: "You are playing; the AI waits"
+	ai: "",
+	player: ""
 } as const;
 const COPILOT_BUTTON = {
 	off: "",
 	unpaired: "",
 	searching: "New code",
-	ai: "Take control",
-	player: "Let AI play"
+	ai: "",
+	player: ""
 } as const;
 // Shown under the title while unpaired, unless a refusal says more.
 const PAIRING_HINT = "Ask your AI for its co-pilot pairing code (sro_copilot) and paste it here. Once per browser.";
@@ -59,8 +64,9 @@ export function createCopilotBadge( signal: AbortSignal ): CopilotBadge {
 	const field = badge?.querySelector<HTMLInputElement>( "[data-copilot=code]" );
 	let pending: CopilotAction | null = null;
 	let shownMode: CopilotView["mode"] = "off", shownLine = "";
+	// The one button is New code, shown only while searching.
 	button?.addEventListener( "click", () => {
-		pending = shownMode === "searching" ? { kind: "unpair" } : { kind: "toggle" };
+		if ( shownMode === "searching" ) pending = { kind: "unpair" };
 	}, { signal } );
 	form?.addEventListener( "submit", event => {
 		event.preventDefault();
@@ -79,7 +85,7 @@ export function createCopilotBadge( signal: AbortSignal ): CopilotBadge {
 		present( view ) {
 			if ( !badge ) return;
 			if ( view.mode !== shownMode ) {
-				badge.hidden = view.mode === "off";
+				badge.hidden = !COPILOT_TITLE[view.mode];
 				badge.dataset.mode = view.mode;
 				if ( title ) title.textContent = COPILOT_TITLE[view.mode];
 				if ( button ) {

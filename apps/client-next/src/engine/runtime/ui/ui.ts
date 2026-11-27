@@ -367,6 +367,7 @@ import { createRepairHud } from "./hud/repair-hud";
 import { createSkinChangeHud } from "./hud/skin-change-hud";
 import { createGlobalChatHud } from "./hud/global-chat-hud";
 import { chatLinkFromActivate, createChatLinkHud } from "./hud/chat-link-hud";
+import { createCopilotChatHud } from "./hud/copilot-chat-hud";
 import { chatLinkSpans } from "@/engine/foundation/gameplay/chat-item-links";
 import { createNameChangeHud } from "./hud/name-change-hud";
 import { createReverseReturnHud } from "./hud/reverse-return-hud";
@@ -845,7 +846,7 @@ import {
 	POPUP_LIST_PRESSED_TEXT,
 	popupListRowBar
 } from "@/engine/foundation/ui/combo-box";
-import { chatLayout, sunDropChatColor } from "@/engine/foundation/ui/chat-layout";
+import { CHAT_COPILOT_TOGGLE, chatLayout, sunDropChatColor } from "@/engine/foundation/ui/chat-layout";
 import { expandedWorldMapOn, worldMapFrame, worldMapImagePaths, worldMapQuads } from "@/engine/foundation/ui/world-map";
 import {
 	experienceReadout,
@@ -1846,6 +1847,8 @@ export function createUi( ports: UiPorts ) {
 	const globalChatHud = createGlobalChatHud();
 	// Port-only (SRO_CHAT_ITEM_LINKS): the links waiting in the chat editors.
 	const chatLinkHud = createChatLinkHud();
+	// Port-only, not native (Experimental "AI co-pilot"): the chat's AI tab.
+	const copilotChat = createCopilotChatHud();
 	const renameHud = createNameChangeHud();
 	const reverseScrollHud = createReverseReturnHud();
 	const specialtyDealHud = createSpecialtyDealHud();
@@ -5742,7 +5745,8 @@ export function createUi( ports: UiPorts ) {
 			chatText = selectChatTab( chatText, chatTab );
 			chatScroll.reset();
 			focusAtEnd( "chat-text", chatText );
-		} else if ( id === "berserk" ) {
+		} else if ( id === CHAT_COPILOT_TOGGLE ) copilotChat.press();
+		else if ( id === "berserk" ) {
 			if ( view?.berserkGauge?.displayed === 5 ) {
 				sendGameplay( { kind: "berserk" } );
 			}
@@ -6920,6 +6924,16 @@ export function createUi( ports: UiPorts ) {
 		*/
 		mallPreview() {
 			return itemMall.previewRequest();
+		},
+		/*
+		================
+		takeCopilotAction
+
+		Port-only: the chat AI tab's button press, taken once.
+		================
+		*/
+		takeCopilotAction() {
+			return copilotChat.takeAction();
 		},
 		/*
 		================
@@ -10568,6 +10582,7 @@ export function createUi( ports: UiPorts ) {
 		step( next: UiView, now = 0, probe?: UiFrameProbe ): UiSemantics | null {
 			if ( guildManagerHud.observeVote( next.gameplay?.social?.guild?.votes ?? [] ) ) dirty = true;
 			if ( reverseScrollHud.reconcile( next ) ) dirty = true;
+			if ( copilotChat.observe( next.copilot, Date.now() ) ) dirty = true;
 			// The crest delete box dies with its bag row or the world.
 			const crestAsk = crestDeleteAsk;
 			if (
@@ -13982,6 +13997,7 @@ export function createUi( ports: UiPorts ) {
 						];
 					key.push( experimental.state().saved.noticeLinks );
 					key.push( experimental.state().saved.eventChatTab );
+					key.push( copilotChat.tab() );
 					// Port-only (#3358): the contributor roster retags lines.
 					key.push( ...(game?.contributorTitles ?? []) );
 					// Port-only (staff-roster.ts): a grant or role edit retags lines.
@@ -14012,6 +14028,7 @@ export function createUi( ports: UiPorts ) {
 								chatItemLinks: chatLinksOn(),
 								inputLabels: chatLinkHud.labels( "chat-text" ),
 								eventTab: experimental.state().saved.eventChatTab,
+								copilot: copilotChat.tab(),
 								compact: compact ?
 									{
 										bottom: compact.bottom,
@@ -29100,7 +29117,15 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					6
 				);
 			}
-			if ( worldVisible && game && itemMall.isOpen() && hud.data() ) {
+			// LOCAL VSRO PATCH (vsro-local): a VSRO extraction can lack the
+			// classic mall window's layout (root GDR_ITEM_MALL, windows
+			// ifitemmall); drawing it then threw every frame and the whole UI
+			// failed. Without that layout the mall stays usable through its
+			// packets (the AI co-pilot buys this way) but draws no window.
+			if (
+				worldVisible && game && itemMall.isOpen() && hud.data()?.root.GDR_ITEM_MALL &&
+				hud.data()?.windows.ifitemmall
+			) {
 				const data = hud.data()!;
 				// Port-only (#3257): the Experimental mall categories row
 				// puts the later rail in force; the row off is the native

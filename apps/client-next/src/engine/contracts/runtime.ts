@@ -97,12 +97,13 @@ export type ReleaseNotice = "none" | "updating" | "newer" | "reload";
 ================
 CopilotView
 
-What the AI co-pilot badge shows (runtime/copilot/copilot.ts). "off": the
-Experimental row is off or the character is not in the world, nothing is
-drawn. "unpaired": this browser holds no pairing code for the character;
-the badge asks for one. "searching": no paired Silkroad MCP process
-answers yet. "ai": the AI plays the character. "player": the player took
-control; the AI waits.
+What the AI co-pilot badge and the chat's AI tab show
+(runtime/copilot/copilot.ts). "off": the Experimental row is off or the
+character is not in the world, nothing is drawn. "unpaired": this browser
+holds no pairing code for the character; the badge asks for one.
+"searching": no paired Silkroad MCP process answers yet. "ai": the AI
+plays the character. "player": the player took control; the AI waits.
+The two paired modes show in the chat's AI tab, not the badge.
 ================
 */
 export interface CopilotView {
@@ -115,8 +116,9 @@ export interface CopilotView {
 ================
 CopilotAction
 
-The player's one-shot action on the badge: hand the controls over, paste
-a pairing code, or forget the code (the AI made a new one).
+The player's one-shot action on the badge or the chat's AI tab: hand the
+controls over, paste a pairing code, or forget the code (the AI made a
+new one).
 ================
 */
 export type CopilotAction =

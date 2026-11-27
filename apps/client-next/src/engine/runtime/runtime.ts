@@ -1453,6 +1453,7 @@ export function startRuntime(
 						worldTransitionRegion: world.loadingRegion(),
 						loadingProgress,
 						berserkGauge: characters.orbGauge(),
+						copilot: copilot.view(),
 						frontend: frontendState,
 						session: sessionState,
 						gameplay: presentation.gameplay(),
@@ -1507,7 +1508,8 @@ export function startRuntime(
 				const releaseRefused = sessionState?.releaseOutdated === true;
 				releaseWatch.step( now, phaseTrigger || visibleAgain, releaseRefused );
 				platform.presentUpdate( releaseNotice( releaseWatch.newerAvailable(), releaseRefused ) );
-				const copilotAction = platform.takeCopilotAction();
+				// The badge's press, or the chat AI tab's (port-only).
+				const copilotAction = platform.takeCopilotAction() ?? ui.takeCopilotAction();
 				if ( copilotAction?.kind === "toggle" ) copilot.toggleControl();
 				else if ( copilotAction?.kind === "pair" ) copilot.pair( copilotAction.code );
 				else if ( copilotAction?.kind === "unpair" ) copilot.unpair();

@@ -1,7 +1,8 @@
 /*
 The AI co-pilot badge (copilot-badge.ts): port-only, not native. A slim
 panel at the top centre, in the native gold-on-dark of the game's own
-frames. The AI's line wraps inside the panel instead of running past it;
+frames, shown only until the window is paired (then the chat's AI tab
+takes over). Its line wraps inside the panel instead of running past it;
 the button keeps its own column so a long line never pushes it out.
 */
 
@@ -35,15 +36,6 @@ the button keeps its own column so a long line never pushes it out.
 	height: 10px;
 	border-radius: 50%;
 	background: #8a8170;
-}
-
-.sro-ai-copilot[data-mode="ai"] .sro-ai-copilot__dot {
-	background: #6fd391;
-	box-shadow: 0 0 6px rgba(111, 211, 145, 0.7);
-}
-
-.sro-ai-copilot[data-mode="player"] .sro-ai-copilot__dot {
-	background: #f0b552;
 }
 
 .sro-ai-copilot__text {
