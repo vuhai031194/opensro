@@ -37,8 +37,9 @@ import {
 } from "./gear";
 import type { SavedBuild } from "./guide";
 import { codenameForRef, masteryName, nameForCodename, nameForRef, priceForCodename, text } from "./names";
-import { AMMO_CODENAMES, clearOutJunk, type LootContext, lootJunk } from "./loot";
+import { AMMO_CODENAMES, type LootContext, lootJunk, storeInWarehouse } from "./loot";
 import { ownPets } from "./pets";
+import { depositItem } from "./storage";
 import { parseRefusal } from "./refusals";
 
 const MOVE_WAIT_MS = 5000;
@@ -62,6 +63,7 @@ const FOR_GOOD_REFUSALS: ReadonlySet<number> = new Set( [ 0x16, 0x2f ] );
 // Body armour classes by their low bits (1 clothes, 2 light, 3 heavy), as
 // loot.ts names them.
 const ARMOUR_NAMES: Readonly<Record<number, string>> = { 1: "clothes", 2: "light", 3: "heavy" };
+const CLOTHES_CLASS = 1;
 const WEAPON_SOCKET = 6;
 const refusedForGood = new Set<number>();
 
@@ -185,8 +187,7 @@ function bodyClass( item: InventoryItem ): number | undefined {
 wornClass
 
 The armour class most of the worn body pieces share; undefined with none
-worn. Upgrades keep to it: the game forbids only clothes among armour,
-but a build dressed in one class stays in it (owner, 2026-11-27).
+worn.
 ================
 */
 function wornClass( worn: readonly InventoryItem[] ): number | undefined {
@@ -198,23 +199,47 @@ function wornClass( worn: readonly InventoryItem[] ): number | undefined {
 	return [ ...counts.entries() ].sort( ( a, b ) => b[1] - a[1] )[0]?.[0];
 }
 
+/*
+================
+fitsBody
+
+Whether a piece can ever go on this character: its codename's gender, and
+the game's one mixing rule - clothes never beside light or heavy armour.
+Light and heavy mix freely and the stronger piece wins (owner, 2026-11-27:
+a light-armour bow kept its level-1 hat, coat and trousers while better
+heavy ones sat in the bag). Another gender's piece fits nothing, so it is
+sold instead of being kept as a later upgrade.
+================
+*/
+export function fitsBody( worn: readonly InventoryItem[], sex: string | undefined, item: InventoryItem ): boolean {
+	const gender = /^ITEM_(?:CH|EU)_([MW])_/.exec( item.codename ?? "" )?.[1];
+	if ( gender && sex && gender !== sex ) return false;
+	const own = bodyClass( item );
+	if ( own === undefined ) return true;
+	const kinds = worn.map( bodyClass ).filter( ( c ): c is number => c !== undefined ).map( c => c & 7 );
+	if ( !kinds.length ) return true;
+	return (own & 7) === CLOTHES_CLASS ? kinds.every( k => k === CLOTHES_CLASS ) : !kinds.includes( CLOTHES_CLASS );
+}
+
+function bodySex( c: HeadlessClient ): string | undefined {
+	const sex = c.gameplay?.localSex;
+	return sex === 1 ? "M" : sex === 0 ? "W" : undefined;
+}
+
 export interface Judge {
 	readonly worn: InventoryItem[];
 	readonly style: StatStyleLike;
 	readonly kinds: readonly number[] | undefined;
-	// The client's wear rules and the worn armour class.
+	// The client's wear rules and what fits the body (fitsBody).
 	readonly wearable: ( item: InventoryItem ) => boolean;
-	// The worn armour class alone: what could be worn later counts as kept.
+	// What fits the body alone: what could be worn later counts as kept.
 	readonly fits: ( item: InventoryItem ) => boolean;
 }
 
 export function judge( c: HeadlessClient, build: SavedBuild | undefined ): Judge {
 	const worn = (c.gameplay?.inventory ?? []).filter( i => i.slot < BAG_FIRST_SLOT );
-	const cls = wornClass( worn );
-	const fits = ( item: InventoryItem ) => {
-		const own = bodyClass( item );
-		return own === undefined || cls === undefined || own === cls;
-	};
+	const sex = bodySex( c );
+	const fits = ( item: InventoryItem ) => fitsBody( worn, sex, item );
 	const rules = canWear( c );
 	return {
 		worn,
@@ -254,11 +279,11 @@ export function lootContext( c: HeadlessClient, build: SavedBuild | undefined ):
 	const wornKind = wornWeapon ? weaponKind( wornWeapon ) : undefined;
 	const weapons = j.kinds?.length ? j.kinds : wornKind !== undefined ? [ wornKind ] : undefined;
 	const cls = wornClass( j.worn );
-	const country = g?.guide?.country, sex = g?.localSex;
+	const country = g?.guide?.country;
 	return {
 		ammo: AMMO_CODENAMES[equippedWeaponKind( inventory )],
 		race: country === 0 ? "CH" : country === 1 ? "EU" : undefined,
-		sex: sex === 1 ? "M" : sex === 0 ? "W" : undefined,
+		sex: bodySex( c ),
 		armour: cls === undefined ? undefined : ARMOUR_NAMES[cls & 7],
 		weapons,
 		shield: shieldFits( wornKind, j.kinds ),
@@ -353,14 +378,12 @@ pets, the pick-up pets' bags'. clearOut as in sellable.
 export function junkNow( c: HeadlessClient, build: SavedBuild | undefined, pets: boolean, clearOut = false ): Junk[] {
 	const j = judge( c, build ), ctx = lootContext( c, build );
 	const out: Junk[] = (c.gameplay?.inventory ?? [])
-		.filter( item =>
-			item.slot >= BAG_FIRST_SLOT && (sellable( j, item, clearOut ) || otherJunk( item, ctx, clearOut ))
-		)
+		.filter( item => item.slot >= BAG_FIRST_SLOT && (sellable( j, item, clearOut ) || otherJunk( item, ctx )) )
 		.map( item => ({ item }) );
 	if ( pets ) {
 		for ( const pet of ownPets( c ) ) {
 			for ( const item of pet.inventory ?? [] ) {
-				if ( sellable( j, item, clearOut ) || otherJunk( item, ctx, clearOut ) ) out.push( { item, pet } );
+				if ( sellable( j, item, clearOut ) || otherJunk( item, ctx ) ) out.push( { item, pet } );
 			}
 		}
 	}
@@ -373,18 +396,92 @@ otherJunk
 
 Junk that is not gear (loot.ts lootJunk): ammunition for another weapon
 and alchemy materials; with clearOut (a full bag's trip) also the
-alchemy that is no elixir (loot.ts clearOutJunk). Herbs and cures are
+materials; the alchemy goes to storage (storeNow). Herbs and cures are
 kept (owner, 2026-11-27: herbs are on the pickup list); anything the shop
 pays nothing for is kept.
 ================
 */
-function otherJunk( item: InventoryItem, ctx: LootContext, clearOut: boolean ): boolean {
+function otherJunk( item: InventoryItem, ctx: LootContext ): boolean {
 	// Ammunition rides in the shield socket's slot but is no gear.
 	const socket = equipmentSocket( item.typeFlags );
 	if ( socket !== null && !(socket === 7 && ((item.typeFlags >>> 5) & 3) === 3) ) return false;
 	const codename = item.codename ?? codenameForRef( item.refObjId ) ?? "";
 	if ( !codename || !(priceForCodename( codename ) ?? 0) ) return false;
-	return !!lootJunk( codename, ctx ) || (clearOut && clearOutJunk( codename ));
+	return !!lootJunk( codename, ctx );
+}
+
+/*
+================
+storable
+
+What a full bag's trip puts in the account storage: the alchemy
+(storeInWarehouse), and rare or plussed gear that is no upgrade.
+================
+*/
+function storable( j: Judge, item: InventoryItem ): boolean {
+	const codename = item.codename ?? codenameForRef( item.refObjId ) ?? "";
+	if ( storeInWarehouse( codename ) ) return true;
+	const socket = equipmentSocket( item.typeFlags );
+	if ( socket === null || socket === 8 || (socket === 7 && ((item.typeFlags >>> 5) & 3) === 3) ) return false;
+	if ( item.rentExpiresUnixMs !== undefined || (!item.plus && !/_RARE/.test( codename )) ) return false;
+	return !findUpgrades( j.worn, [ item ], j.style, j.fits, j.kinds ).length;
+}
+
+/*
+================
+storeNow
+
+The bag's storable items and the pick-up pets'.
+================
+*/
+export function storeNow( c: HeadlessClient, build: SavedBuild | undefined ): Junk[] {
+	const j = judge( c, build );
+	const out: Junk[] = (c.gameplay?.inventory ?? [])
+		.filter( item => item.slot >= BAG_FIRST_SLOT && storable( j, item ) )
+		.map( item => ({ item }) );
+	for ( const pet of ownPets( c ) ) {
+		for ( const item of pet.inventory ?? [] ) {
+			if ( storable( j, item ) ) out.push( { item, pet } );
+		}
+	}
+	return out;
+}
+
+/*
+================
+storeAway
+
+At the open storage: every storeNow item, a pet's moved into the bag first.
+Stops at the first refusal (a full storage). The count stored and the
+refusal.
+================
+*/
+export async function storeAway(
+	c: HeadlessClient,
+	build: SavedBuild | undefined,
+	stop: () => boolean = () => false
+): Promise<{ count: number; refused?: string; }> {
+	let count = 0;
+	// Pet items that would not move into the bag: not tried again.
+	const stuck = new Set<string>();
+	while ( !stop() ) {
+		const next = storeNow( c, build ).find( x => !stuck.has( `${x.pet?.gid ?? 0}:${x.item.slot}` ) );
+		if ( !next ) break;
+		let item = next.item;
+		if ( next.pet ) {
+			const slot = await takeFromPet( c, next.pet, item );
+			const landed = c.gameplay?.inventory?.find( i => i.slot === slot );
+			if ( !landed ) {
+				stuck.add( `${next.pet.gid}:${item.slot}` );
+				continue;
+			}
+			item = landed;
+		}
+		const refused = await depositItem( c, item );
+		if ( refused ) return { count, refused };
+		count++;
+	}
+	return { count };
 }
 
 // ============================================================================

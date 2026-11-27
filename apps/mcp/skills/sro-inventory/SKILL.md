@@ -18,7 +18,7 @@ benchmark: tools/live/wave1.mjs
 | --- | --- | --- |
 | Use | potions, scrolls, arrows, gear you wear or will wear soon | keep in the bag |
 | Sell | gear that is not an upgrade (blue too), other weapons' ammunition, alchemy materials | the full-bag trip sells them by itself |
-| Store | rare, plussed or mall gear, elixirs, event items, gear for later or for another character | `sro_storage action=deposit` |
+| Store | alchemy stones, tablets, powder, elixirs, rare or plussed gear that is no upgrade (owner: kept in storage, never left in the bags) | the full-bag trip stores them by itself |
 | Leave | nothing that sells: when the bag and the pet bag fill, go to town, sell and repair, then hunt on | sro-town-trip |
 
 Never sell or drop rare goods (rare or plussed gear, elixirs) on your own; ask the player. Blue gear that

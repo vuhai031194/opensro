@@ -87,9 +87,13 @@ const CREATE_WEAPONS = [ "sword", "blade", "spear", "glaive", "bow" ] as const;
 const CREATE_ARMOURS = [ "heavy", "light", "clothes" ] as const;
 const CONNECT_BUDGET_MS = 38000;
 
-// How long a new process waits for a watched window before signing in itself:
-// the window retries every port round, a few seconds apart.
-const WINDOW_JOIN_MS = 10_000;
+// How long a new process waits for a watched window before signing in itself.
+// The window scans ten ports for its AI and the browser slows refused
+// connections, so it can take tens of seconds to come round (playtest,
+// 2026-11-27: 10 s was too short and the new session replaced the window).
+// After the wait the sign-in keeps what is left of the tool's time.
+const WINDOW_JOIN_MS = 35_000;
+const SIGN_IN_AFTER_JOIN_MS = 12_000;
 
 function newClient( ctx: Ctx ): HeadlessClient {
 	const { env } = ctx;
@@ -204,7 +208,9 @@ export function registerCoreTools( ctx: Ctx ) {
 			// A window that already played this character joins instead: a new
 			// sign-in would throw it out.
 			const watched = character ?? env.SRO_CHARACTER;
+			let signInBudget = CONNECT_BUDGET_MS;
 			if ( watched && !take_back && ctx.copilot?.canJoin( watched ) ) {
+				signInBudget = SIGN_IN_AFTER_JOIN_MS;
 				const joined = await joinWindow( ctx, ctx.copilot, watched );
 				if ( joined ) {
 					lastCursor = joined.client.lastEventSeq();
@@ -219,14 +225,14 @@ ${statusText( joined.client, joined.runtime )}${loadedText( joined.runtime )}`
 				c = newClient( ctx );
 				ctx.session.client = c;
 				try {
-					roster = await c.signIn( Math.max( CONNECT_RETRY_MS, CONNECT_BUDGET_MS - (Date.now() - started) ) );
+					roster = await c.signIn( Math.max( CONNECT_RETRY_MS, signInBudget - (Date.now() - started) ) );
 					break;
 				} catch ( error ) {
 					const text = error instanceof Error ? error.message : String( error );
 					c.dispose();
 					ctx.session.client = null;
 					if ( !SERVER_RESTARTING.test( text ) ) throw error;
-					if ( Date.now() - started > CONNECT_BUDGET_MS - CONNECT_RETRY_MS ) {
+					if ( Date.now() - started > signInBudget - CONNECT_RETRY_MS ) {
 						// Say how long it tried: three quick-looking failures were read
 						// as "fails at once" though each had retried for 36 s. A stack
 						// still booting answers the next call: no sro_wait between

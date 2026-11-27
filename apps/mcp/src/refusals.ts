@@ -56,7 +56,7 @@ export const INVENTORY_REFUSALS: Readonly<Record<number, string>> = {
 	0x2f: "made for the other race (Chinese or European)",
 	0x30: "not enough STR",
 	0x31: "not enough INT",
-	0x32: "cannot mix heavy armour, light armour and clothes: change every piece together",
+	0x32: "clothes and armour cannot be worn together: change every body piece first",
 	0x35: "not while talking to an NPC or trading",
 	0x37: "a broken item cannot be worn",
 	0x39: "this item cannot be picked up",

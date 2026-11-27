@@ -42,6 +42,7 @@ import {
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { BERSERK_FULL, type HeadlessClient, type TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
+import { openStorage } from "./storage";
 import { applyBuild, planFor, savedBuild } from "./growth";
 import { skillGearFits } from "./gear";
 import { buyMallItem, openMall } from "./mall";
@@ -51,6 +52,8 @@ import {
 	petSupplies,
 	sellJunk,
 	takeFromPet,
+	storeAway,
+	storeNow,
 	unloadPet,
 	upgradesNow,
 	wearUpgrades
@@ -463,14 +466,15 @@ const FOLLOW_GAP_MS = 1200;
 // sửa đồ xong sau đó mới ra farm tiếp"). Between fights, every
 // BAG_CHECK_MS: a pick-up pet whose bag is full while the character's
 // has more than BAG_TRIP_FREE free slots hands up to PET_HANDOVER_MAX
-// items over, so it picks on. With BAG_TRIP_FREE free or fewer and the
-// pet's bag full too (or no pick-up pet), the hunt goes to BAG_TRIP_SHOP:
+// items over, so it picks on. With BAG_TRIP_FREE free or fewer, whatever
+// the pet's bag holds, the hunt goes to BAG_TRIP_SHOP (owner, 2026-11-27: a
+// nearly full bag waited for the pet's bag to fill too). It:
 // sells what is not kept (outfit.ts junkNow, clearOut), repairs, tops up
 // the HP potions, buys gear upgrades, and walks back to its area. Fewer
 // than BAG_TRIP_MIN_SALE things to sell, or a trip that left the bag
 // nearly full, is said once and not walked again for BAG_TRIP_RETRY_MS.
 const BAG_CHECK_MS = 5000;
-const BAG_TRIP_FREE = 3;
+const BAG_TRIP_FREE = 5;
 const BAG_TRIP_MIN_SALE = 3;
 const BAG_TRIP_RETRY_MS = 30 * 60000;
 const BAG_TRIP_SHOP = "Blacksmith";
@@ -2281,14 +2285,15 @@ export class Runtime {
 			this.handOver( pets[0].gid );
 			return false;
 		}
-		if ( free > BAG_TRIP_FREE || (pets.length && !petFull) || now < this.bagTripBlockedUntil ) return false;
-		const full = `${free} free${pets.length ? ", pet bag full" : ""}`;
-		const sale = junkNow( c, savedBuild( this.deps.store, this.deps.character ), true, true ).length;
-		if ( sale < BAG_TRIP_MIN_SALE ) {
+		if ( free > BAG_TRIP_FREE || now < this.bagTripBlockedUntil ) return false;
+		const full = `${free} free${petFull ? ", pet bag full" : ""}`;
+		const build = savedBuild( this.deps.store, this.deps.character );
+		const clear = junkNow( c, build, true, true ).length + storeNow( c, build ).length;
+		if ( clear < BAG_TRIP_MIN_SALE ) {
 			this.bagTripBlockedUntil = now + BAG_TRIP_RETRY_MS;
 			c.note(
 				"hunt",
-				`Bag full (${full}) with nothing to sell: everything in it is kept. Store some in the account storage (sro_storage); the hunt goes on, picking nothing up`
+				`Bag full (${full}) with nothing to sell or store: everything in it is in use; the hunt goes on, picking nothing up`
 			);
 			return false;
 		}
@@ -2349,6 +2354,16 @@ export class Runtime {
 			done.push( `no repair (${why( error )})` );
 		}
 		closeNpc( c );
+		if ( !this.taskAborted && storeNow( c, build ).length ) {
+			try {
+				await openStorage( c, this.deps.nav, () => this.taskAborted );
+				const kept = await storeAway( c, build, () => this.taskAborted );
+				done.push( `stored ${kept.count} items${kept.refused ? ` (then ${kept.refused})` : ""}` );
+			} catch ( error ) {
+				done.push( `nothing stored (${why( error )})` );
+			}
+			closeNpc( c );
+		}
 		const stock = this.taskAborted ? null : this.topUpStock();
 		if ( stock ) {
 			const gold = Number( c.gameplay?.progression?.gold ?? 0 );
@@ -2374,7 +2389,7 @@ export class Runtime {
 		if ( free <= BAG_TRIP_FREE ) {
 			this.bagTripBlockedUntil = Date.now() + BAG_TRIP_RETRY_MS;
 			done.push(
-				`The bag is still nearly full (${free} free): what is left is kept; store some in the account storage (sro_storage)`
+				`The bag is still nearly full (${free} free): what is left is in use`
 			);
 		}
 		done.push( `back to (${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})` );

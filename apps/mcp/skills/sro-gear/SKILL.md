@@ -20,8 +20,9 @@ the client's own rules and numbers, so trust them over memory.
 Between fights and on every town errand (supply, ammo, repair trips), on its own or in the player's
 co-pilot window alike:
 
-- it wears any upgrade it finds in the bag or the pick-up pet's bag - the build's weapon kind, the worn
-  armour class, only what the character can wear now ("Equipped X instead of Y");
+- it wears any upgrade it finds in the bag or the pick-up pet's bag - the build's weapon kind, light or heavy
+  armour whichever is stronger (never clothes beside armour), only what the character can wear now
+  ("Equipped X instead of Y");
 - it moves potions, arrows and scrolls the pet picked up into the bag;
 - it sells junk at the NPC it visits (plain gear that would never beat the worn piece; never quest items,
   elixirs, stones, blue or rare gear, ammo, potions or scrolls) - "Sold N items for G gold";
@@ -50,8 +51,8 @@ buy the player asked for.
   refuses it (`ahead=true` buys it anyway: only when that level is minutes away). Gender, race and
   armour class show only when wearing, and the guide checks them. Then `sro_shop_buy tab=.. slot=..`,
   `sro_equip` the new item, and sell the old one (`sro_shop_sell`).
-- Armour pieces must all be one class: "cannot mix heavy armour, light armour and clothes" means change
-  every piece together, or stay with the class you wear.
+- Light and heavy armour mix freely: take the stronger piece in each slot (owner, 2026-11-27). Only clothes
+  refuse to mix with armour.
 - A new degree opens every few levels: when `sro_guide topic=gear` shows shop items you can now wear, it is
   time for a round of upgrades.
 
@@ -77,7 +78,7 @@ changed build) buys the right one first; nothing else pays as much.
 ## Rules
 
 - Weapons stay the build's kind (sro-build): the guide only offers those.
-- Armour class does not mix: clothes, light and heavy armour cannot be worn together. To switch class, take
-  off every body piece of the old class first (`sro_equip action=remove`).
+- Clothes and armour (light or heavy) cannot be worn together. To switch between them, take off every body
+  piece first (`sro_equip action=remove`).
 - Repair at the Blacksmith or Protector Trader when an item shows "needs repair".
 - No enhancement (+N with elixirs) unless the player asked for it.

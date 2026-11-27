@@ -13,7 +13,7 @@ bag slot. No game server needed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { HeadlessClient } from "../src/client";
-import { junkNow, petSupplies, takeFromPet, unloadPet } from "../src/outfit";
+import { fitsBody, junkNow, petSupplies, storeNow, takeFromPet, unloadPet } from "../src/outfit";
 import { PICKUP_BAND } from "../src/pets";
 
 // typeFlags of plain rows: an expendable (not equipment) and a weapon.
@@ -129,4 +129,30 @@ test("The bag's potions, elixirs, scrolls and pet items are never junk", () => {
 		row( 16, "ITEM_COS_P_RABBIT_SCROLL", 1 )
 	], [ row( 0, "ITEM_ETC_SCROLL_RETURN_01", 1 ) ] );
 	assert.deepEqual( junkNow( client, undefined, true ), [] );
+});
+
+test("Light and heavy mix and the other gender fits nothing; clothes only beside clothes", () => {
+	// A real chest word (6444, light); bits 7-10 hold the class: clothes 1, light 2, heavy 3.
+	const body = ( codename: string, cls: number ) => row( 1, codename, 1, 6444 + (cls - 2) * 128 );
+	const light = body( "ITEM_CH_M_LIGHT_01_BA_A_DEF", 2 );
+	const heavy = body( "ITEM_CH_M_HEAVY_02_HA_A", 3 );
+	const female = body( "ITEM_CH_W_HEAVY_02_HA_A", 3 );
+	const cloth = body( "ITEM_CH_M_CLOTHES_02_BA_A", 1 );
+	assert.equal( fitsBody( [ light ], "M", heavy ), true );
+	assert.equal( fitsBody( [ light ], "M", female ), false );
+	assert.equal( fitsBody( [ light ], "M", cloth ), false );
+	assert.equal( fitsBody( [ cloth ], "M", heavy ), false );
+	assert.equal( fitsBody( [ cloth ], "M", cloth ), true );
+});
+
+test("A full bag's trip stores the alchemy from both bags and sells the materials", () => {
+	const { client } = scriptedOwner( 10, [
+		row( 13, "ITEM_ETC_ARCHEMY_MAGICSTONE_STR_01" ),
+		row( 14, "ITEM_ETC_ARCHEMY_MATERIAL_CH_TIGER1", 20 ),
+		row( 15, "ITEM_ETC_HP_POTION_01", 30 )
+	], [ row( 0, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A_01", 2 ) ] );
+	assert.deepEqual( storeNow( client, undefined ).map( x => x.item.codename ), [
+		"ITEM_ETC_ARCHEMY_MAGICSTONE_STR_01",
+		"ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A_01"
+	] );
 });

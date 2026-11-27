@@ -16,10 +16,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
 	AMMO_CODENAMES,
-	clearOutJunk,
 	degreeForLevel,
 	type LootContext,
 	lootJunk,
+	storeInWarehouse,
 	pickupFilter,
 	pickupWanted
 } from "../src/loot";
@@ -70,14 +70,14 @@ test("Junk: another weapon's ammunition and gear, materials, another race, gende
 		[ "ITEM_CH_SPEAR_02_C", /weapon the build does not use/ ],
 		[ "ITEM_EU_CROSSBOW_02_A_DEF", /other race/ ],
 		[ "ITEM_CH_W_HEAVY_02_BA_A_DEF", /other gender/ ],
-		[ "ITEM_CH_M_LIGHT_02_BA_A_DEF", /another armour class/ ],
+		[ "ITEM_CH_M_CLOTHES_02_BA_A_DEF", /clothes and armour do not mix/ ],
 		[ "ITEM_CH_BOW_01_A_DEF", /below the character's degree/ ],
 		[ "ITEM_CH_SHIELD_02_A_DEF", /shield beside a two-handed/ ]
 	];
 	for ( const [codename, why] of cases ) assert.match( lootJunk( codename, ARCHER ) ?? "", why, codename );
 });
 
-test("Herbs and cures are kept whatever the stock; a full bag's trip sells the alchemy that is no elixir", () => {
+test("Herbs and cures are kept whatever the stock; the alchemy goes to storage, materials are sold", () => {
 	assert.equal( lootJunk( "ITEM_ETC_HP_POTION_01", ARCHER ), undefined );
 	assert.equal( lootJunk( "ITEM_ETC_CURE_ALL_01", ARCHER ), undefined );
 	assert.match(
@@ -85,11 +85,20 @@ test("Herbs and cures are kept whatever the stock; a full bag's trip sells the a
 		/another weapon/,
 		"no bow worn"
 	);
-	assert.equal( clearOutJunk( "ITEM_ETC_ARCHEMY_REINFORCE_PROB_UP_A_01" ), true, "lucky powder" );
-	assert.equal( clearOutJunk( "ITEM_ETC_ARCHEMY_MAGICSTONE_STR_01" ), true );
-	assert.equal( clearOutJunk( "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A_01" ), false, "an elixir" );
-	assert.equal( clearOutJunk( "ITEM_ETC_ARCHEMY_UPPER_REINFORCE_RECIPE_WE_A_01" ), false, "an advanced elixir" );
-	assert.equal( clearOutJunk( "ITEM_ETC_HP_POTION_01" ), false );
+	for (
+		const kept of [
+			"ITEM_ETC_ARCHEMY_REINFORCE_PROB_UP_A_01",
+			"ITEM_ETC_ARCHEMY_MAGICSTONE_STR_01",
+			"ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A_01",
+			"ITEM_ETC_ARCHEMY_UPPER_REINFORCE_RECIPE_WE_A_01"
+		]
+	) {
+		assert.equal( storeInWarehouse( kept ), true, kept );
+		assert.equal( lootJunk( kept, ARCHER ), undefined, kept );
+	}
+	assert.equal( storeInWarehouse( "ITEM_ETC_ARCHEMY_MATERIAL_CH_TIGER1" ), false );
+	assert.match( lootJunk( "ITEM_ETC_ARCHEMY_MATERIAL_CH_TIGER1", ARCHER ) ?? "", /material/ );
+	assert.equal( storeInWarehouse( "ITEM_ETC_HP_POTION_01" ), false );
 });
 
 test("The pickup list: gold, gear, herbs, elixirs and the worn bow's arrows; nothing else", () => {
@@ -116,4 +125,9 @@ test("The pickup list: gold, gear, herbs, elixirs and the worn bow's arrows; not
 	assert.equal( pickupWanted( etc( 4, 1 ), sword ), false, "no arrows beside a sword" );
 	assert.equal( pickupWanted( etc( 4, 2 ), crossbow ), true, "bolts beside a crossbow" );
 	assert.equal( pickupWanted( etc( 1, 1 ) | 1, bow ), true, "the flag bits do not count" );
+});
+
+test("A light piece is worth a slot in heavy armour: only clothes and armour refuse to mix", () => {
+	assert.equal( lootJunk( "ITEM_CH_M_LIGHT_02_BA_A_DEF", ARCHER ), undefined );
+	assert.match( lootJunk( "ITEM_CH_M_HEAVY_02_BA_A_DEF", { ...ARCHER, armour: "clothes" } ) ?? "", /do not mix/ );
 });

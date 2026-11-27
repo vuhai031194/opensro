@@ -1326,6 +1326,26 @@ function bagRow( slot: number, codename: string, typeFlags: number ) {
 	return { slot, codename, refObjId: 2000 + slot, typeFlags, quantity: 1, plus: 0, magic: [] };
 }
 
+test("A nearly full bag goes to town while the pet's bag still has room", () => {
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const { client, runtime, notes } = scriptedCharacter();
+		const g = client.gameplay as unknown as Record<string, unknown>;
+		const inner = runtime as unknown as { hunt: object; bagTick( h: object, now: number ): boolean; };
+		loadStonePrice();
+		g.inventorySlotCount = 13 + 5;
+		g.inventory = [ 13, 14, 15 ].map( s => bagRow( s, STONE, 0x0dec ) );
+		g.cosRecords = [ { gid: 7, band: 4, commandMode: 0xc7, status: 1, inventory: [] } ];
+		runtime.startHunt( PLAN, false );
+		assert.equal( inner.bagTick( inner.hunt, Date.now() ), true );
+		assert.ok( notes.some( n => n.words === "Bag full (2 free): going to town to sell and repair" ) );
+		runtime.cancelTask( "test over" );
+		runtime.stopHunt( "test over" );
+	} finally {
+		mock.timers.reset();
+	}
+});
+
 test("A full bag with the pet's bag full goes to town to sell and repair; with nothing to sell it says so once", () => {
 	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
 	try {

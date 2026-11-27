@@ -11,13 +11,13 @@ serves a drop on the ground (the hunt's pickup), the pick-up pet's bag
 
 - ammunition for another weapon (bolts beside a bow);
 - alchemy materials (Turtleback and the like), which the AI never uses;
-- gear for the other race or gender, another armour class than the one
-  worn, a weapon the build does not fight with, a shield beside a
+- gear for the other race or gender, clothes beside armour (or armour
+  beside clothes), a weapon the build does not fight with, a shield beside a
   two-handed weapon, or a degree below the character's.
 
 Gold, rare (_RARE) and event items, quest items, potions and cures,
 elixirs, stones, tablets, scrolls and anything unknown are kept. A full
-bag's town trip also sells the alchemy that is no elixir (clearOutJunk).
+bag's town trip puts the alchemy in the account storage (storeInWarehouse).
 
 What is picked up at all is the owner's list (pickupFilter, by the drop's
 type word): the pick-up pet's filter and the character's own pickup.
@@ -102,15 +102,16 @@ export function lootJunk( codename: string, ctx: LootContext ): string | undefin
 
 /*
 ================
-clearOutJunk
+storeInWarehouse
 
-What a full bag's town trip sells besides lootJunk's: the alchemy that
-is not on the pickup list (lucky powder, stones, tablets, elements),
-elixirs kept.
+Alchemy worth keeping but of no use on the hunt: stones, tablets, lucky
+powder, elements and elixirs go to the account storage on a full bag's
+trip (owner, 2026-11-27: keep them, in the storage, not in the bags).
+Materials are junk (lootJunk) and are sold.
 ================
 */
-export function clearOutJunk( codename: string ): boolean {
-	return /^ITEM_ETC_ARCHEMY_/.test( codename ) && !ELIXIR.test( codename );
+export function storeInWarehouse( codename: string ): boolean {
+	return /^ITEM_ETC_ARCHEMY_(?!MATERIAL_)/.test( codename );
 }
 
 // ============================================================================
@@ -193,7 +194,10 @@ function gearJunk( codename: string, ctx: LootContext ): string | undefined {
 	const armour = /^([MW])_(HEAVY|LIGHT|CLOTHES)$/.exec( part );
 	if ( armour ) {
 		if ( ctx.sex && armour[1] !== ctx.sex ) return "armour for the other gender";
-		if ( ctx.armour && ARMOUR_CLASSES[armour[2]] !== ctx.armour ) return "another armour class than the one worn";
+		// The game's one mixing rule: clothes never beside light or heavy.
+		if ( ctx.armour && (ARMOUR_CLASSES[armour[2]] === "clothes") !== (ctx.armour === "clothes") ) {
+			return "clothes and armour do not mix";
+		}
 	}
 	return undefined;
 }

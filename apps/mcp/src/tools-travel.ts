@@ -15,42 +15,19 @@ import { z } from "zod";
 import type { InventoryItem } from "@/engine/contracts/gameplay";
 import { BAG_FIRST_SLOT, closeNpc, goToNpc } from "./actions";
 import type { HeadlessClient } from "./client";
+import { lastNotice, openStorage, storage, storageMove, type StorageView } from "./storage";
 import { fail, fmtPoint, guard, ok, requireAlive, requireWorld, type Ctx } from "./context";
 import { distance } from "./geo";
 import { itemSearch, nameForCodename, namesLoaded, text } from "./names";
 import { walkTo } from "./nav";
 import { linksFrom, loadTeleports, type TeleportData, type TeleportLink, type TeleportPoint } from "./teleports";
 
-const OPEN_WAIT_MS = 6000;
-const MOVE_WAIT_MS = 8000;
 const NEAR_SOURCES = 400;
 const GATE_REACH = 40;
 const WALK_BUDGET_MS = 30000;
 const TRAVEL_START_MS = 10000;
 const TRAVEL_DONE_MS = 25000;
-const CAPABILITY_TELEPORT = 0x80, CAPABILITY_STORAGE = 0x4;
-
-interface StorageView {
-	readonly npc: number;
-	readonly phase: string;
-	readonly capacity: number;
-	readonly gold: string;
-	readonly items: readonly InventoryItem[];
-	readonly guild?: boolean;
-}
-
-function storage( c: HeadlessClient ): StorageView | undefined {
-	return (c.gameplay?.storage as StorageView | null | undefined) ?? undefined;
-}
-
-function lastNotice( c: HeadlessClient, from: number ): string {
-	const notices = (c.gameplay?.notices ?? []).slice( from ) as unknown as Record<string, unknown>[];
-	const words = notices.map( n => {
-		const key = typeof n.key === "string" ? n.key : "";
-		return (typeof n.text === "string" && n.text) || (key && (text( key ) ?? key)) || "";
-	} ).filter( Boolean );
-	return words.at( -1 ) ?? "";
-}
+const CAPABILITY_TELEPORT = 0x80;
 
 function itemName( i: InventoryItem ): string {
 	return i.codename ? nameForCodename( i.codename ) : i.name ?? `item ${i.refObjId}`;
@@ -58,44 +35,6 @@ function itemName( i: InventoryItem ): string {
 
 // ============================================================================
 // storage
-
-async function openStorage( ctx: Ctx, c: HeadlessClient ): Promise<StorageView> {
-	const open = storage( c );
-	if ( open?.phase === "open" && !open.guild ) return open;
-	const { npc } = await goToNpc( c, ctx.nav, { name: "warehouse" } );
-	if ( !((c.gameplay?.targetCapabilities ?? 0) & CAPABILITY_STORAGE) ) {
-		throw new Error( `${npc.name} keeps no storage.` );
-	}
-	const notices = c.gameplay?.notices?.length ?? 0;
-	c.command( { kind: "storage-open", gid: npc.gid } );
-	await c.sleepUntil(
-		() => storage( c )?.phase === "open" || (c.gameplay?.notices?.length ?? 0) > notices,
-		OPEN_WAIT_MS
-	);
-	const s = storage( c );
-	if ( s?.phase !== "open" ) {
-		throw new Error(
-			`The storage did not open${lastNotice( c, notices ) ? `: ${lastNotice( c, notices )}` : ""}.`
-		);
-	}
-	return s;
-}
-
-async function storageMove(
-	c: HeadlessClient,
-	move: { type: number; source: number; destination: number; quantity: number; gold: number; },
-	changed: () => boolean
-): Promise<string | undefined> {
-	await c.sleepUntil( () => !c.gameplay?.inventoryPending, 3000 );
-	const errorBefore = c.gameplay?.error, notices = c.gameplay?.notices?.length ?? 0;
-	c.command( { kind: "storage-move", move } );
-	await c.sleepUntil(
-		() => !c.gameplay?.inventoryPending && (changed() || c.gameplay?.error !== errorBefore),
-		MOVE_WAIT_MS
-	);
-	if ( changed() ) return undefined;
-	return lastNotice( c, notices ) || (c.gameplay?.error !== errorBefore ? String( c.gameplay?.error ) : "no answer");
-}
 
 function storageText( s: StorageView ): string {
 	const items = s.items.map( i => `${i.slot}: ${itemName( i )}${i.quantity > 1 ? ` x${i.quantity}` : ""}` );
@@ -154,7 +93,7 @@ export function registerTravelTools( ctx: Ctx ) {
 				}
 			) => {
 				const { c } = requireWorld( ctx );
-				let s = await openStorage( ctx, c );
+				let s = await openStorage( c, ctx.nav );
 				const g = () => c.gameplay!;
 				const pick = ( pool: readonly InventoryItem[] ) =>
 					typeof a.item === "number" ?
