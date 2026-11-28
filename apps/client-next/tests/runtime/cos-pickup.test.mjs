@@ -331,7 +331,7 @@ test("the AI's item types widen the filter's kinds by single types, never the na
 	const kinds = PICKUP_KIND_GOLD | PICKUP_KIND_EQUIPMENT;
 	// HP potion, elixir (TID3 10 TID4 1), advanced elixir (TID4 4).
 	const types = [ 0x08ec, 0x0d6c, 0x256c ];
-	const cases = [
+	const cases = /** @type {const} */ ([
 		[ 0x2ec, true ],
 		[ 0x82c, true ],
 		[ 0x08ec, true ],
@@ -343,7 +343,7 @@ test("the AI's item types widen the filter's kinds by single types, never the na
 		[ 0x156c, false ],
 		[ 0x1dec, false ],
 		[ 0x06c, false ]
-	];
+	]);
 	for ( const [typeFlags, admitted] of cases ) {
 		const f = fixture();
 		f.drop( 10, 1, typeFlags );
