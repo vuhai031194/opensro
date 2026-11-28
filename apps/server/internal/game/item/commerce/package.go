@@ -126,6 +126,11 @@ func packageContent(row []string, refs enterworld.ItemRefSource, rents rentTerms
 	return content, nil
 }
 
+// mallPackageLimit is how many of an ordinary package one purchase takes, as
+// the client's confirm box caps it; a single loose stack is bought up to its
+// size instead.
+const mallPackageLimit uint16 = 5
+
 /*
 ================
 Hydrate
@@ -153,8 +158,15 @@ func (catalog *MallCatalog) Hydrate(refs enterworld.ItemRefSource) error {
 			return fmt.Errorf("mall: %s: %w", offer.Code, err)
 		}
 		offer.Contents = contents
-		offer.PurchaseLimit = 5
-		if len(contents) == 1 && wire.IsEtcBand(contents[0].Ref.TypeFlags()) && contents[0].Data == 0 {
+		offer.PurchaseLimit = mallPackageLimit
+		// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): an item that does
+		// not stack, such as the Magic Pop card, is no loose stack: it is
+		// bought like any other package. INFERENCE: no client binary is at
+		// hand to read the confirm box's test, so the native rule stays as it
+		// was.
+		vsro := os.Getenv("SRO_VSRO_BASE") == "1"
+		if len(contents) == 1 && wire.IsEtcBand(contents[0].Ref.TypeFlags()) && contents[0].Data == 0 &&
+			(contents[0].Stack > 1 || !vsro) {
 			offer.PurchaseLimit = contents[0].Stack
 		}
 		offer.ItemIDs = make([]uint32, len(contents))

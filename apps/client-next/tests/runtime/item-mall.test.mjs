@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 const { createItemMall } = await import( "../../src/engine/runtime/ui/hud/item-mall.ts" );
 const {
+	mallConfirmLayout,
 	mallCurrencyRows,
 	mallPurchaseTradable,
 	mallPageLayout,
@@ -583,4 +584,32 @@ test("the purchase outcome follows what pays (#4133)", () => {
 	assert.equal( mallPurchaseTradable( state, 0, 0, 0 ), false );
 	// The shard rule off: everything bound, as native.
 	assert.equal( mallPurchaseTradable( { ...state, earnedTradable: false }, 60, 0, 0 ), false );
+});
+
+test("an emptied quantity stays empty until typed, and buys nothing meanwhile", () => {
+	const mall = createItemMall(), state = catalogue();
+	mall.choose( state.offers[0] );
+	mall.edit( 0, 0, state );
+	assert.equal( mall.read().quantity, 0, "deleting the digits must not bring 1 back under the caret" );
+	assert.equal( mall.purchase( state ), null );
+	mall.edit( 3, 0, state );
+	assert.equal( mall.read().quantity, 3 );
+	assert.equal( mall.purchase( state )?.quantity, 3 );
+});
+
+test("the purchase box keeps the outcome sentence clear of every currency row and the buttons", () => {
+	// A row's value box is 17 pixels from one below its origin; the buttons
+	// sit 40 above the box's end.
+	const ROW_BOTTOM = 18, SENTENCE = 14, BUTTONS = 40;
+	for ( const currencyMask of [ 2, 6, 18, 22 ] ) {
+		const offer = { ...catalogue().offers[0], currencyMask };
+		const layout = mallConfirmLayout( offer, 1, 0 );
+		const last = layout.rows.at( -1 );
+		assert.ok( last );
+		assert.ok( layout.outcomeY >= last.y + ROW_BOTTOM, `mask ${currencyMask}: under the last row` );
+		assert.ok( layout.outcomeY + SENTENCE <= layout.height - BUTTONS, `mask ${currencyMask}: over the buttons` );
+		// The background grows with the box.
+		const currency = mallCurrencyRows( offer, 1, 0 );
+		assert.equal( layout.height - currency.height, layout.growth - currency.growth );
+	}
 });

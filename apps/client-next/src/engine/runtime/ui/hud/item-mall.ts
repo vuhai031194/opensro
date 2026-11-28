@@ -469,6 +469,8 @@ export function createItemMall() {
 
 		6C0100 caps ordinary package counts at five; single loose stackables use
 		their native stack limit. The server supplies the resolved package limit.
+		A quantity of 0 is the emptied box while the player retypes it: putting
+		1 back at once made every typed digit land after it.
 		================
 		*/
 		edit( value: number, contribution: number, state: MallState ) {
@@ -478,7 +480,7 @@ export function createItemMall() {
 			) {
 				return;
 			}
-			quantity = selected ? Math.max( 1, Math.min( selected.purchaseLimit, value ) ) : 1;
+			quantity = selected ? Math.max( 0, Math.min( selected.purchaseLimit, value ) ) : 1;
 			points = Math.max( 0, Math.min( contribution, state.points, pointLimit() ) );
 		},
 		/*
@@ -504,7 +506,8 @@ export function createItemMall() {
 			);
 			if (
 				!current || current.silk !== selected.silk || current.giftSilk !== selected.giftSilk ||
-				quantity > current.purchaseLimit || points > state.points || points > current.silk * quantity ||
+				quantity < 1 || quantity > current.purchaseLimit || points > state.points ||
+				points > current.silk * quantity ||
 				points !== 0 && !current.allowsPoints
 			) return null;
 			if (

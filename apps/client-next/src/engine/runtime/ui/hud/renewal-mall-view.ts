@@ -27,6 +27,7 @@ row's item-mall-tab-scroll:<first> (issue #4093).
 import type { UiRect } from "@/engine/contracts/ui";
 import type { MallOffer, MallTab } from "@/engine/contracts/item-mall";
 import { type MallCategoryList, mallTabCaptionLater } from "@/engine/foundation/ui/item-mall-layout";
+import { MESSAGE_TILE } from "@/engine/foundation/ui/party-proposal";
 import {
 	RENEWAL_ART,
 	RENEWAL_GOODS_PER_PAGE,
@@ -182,6 +183,9 @@ const WALLET_GIFT_SILK = {
 	mark: "GDR_ITEM_MALL_MYINFO_STA_GIFT_SILK"
 } as const;
 const SEARCH_MAX = 32;
+
+// How far inside the popup frame its fill starts (the ring art's edge).
+const POPUP_FILL_INSET = 4;
 
 /*
 ================
@@ -552,6 +556,16 @@ export function renewalMallView( input: RenewalMallInput ): RenewalMallOp[] {
 	if ( popupOffer ) {
 		const popup = at( renewalPopupRect( Math.max( 0, grid.indexOf( browse.popup ) ) ) );
 		const frame = renewalMallControl( data.window, "GDR_RENEWAL_ITEM_MALL_POPUP_MENU" );
+		// The frame art is only a ring: without a fill the cards underneath,
+		// their prices included, showed through the popup.
+		const [px, py, pw, ph] = popup;
+		const fill: UiRect = [
+			px + POPUP_FILL_INSET,
+			py + POPUP_FILL_INSET,
+			pw - 2 * POPUP_FILL_INSET,
+			ph - 2 * POPUP_FILL_INSET
+		];
+		ops.push( { kind: "tile", path: MESSAGE_TILE, rect: fill } );
 		ops.push( { kind: "frame", prefix: frame.texture, rect: popup } );
 		// The classic slot's reserve button caption (ifitemmallshopslot
 		// button 6, "Reserve"); inside the basket it removes ("Delete").

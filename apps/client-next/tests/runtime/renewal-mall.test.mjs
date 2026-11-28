@@ -607,6 +607,10 @@ test("the view draws each card in its grid cell and leaves empty cells bare", ()
 	const buy = button( popupOps, "item-mall-buy:1" );
 	assert.ok( buy );
 	assert.ok( inside( renewalPopupRect( 2 ), buy.rect ) );
+	// An opaque fill goes under the buttons: the frame art is a ring, and
+	// the cards beneath showed through it.
+	const fill = popupOps.findIndex( op => op.kind === "tile" && inside( renewalPopupRect( 2 ), op.rect ) );
+	assert.ok( fill >= 0 && fill < popupOps.indexOf( buy ) );
 });
 
 test("rail, sub tabs and goods cards repeat inside the parents the layouts author", () => {

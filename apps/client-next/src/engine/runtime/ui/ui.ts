@@ -215,6 +215,7 @@ import {
 	mallPageLayout,
 	mallPageNumberPresentation,
 	pageManagerLayout,
+	mallConfirmLayout,
 	mallCurrencyRows,
 	mallPurchaseOutcomeText,
 	mallQuestionLayout,
@@ -4240,7 +4241,14 @@ export function createUi( ports: UiPorts ) {
 		if ( id.startsWith( "item-mall-buy:" ) && view?.gameplay?.itemMall ) {
 			const state = itemMall.read( view.gameplay.itemMall );
 			const offer = state.offers[Number( id.slice( "item-mall-buy:".length ) )];
-			if ( offer && !view.gameplay.inventoryPending ) itemMall.choose( offer );
+			if ( offer && !view.gameplay.inventoryPending ) {
+				itemMall.choose( offer );
+				// The box opens with its amount selected, so typing replaces it. A
+				// touch screen would raise its keyboard over the box instead.
+				if ( offer.purchaseLimit > 1 && !displayClass.coarsePointer ) {
+					focusAndSelect( "item-mall-quantity", 0, 1 );
+				}
+			}
 			dirty = true;
 			return;
 		}
@@ -7066,6 +7074,10 @@ export function createUi( ports: UiPorts ) {
 				return;
 			}
 			if ( itemMall.isOpen() ) {
+				if ( (event.kind === "edit" || event.kind === "focus") && event.id === "item-mall-quantity" ) {
+					caretVisible = true;
+					caretDue = 0;
+				}
 				if ( event.kind === "edit" && view?.gameplay?.itemMall ) {
 					const state = itemMall.read( view.gameplay.itemMall );
 					if ( event.id === "item-mall-search" ) {
@@ -7079,6 +7091,13 @@ export function createUi( ports: UiPorts ) {
 					}
 					if ( event.id === "item-mall-quantity" && /^\d{0,5}$/.test( event.value ) ) {
 						itemMall.edit( Number( event.value ), state.points, view.gameplay.itemMall );
+						// The caret and selection drawn in the box follow the editor's.
+						selection = [
+							event.start,
+							event.end,
+							event.direction === "backward" ? event.start : event.end
+						];
+						composing = event.composing;
 					}
 					dirty = true;
 					return;
@@ -7092,7 +7111,10 @@ export function createUi( ports: UiPorts ) {
 				}
 				// Enter applies the renewal window's search draft, as its
 				// Search button does.
-				if ( event.kind === "key" && event.code === "Enter" && itemMall.read().renewal ) {
+				if (
+					event.kind === "key" && event.code === "Enter" && itemMall.read().renewal &&
+					!itemMall.read().selected
+				) {
 					activate( "item-mall-search-find" );
 					return;
 				}
@@ -10997,7 +11019,7 @@ export function createUi( ports: UiPorts ) {
 			) dirty = true;
 			if (
 				focus === "chat-text" || focus === "gm-input" || focus === "gold-amount" || focus === "shop-quantity" ||
-				focus === "item-mall-search"
+				focus === "item-mall-search" || focus === "item-mall-quantity"
 			) {
 				if ( !caretDue ) {
 					caretDue = now + 200;
@@ -12412,6 +12434,53 @@ export function createUi( ports: UiPorts ) {
 				disabled = false
 			) {
 				return frameDraw.authoredLabeledButton( drawFrame, { node, ox, oy, id, caption, disabled } );
+			}
+			/*
+			================
+			authoredAmount
+
+			An editable amount in its authored box: the text with its selection
+			and caret while the box has focus.
+			================
+			*/
+			function authoredAmount( node: AuthoredControl, ox: number, oy: number, value: string, editing: boolean ) {
+				const r = authoredClientRect( node, ox, oy );
+				const textWidth = text.run( value ).width,
+					left = r[0] +
+						(node.hAlign === 2 ?
+							r[2] - textWidth :
+							node.hAlign === 1 ?
+							Math.trunc( (r[2] - textWidth) / 2 ) :
+							0),
+					start = Math.min( ...selection, value.length ),
+					end = Math.min( Math.max( ...selection ), value.length ),
+					before = text.run( value.slice( 0, start ) ).width,
+					through = text.run( value.slice( 0, end ) ).width;
+				if ( editing && end > start ) {
+					rect(
+						[ left + before, r[1], through - before, r[3] ],
+						[ 59 / 255, 69 / 255, 122 / 255, 1 ],
+						"",
+						[ 0, 0, 1, 1 ],
+						r
+					);
+				}
+				quads.push(
+					...text.quads( value, r, r, node.color, {
+						fontIndex: node.fontIndex,
+						hAlign: node.hAlign,
+						vAlign: node.vAlign,
+						overflow: "clip"
+					} )
+				);
+				if ( editing && caretVisible ) {
+					rect( [ Math.min( r[0] + r[2] - 2, left + through ), r[1], 2, r[3] ], node.color, "", [
+						0,
+						0,
+						1,
+						1
+					], r );
+				}
 			}
 			/*
 			================
@@ -26257,45 +26326,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 				const icon = iconPath( item?.icon );
 				if ( icon ) authoredImage( { ...iconNode, texture: icon }, mx, my );
 				if ( quantityMode !== "hidden" ) {
-					const r = authoredClientRect( amount, mx, my ),
-						quantity = shopChoice?.kind === "buyback" ? String( quote?.quantity ?? "" ) : shopQuantity;
-					const editing = quantityMode === "editable" && !locked && focus === "shop-quantity";
-					const textWidth = text.run( quantity ).width,
-						left = r[0] +
-							(amount.hAlign === 2 ?
-								r[2] - textWidth :
-								amount.hAlign === 1 ?
-								Math.trunc( (r[2] - textWidth) / 2 ) :
-								0),
-						start = Math.min( ...selection, quantity.length ),
-						end = Math.min( Math.max( ...selection ), quantity.length ),
-						before = text.run( quantity.slice( 0, start ) ).width,
-						through = text.run( quantity.slice( 0, end ) ).width;
-					if ( editing && end > start ) {
-						rect(
-							[ left + before, r[1], through - before, r[3] ],
-							[ 59 / 255, 69 / 255, 122 / 255, 1 ],
-							"",
-							[ 0, 0, 1, 1 ],
-							r
-						);
-					}
-					quads.push(
-						...text.quads( quantity, r, r, amount.color, {
-							fontIndex: amount.fontIndex,
-							hAlign: amount.hAlign,
-							vAlign: amount.vAlign,
-							overflow: "clip"
-						} )
+					authoredAmount(
+						amount,
+						mx,
+						my,
+						shopChoice?.kind === "buyback" ? String( quote?.quantity ?? "" ) : shopQuantity,
+						quantityMode === "editable" && !locked && focus === "shop-quantity"
 					);
-					if ( editing && caretVisible ) {
-						rect( [ Math.min( r[0] + r[2] - 2, left + through ), r[1], 2, r[3] ], amount.color, "", [
-							0,
-							0,
-							1,
-							1
-						], r );
-					}
 					if ( quantityMode === "editable" ) {
 						controls.push( {
 							id: "shop-quantity",
@@ -29240,13 +29277,14 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					*/
 					function mallEdit( id: string, value: number, r: UiRect, maxLength: number ) {
 						rect( r, [ .02, .025, .03, 1 ] );
-						mallText( String( value ), [ r[0] + 4, r[1] + 12, r[2] - 8, 16 ] );
+						const shown = id === "item-mall-quantity" && !value ? "" : String( value );
+						mallText( shown, [ r[0] + 4, r[1] + 12, r[2] - 8, 16 ] );
 						controls.push( {
 							id,
 							label: id === "item-mall-quantity" ? "Quantity" : "Points",
 							kind: "text",
 							rect: r,
-							value: String( value ),
+							value: shown,
 							maxLength,
 							disabled: busy,
 							// The value is drawn 4 px into the box (mallText above).
@@ -30293,9 +30331,10 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					if ( state.selected && game.itemMall ) {
 						const page = data.windows.ifitemmallconfirmbuy!;
 						const row = data.windows.ifitemmallconfirmslot!;
-						const currencyLayout = mallCurrencyRows( state.selected, state.quantity, state.points );
+						const currencyLayout = mallConfirmLayout( state.selected, state.quantity, state.points );
 						const currencies = currencyLayout.rows;
 						const dialogWidth = 327, height = currencyLayout.height;
+						const amount = state.quantity ? String( state.quantity ) : "";
 						const mx = Math.floor( (w - dialogWidth) / 2 ), my = Math.floor( (h - height) / 2 );
 						controls = drawFrame.controls = [];
 						blocks.push( [ mx, my, dialogWidth, height ] );
@@ -30330,7 +30369,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							if ( node.text ) authoredText( node, mx, my, hudCopy( node.text ) );
 						}
 						authoredText( mallControl( page, 40 ), mx, my, hudCopy( state.selected.name ) );
-						authoredText( mallControl( page, 42 ), mx, my, String( state.quantity ) );
+						authoredAmount(
+							mallControl( page, 42 ),
+							mx,
+							my,
+							amount,
+							focus === "item-mall-quantity" && !game.inventoryPending
+						);
 						const icon = iconPath( state.selected.icon );
 						if ( icon ) authoredImage( { ...mallControl( page, 11 ), texture: icon }, mx, my );
 						for ( let index = 0; index < currencies.length; index++ ) {
@@ -30342,7 +30387,7 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						// Port-only (#4133): the confirm states the outcome
 						// before the player buys; no native string names it.
 						authoredText(
-							{ ...mallControl( page, 40 ), rect: [ 20, height - 62, dialogWidth - 40, 14 ] },
+							{ ...mallControl( page, 40 ), rect: [ 20, currencyLayout.outcomeY, dialogWidth - 40, 14 ] },
 							mx,
 							my,
 							mallPurchaseOutcomeText(
@@ -30358,12 +30403,13 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							label: hudCopy( "UIIT_STT_AMOUNT" ),
 							rect: authoredRect( mallControl( page, 42 ), mx, my ),
 							kind: "text",
-							value: String( state.quantity ),
+							value: amount,
 							maxLength: 5,
 							disabled: game.inventoryPending,
 							// GDR_ITEMMALL_CONFIRM_EDIT_COUNT draws by its authored
 							// alignment (right, authoredText above).
-							textAlign: authoredEditAlign( mallControl( page, 42 ).hAlign )
+							textAlign: authoredEditAlign( mallControl( page, 42 ).hAlign ),
+							textInsets: mallControl( page, 42 ).client
 						} );
 						if ( state.selected.allowsPoints ) {
 							authoredLabeledButton(
@@ -30993,7 +31039,9 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							) :
 							game.itemMall &&
 							itemMall.read( game.itemMall ).offers[Number( id.slice( "item-mall-popup:".length ) )];
-						if ( offer ) {
+						// The card whose popup is open keeps its tooltip back: it
+						// opened under the pointer and covered the popup's buttons.
+						if ( offer && id !== "item-mall-popup:" + itemMall.read().popup ) {
 							tooltip = [
 								{ value: lookup( offer.name ), color: 0xffffffff, heading: true },
 								...tooltipDescription( lookup( offer.description ) ),

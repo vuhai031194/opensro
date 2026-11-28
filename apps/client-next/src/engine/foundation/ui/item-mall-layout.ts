@@ -415,6 +415,32 @@ export function mallCurrencyRows(
 	return { rows, height, growth: height - BASE_HEIGHT };
 }
 
+// The outcome sentence's row (#4133, port-only): the authored box has no
+// place for it, and it lay over the Point row and its button. The box and
+// its background grow by the row, which sits under the last currency row.
+const CONFIRM_OUTCOME_ROW = 18, CONFIRM_OUTCOME_ABOVE_END = 53;
+
+/*
+================
+mallConfirmLayout
+
+The single purchase box: mallCurrencyRows plus the outcome sentence's row.
+================
+*/
+export function mallConfirmLayout(
+	offer: import("@/engine/contracts/item-mall").MallOffer,
+	quantity: number,
+	points: number
+) {
+	const currency = mallCurrencyRows( offer, quantity, points );
+	return {
+		rows: currency.rows,
+		height: currency.height + CONFIRM_OUTCOME_ROW,
+		growth: currency.growth + CONFIRM_OUTCOME_ROW,
+		outcomeY: currency.height - CONFIRM_OUTCOME_ABOVE_END
+	};
+}
+
 /*
 ================
 mallPurchaseTradable
