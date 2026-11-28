@@ -134,6 +134,9 @@ type Config struct {
 	// (/title/register, SRO_ACCOUNT_REGISTRATION). Port-only, not
 	// native: off is the native title; see register.go.
 	AccountRegistration bool
+	// CharacterKeys marks the listed servers as taking character keys
+	// (port-only, key_entry.go; the GameWorld decides each key).
+	CharacterKeys bool
 	// BugReports is nil when the operator has not configured bug reports.
 	BugReports *bugreport.Service
 	// BcryptCost is the cost of the unknown-account refusal and of the hashes
@@ -163,6 +166,7 @@ type Server struct {
 	bcryptCost              int
 	passwordSlots           chan struct{}
 	loginAttempts           *loginLimiter
+	keyAttempts             *loginLimiter
 	// incidentReports paces /client/incident per account; degradedReports
 	// paces its non-fatal "degraded" reports apart, so they never use up the
 	// allowance a session-ending failure needs.
@@ -191,6 +195,7 @@ type Server struct {
 	// whole Agent's taken-id checks and registerCeiling its created
 	// accounts (register.go).
 	accountRegistration bool
+	characterKeys       bool
 	registerAttempts    *loginLimiter
 	registerProbes      *loginLimiter
 	registerCeiling     *loginLimiter
@@ -281,6 +286,7 @@ func New(config Config) (*Server, error) {
 		bcryptCost:              bcryptCost,
 		passwordSlots:           make(chan struct{}, 16),
 		loginAttempts:           newLoginLimiter(now),
+		keyAttempts:             newLoginLimiter(now),
 		incidentReports:         newLoginLimiter(now),
 		degradedReports:         newLoginLimiter(now),
 		anonymousIncidents:      newLoginLimiter(now),
@@ -291,6 +297,7 @@ func New(config Config) (*Server, error) {
 		maintenanceGatePath:     config.MaintenanceGatePath,
 		comingSoonShards:        config.ComingSoonShards,
 		accountRegistration:     config.AccountRegistration,
+		characterKeys:           config.CharacterKeys,
 		registerAttempts:        newRegisterLimiter(now),
 		registerProbes:          newRegisterGlobal(now, registerProbeBurst, registerProbeRefill),
 		registerCeiling:         newRegisterGlobal(now, registerCeilingBurst, registerCeilingRefill),
@@ -336,6 +343,12 @@ func (server *Server) Handler() http.Handler {
 		loginPath,
 		browser(server.requireRunning(http.HandlerFunc(server.handleLogin))),
 	)
+	// Port-only, not native (key_entry.go): the GameWorld answers DISABLED
+	// when character keys are off.
+	mux.Handle(
+		keyEntryPath,
+		browser(server.requireRunning(http.HandlerFunc(server.handleKeyEntry))),
+	)
 	// Port-only, not native (SRO_ACCOUNT_REGISTRATION): always routed so
 	// the client can ask; off answers disabled (register.go).
 	mux.Handle(
@@ -363,6 +376,7 @@ func (server *Server) Handler() http.Handler {
 		"/character/delete-action",
 		"/character/enter-area",
 		"/character/leave-area",
+		agentapi.CharacterKeysPath,
 		agentapi.BenchmarkFixtureResetPath,
 		agentapi.FollowFixturePath,
 		agentapi.PassiveCriticalFixturePath,
@@ -647,7 +661,13 @@ func (server *Server) pushShardRevocation(
 	epoch uint64,
 	now time.Time,
 ) bool {
-	token, err := server.sessionSigner.MintAccountRevocation(
+	// An account that resolves to no credential is blocked: its character
+	// keys end with it. A logout leaves them (key_entry.go).
+	mint := server.sessionSigner.MintAccountRevocation
+	if _, _, found := server.accounts.Credential(accountID); !found {
+		mint = server.sessionSigner.MintAccountBlock
+	}
+	token, err := mint(
 		definition.ID,
 		accountID,
 		epoch,

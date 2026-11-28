@@ -158,6 +158,11 @@ potions or arrows:
   not sign back in, call `sro_connect`). Take the character back only when the player says so
   (`sro_connect take_back=true`; without it `sro_connect` refuses while their window holds the character).
 - `sro_copilot` gives the pairing code if the player asks how to watch.
+- With a character's control key (`sro_connect` says "with the character's control key") there is no pairing
+  and no window to lose: people watch with the view code, and the owner may join with their own sign-in and
+  use every panel. A `control` event "The owner took the controls" means wait with `sro_wait`; "handed the
+  controls back" means continue the plan. A refused or ended key ("not valid", "authorization ended") is the
+  owner's choice: tell them, and do not retry in a loop.
 
 ## Talk to the watching player
 

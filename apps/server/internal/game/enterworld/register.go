@@ -348,6 +348,12 @@ func RegisterEnterWorld(hub *transport.Hub, deps *Deps) {
 		if gateBound <= 0 {
 			gateBound = defaultGateWaitBound
 		}
+		// Port-only (follow.go, SRO_CHARACTER_KEYS): an entry beside the
+		// session already playing the character follows it instead.
+		payload, followed := followEntry(hub, deps, s, payload)
+		if followed {
+			return
+		}
 		var requestName string
 		var gateWait time.Duration
 		// releaseGate frees the publication gate early (after Build, below)

@@ -1,0 +1,109 @@
+/*
+===========================================================================
+
+policy.go - what a co-operator may do and what a viewer may see
+
+Package mirrorpolicy is the game's reading of a shared character
+(transport/mirror.go; port-only, not native, SRO_CHARACTER_KEYS).
+
+A co-operator uses every panel while the other client plays: items, shops,
+storage, skills, quests, chat and the rest. Moving and fighting would
+fight that client for the body, so they pass only when the co-operator may
+move (transport/mirror.go decides from who holds the controls). Leaving
+the game and the client's own load
+acknowledgements never pass: they belong to the playing client.
+
+A viewer sees public chat only, unless the owner shares the private kind.
+A control key the owner has barred from silk cannot buy in the Item Mall.
+
+===========================================================================
+*/
+package mirrorpolicy
+
+import (
+	"opensro.online/server/internal/game/enterworld"
+	"opensro.online/server/internal/game/item/wire"
+	"opensro.online/server/internal/game/progression"
+	"opensro.online/server/internal/game/quest"
+	"opensro.online/server/internal/game/social/chat"
+	"opensro.online/server/internal/game/social/community"
+	"opensro.online/server/internal/game/world/simulation"
+	"opensro.online/server/internal/transport"
+)
+
+// Requests their lanes keep unexported, by their wire values.
+const (
+	opFortressReturn        uint16 = 0x7025
+	opDepartureRequest      uint16 = 0x70B7
+	opReturnCancel          uint16 = 0x72DD
+	opDepartureCancel       uint16 = 0x731F
+	opBerserk               uint16 = 0x7341
+	opPortal                uint16 = 0x7495
+	opCosCancel             uint16 = 0x756C
+	lastTransportControlOpc uint16 = 0x00FF
+)
+
+// Policy implements transport.MirrorPolicy.
+type Policy struct{}
+
+/*
+================
+Forward
+================
+*/
+func (Policy) Forward(f transport.Frame, mayMove bool) bool {
+	switch f.Opcode {
+	case enterworld.OpcodeResetClientAck, enterworld.OpcodeEventGuideAck,
+		opDepartureRequest, opDepartureCancel, progression.OpDevGrantExp:
+		return false
+	case enterworld.OpcodeGameReady:
+		// The same value carries the friend prompt's answer, which has a
+		// body; the empty one is the client's load signal.
+		return len(f.Payload) > 0
+	case transport.OpPredictedMove, simulation.OpClientMovementRequest, simulation.OpMotionStateRequest,
+		wire.OpTargetInteract, wire.OpObjectSelectRequest, wire.OpTargetReleaseRequest,
+		wire.OpCosCommandRequest, wire.OpCosRideRequest, wire.OpLocalRebirthRequest, quest.OpQuestGatherCancel,
+		opFortressReturn, opReturnCancel, opBerserk, opPortal, opCosCancel:
+		return mayMove
+	}
+	return f.Opcode > lastTransportControlOpc
+}
+
+/*
+================
+Private
+================
+*/
+func (Policy) Private(f transport.Frame) bool {
+	switch f.Opcode {
+	case community.OpLetterListAnswer, community.OpLetterReadBodyAnswer:
+		return true
+	case chat.OpChatBroadcast:
+		if len(f.Payload) == 0 {
+			return true
+		}
+		switch f.Payload[0] {
+		case chat.ChatTypeWhisper, chat.ChatTypeParty, chat.ChatTypeGuild, chat.ChatTypeUnion:
+			return true
+		}
+	}
+	return false
+}
+
+/*
+================
+Refusal
+
+The native Item Mall refusal, so the buyer's client settles its request.
+================
+*/
+func (Policy) Refusal(g transport.Grant, f transport.Frame) []transport.Frame {
+	if g.Role != transport.GrantControl || !g.NoSilk || f.Opcode != wire.OpItemMoveRequest ||
+		len(f.Payload) == 0 || f.Payload[0] != wire.MoveTypeMallBuy {
+		return nil
+	}
+	return []transport.Frame{{
+		Opcode:  wire.OpItemMoveResponse,
+		Payload: wire.EncodeItemMoveError(wire.ErrCodeMallInsufficientCurrency),
+	}}
+}

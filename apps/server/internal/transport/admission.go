@@ -25,6 +25,9 @@ AdmissionIdentity
 type AdmissionIdentity struct {
 	AccountID string
 	ShardID   string
+	// Grant is the character key the ticket was bought with (port-only,
+	// mirror.go); the zero value is an account ticket.
+	Grant Grant
 }
 
 // HelloAuthFunc verifies and consumes one HELLO admission ticket.

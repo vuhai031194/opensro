@@ -251,6 +251,7 @@ func (s *Session) writeLoop() {
 			return
 		}
 		var f Frame
+		resent := false
 		ordered := len(s.queue) > 0 && (s.writeHold || len(s.lossyKeys) == 0 || !s.ringGateLocked())
 		if ordered {
 			f = s.queue[0]
@@ -261,6 +262,8 @@ func (s *Session) writeLoop() {
 				s.writeHoldAhead--
 			}
 			if s.resendFrames > 0 && CountsOnStream(f.Opcode) {
+				// Followers were shown it when it first left.
+				resent = true
 				// The re-sent block leaves first and only it is
 				// counted: transport frames ahead of it (WELCOME)
 				// and the lossy lane never held a ring slot.
@@ -293,6 +296,9 @@ func (s *Session) writeLoop() {
 				return
 			}
 			continue
+		}
+		if !resent {
+			s.mirrorWritten(f, ordered)
 		}
 		if len(batch.frames) > 0 && batch.full(f) {
 			if s.flushWriteBatch(&batch) {

@@ -128,6 +128,50 @@ export type CopilotAction =
 
 /*
 ================
+CharacterKeysView
+
+Port-only, not native (SRO_CHARACTER_KEYS): what the keys panel shows
+(platform/keys-panel.ts).
+================
+*/
+export interface CharacterKeysView {
+	readonly screen: "hidden" | "title" | "characters" | "world";
+	readonly servers: readonly { readonly id: string; readonly name: string; }[];
+	readonly characters: readonly string[];
+	// Why the last key sign-in was refused or ended.
+	readonly error: string;
+	readonly result?: import("./session").CharacterKeysResult;
+	readonly mirror?: import("./session").MirrorState;
+	// Signed in with a view code.
+	readonly watching: boolean;
+	// In the world, still waiting to be shown the character.
+	readonly connecting?: boolean;
+}
+
+/*
+================
+CharacterKeysAction
+
+The player's one-shot action on the keys panel.
+================
+*/
+export type CharacterKeysAction =
+	| { readonly kind: "key-login"; readonly key: string; readonly serverId: string; }
+	| {
+		readonly kind: "manage";
+		readonly operationId: number;
+		readonly characterName: string;
+		readonly action: "status" | "issue" | "revoke" | "options";
+		readonly role?: import("./session").CharacterKeyRole;
+		readonly spendSilk?: boolean;
+		readonly showPrivateChat?: boolean;
+	}
+	| { readonly kind: "pause"; readonly paused: boolean; }
+	// A viewer leaves for the title.
+	| { readonly kind: "stop"; };
+
+/*
+================
 RenderFrameProbe
 
 Optional synchronous measurements supplied by the frame owner. Renderer
@@ -285,6 +329,8 @@ export interface Platform extends Disposable {
 	// it, taken once (null when there was none).
 	presentCopilot( view: CopilotView ): void;
 	takeCopilotAction(): CopilotAction | null;
+	presentCharacterKeys( view: CharacterKeysView ): void;
+	takeCharacterKeysAction(): CharacterKeysAction | null;
 	presentTelemetry( sample: FrameTelemetry ): void;
 	diagnosticsActive(): boolean;
 	/** Holds the tab awake (no background freeze) while a world session is live. */

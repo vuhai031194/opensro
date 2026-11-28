@@ -127,6 +127,10 @@ type Hub struct {
 	// metricsProviders holds who supplies each published metrics block
 	// (metrics.go); embedded so the setters keep naming the provider.
 	metricsProviders
+
+	// mirrorJoins builds what a new follower needs (mirror.go); written
+	// only while handlers register.
+	mirrorJoins []func(*Session) []Frame
 }
 
 /*
@@ -428,7 +432,10 @@ Broadcast
 */
 func (h *Hub) Broadcast(opcode uint16, payload []byte) {
 	for _, s := range h.Sessions() {
-		_ = s.Send(opcode, payload)
+		// A follower hears it from the session it follows.
+		if !s.Following() {
+			_ = s.Send(opcode, payload)
+		}
 	}
 }
 
@@ -446,7 +453,7 @@ BroadcastFunc
 */
 func (h *Hub) BroadcastFunc(accept func(*Session) bool, opcode uint16, payload []byte) {
 	for _, s := range h.Sessions() {
-		if accept(s) {
+		if !s.Following() && accept(s) {
 			_ = s.Send(opcode, payload)
 		}
 	}
@@ -531,7 +538,7 @@ func (h *Hub) AcceptConn(conn Conn) {
 			if !sess.BindAdmissionIdentity(
 				admissionIdentity.AccountID,
 				admissionIdentity.ShardID,
-			) {
+			) || !sess.bindGrant(admissionIdentity.Grant) {
 				h.metrics.helloAdmissionRefused.Add(1)
 				_ = conn.WriteFrame(Frame{Opcode: OpBye, Payload: []byte{ByeReasonUnauthorized}})
 				_ = conn.Close("resume admission identity mismatch")
@@ -625,7 +632,7 @@ func (h *Hub) AcceptConn(conn Conn) {
 	if !sess.BindAdmissionIdentity(
 		admissionIdentity.AccountID,
 		admissionIdentity.ShardID,
-	) {
+	) || !sess.bindGrant(admissionIdentity.Grant) {
 		h.closeSession(sess, errors.New("transport: admission identity install failed"))
 		_ = conn.Close("admission identity install failed")
 		return
@@ -842,91 +849,6 @@ func (h *Hub) dropFromDivisionLocked(division string, id uint64) {
 	if len(set) == 0 {
 		delete(h.divisions, division)
 	}
-}
-
-/*
-================
-admitAccountSession
-
-Records a fresh session under its admission account and, when the account
-now holds more than MaxSessionsPerAccount, evicts its oldest sessions the
-way single-bind replacement does: lame duck first, then BYE Replaced and
-teardown once drained. Sessions are ordered by ID, which only increases.
-================
-*/
-func (h *Hub) admitAccountSession(account string, s *Session) {
-	var evict []*Session
-	h.mu.Lock()
-	owned := h.accountSessions[account]
-	if owned == nil {
-		owned = make(map[uint64]*Session)
-		h.accountSessions[account] = owned
-	}
-	owned[s.ID] = s
-	h.sessionAccount[s.ID] = account
-	s.account.Store(&account)
-	// Sessions already evicted stay indexed until their drain finishes; only
-	// the ones still live count against the limit.
-	live := 0
-	for _, candidate := range owned {
-		if !candidate.evicted.Load() {
-			live++
-		}
-	}
-	for ; live > h.cfg.MaxSessionsPerAccount; live-- {
-		var oldest *Session
-		for id, candidate := range owned {
-			if id == s.ID || candidate.evicted.Load() {
-				continue
-			}
-			if oldest == nil || id < oldest.ID {
-				oldest = candidate
-			}
-		}
-		if oldest == nil {
-			break
-		}
-		oldest.markEvicted(ByeReasonReplaced)
-		evict = append(evict, oldest)
-	}
-	h.mu.Unlock()
-	for _, victim := range evict {
-		h.metrics.accountSessionEvictions.Add(1)
-		log.WithFields(log.Fields{"account": account, "old": victim.ID, "new": s.ID, "limit": h.cfg.MaxSessionsPerAccount}).
-			Warn("transport: account session limit reached, evicting its oldest session")
-		victim.CloseWhenDrained(ByeReasonReplaced)
-	}
-}
-
-/*
-================
-EvictAccount
-
-Marks every live session owned by account as evicted, removes its resume
-token immediately so it cannot reattach, and closes it with
-ByeReasonUnauthorized. Exclusive character bindings remain registered until
-BindExclusive replaces them or retireSession finishes teardown.
-================
-*/
-func (h *Hub) EvictAccount(account string) int {
-	if account == "" {
-		return 0
-	}
-	var evict []*Session
-	h.mu.Lock()
-	for _, candidate := range h.accountSessions[account] {
-		delete(h.byToken, candidate.resumeToken)
-		if candidate.evicted.Load() {
-			continue
-		}
-		candidate.markEvicted(ByeReasonUnauthorized)
-		evict = append(evict, candidate)
-	}
-	h.mu.Unlock()
-	for _, victim := range evict {
-		victim.CloseWhenDrained(ByeReasonUnauthorized)
-	}
-	return len(evict)
 }
 
 /*

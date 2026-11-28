@@ -22,6 +22,7 @@ import { isWorldControl } from "@/engine/foundation/gameplay/commerce-controls";
 import { createNetwork, outOfMemoryFailure } from "@/engine/runtime/simulation/worker/network/network";
 import { createWorldCore } from "./core";
 import { createDeparture } from "./departure";
+import { createMirror, type MirrorAction } from "./mirror";
 import type { GameplayCommand } from "@/engine/contracts/gameplay";
 import {
 	type ClientIncident,
@@ -58,6 +59,8 @@ const ADMISSION_TIMEOUT_MS = 10000;
 // window without one inbound byte is a dead link, not a slow one,
 // and this wait is where it fails.
 const ENTER_WORLD_ANSWER_TIMEOUT_MS = 60000;
+// A follower with nobody to follow asks again this often (mirror.ts).
+const MIRROR_RETRY_MS = 10000;
 const REFERENCE_TIMEOUT_MS = 30000;
 // Progress may slide a deadline this many windows past its arm, no further:
 // eighteen admission windows is three minutes (nine for references), long
@@ -249,6 +252,8 @@ onNetworkFailure
 	let pingMs: number | null = null;
 	const core = createWorldCore( network.send );
 	const departure = createDeparture( network.send, core.notice );
+	// Port-only (SRO_CHARACTER_KEYS): sharing the character (mirror.ts).
+	const mirror = createMirror( network.send );
 	let completedDeparture: 1 | 2 | 0 = 0;
 	let phase: "disconnected" | "connecting" | "entering-world" | "world" | "reconnecting" = "disconnected";
 	let character = "", division = "", transport = "", endpoint = "", resume: Uint8Array | undefined;
@@ -520,6 +525,82 @@ connect
 	}
 	/*
 ================
+applyFrame
+
+A client sharing its character is shown answers to requests it never sent:
+one it cannot apply is skipped and the state asked for again.
+================
+	*/
+	function applyFrame( frame: WireFrame ) {
+		if ( !mirror.tolerant() ) {
+			core.receive( frame, now );
+			return;
+		}
+		try {
+			core.receive( frame, now );
+		} catch {
+			mirror.missed( now );
+		}
+	}
+	/*
+================
+enterAgain
+
+Asked by the server for a follower: the same world, entered again in full,
+as after a resume.
+================
+	*/
+	function enterAgain() {
+		heldConstants = "";
+		unbind();
+		armDeadline( ADMISSION_TIMEOUT_MS );
+		request( "enterworld" );
+	}
+	/*
+================
+unbind
+
+The world stands but waits for a new entry answer, as on a resumed
+transport: until that answer's bootstrap binds it again, the old one must
+not count as entered.
+================
+	*/
+	function unbind() {
+		boundThisTransport = false;
+		resumedTransport = true;
+		ready = false;
+		transition( "entering-world" );
+	}
+	/*
+================
+mirrorControl
+
+False when the session starts over and the rest of the batch is the old one's.
+================
+	*/
+	function mirrorControl( action: MirrorAction ): boolean {
+		if ( typeof action === "object" ) {
+			core.moveMark( action.moveMark );
+			return true;
+		}
+		core.mirrorRole( mirror.following(), mirror.tolerant() );
+		revision++;
+		if ( action === "sync" && phase === "world" ) enterAgain();
+		if ( action !== "end" ) return true;
+		// The watched session is gone: a fresh admission decides again
+		// whether this client plays or follows.
+		core.clear( true );
+		hasWorld = false;
+		resume = undefined;
+		entryAttempt = true;
+		attempt = 0;
+		mirror.reset();
+		core.mirrorRole( false, false );
+		connect();
+		return false;
+	}
+	/*
+================
 receive
 ================
 	*/
@@ -530,6 +611,8 @@ receive
 		// note progress: reference bytes alone prove the link during a load.
 		if ( references.kind !== "idle" ) return false;
 		noteProgress();
+		const shared = mirror.receive( frame );
+		if ( shared !== null ) return mirrorControl( shared ) ? undefined : false;
 		if ( frame.opcode === 2 ) {
 			// Network owner has already checked the exact v2 WELCOME layout.
 			const resumed = frame.payload[1] === 1;
@@ -553,6 +636,8 @@ receive
 			return;
 		}
 		if ( frame.opcode === 7 ) {
+			// A follower is shown the playing session's later entries too.
+			if ( phase === "world" && mirror.following() ) unbind();
 			if ( phase !== "entering-world" ) {
 				throw new Error( "Unexpected EnterWorld result" );
 			}
@@ -567,6 +652,13 @@ receive
 				// (bytes 1..4) rides to the character screen, which shows
 				// that code's message (0x11: the account already has a
 				// character in the world) instead of the generic (S2).
+				if ( mirror.refused( view.getUint32( 1, true ) ) ) {
+					cancel();
+					deadline = 0;
+					retryAt = now + MIRROR_RETRY_MS;
+					transition( "reconnecting" );
+					return false;
+				}
 				failureNativeError = view.getUint32( 1, true );
 				onNetworkFailure( `EnterWorld rejected: ${failureNativeError}`, undefined, {
 					category: "expected",
@@ -679,7 +771,7 @@ receive
 		}
 		if ( frame.opcode === 10 ) {
 			if ( boundThisTransport ) {
-				core.receive( frame, now );
+				applyFrame( frame );
 			}
 			return;
 		}
@@ -689,7 +781,7 @@ receive
 			// delta). Native packets are admitted there too; the world they
 			// apply to is the one the resume keeps.
 			if ( !boundThisTransport && !resumedTransport ) throw Error( "World control packet before EnterWorld" );
-			core.receive( frame, now );
+			applyFrame( frame );
 			return;
 		}
 		if ( frame.opcode <= 255 ) {
@@ -718,7 +810,7 @@ receive
 			}
 			return;
 		}
-		core.receive( frame, now );
+		applyFrame( frame );
 		// The complete object bracket ends network admission. Presentation
 		// can take longer (cold assets, a background tab, or a slow GPU). Its
 		// acknowledgement still gates world commands, but must not reconnect
@@ -746,6 +838,8 @@ enter
 			cancel();
 			departure.reset();
 			completedDeparture = 0;
+			mirror.reset();
+			core.mirrorRole( false, false );
 			// Only the same character entering the same shard again keeps the
 			// log it was away from (#3435). character and division still name
 			// the previous entry here; they are replaced below.
@@ -786,6 +880,22 @@ depart
 		*/
 		depart( type: 1 | 2 ) {
 			if ( phase !== "world" || !ready ) throw Error( "World gameplay is not ready" );
+			// A follower only stops watching: the character stays with the
+			// session that plays it.
+			if ( mirror.following() ) {
+				cancel();
+				core.clear();
+				hasWorld = false;
+				ready = false;
+				resume = undefined;
+				deadline = 0;
+				retryAt = 0;
+				mirror.reset();
+				core.mirrorRole( false, false );
+				completedDeparture = type;
+				transition( "disconnected" );
+				return;
+			}
 			departure.request( type );
 		},
 		/*
@@ -799,6 +909,14 @@ takeDeparture
 			return value;
 		},
 		options: core.options,
+		/*
+================
+mirrorCommand
+================
+		*/
+		mirrorCommand( command: import("@/engine/contracts/session").MirrorCommand ) {
+			if ( phase === "world" ) mirror.command( command );
+		},
 		experimental( value: import("@/engine/foundation/ui/experimental-options").ExperimentalGameplay ) {
 			network.webTransport( value.webTransport );
 			core.experimental( value );
@@ -865,6 +983,8 @@ disconnect
 			departure.reset();
 			completedDeparture = 0;
 			entryAttempt = false;
+			mirror.reset();
+			core.mirrorRole( false, false );
 			if ( forget ) {
 				diagnosticSession = "";
 				disconnectMessage = "";
@@ -992,6 +1112,10 @@ step
 					// answer keeps precedence - its throw never reads as a refusal.
 					const cause = error instanceof Error ? error.cause : undefined;
 					const lost = lostAnswer( cause );
+					if ( lost && mirror.tolerant() ) {
+						mirror.missed( now );
+						return;
+					}
 					const oom = lost ? null : outOfMemoryFailure( error );
 					onNetworkFailure( lost ? `${String( error )}; ${inboundAge()}` : String( error ), undefined, {
 						category: lost ? "unknown" : "software",
@@ -1133,6 +1257,7 @@ status
 				entities: core.count(),
 				pingMs,
 				huntingGuide: hasWorld ? huntingGuide : undefined,
+				mirror: mirror.state(),
 				attempt
 			};
 		},

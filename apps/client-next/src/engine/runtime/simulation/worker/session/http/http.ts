@@ -148,6 +148,15 @@ export function createSessionHttp() {
 		) {
 			return request( { base, route: "/title/login", signal, body } );
 		},
+		// Port-only (SRO_CHARACTER_KEYS): a sign-in or a ticket bought with a
+		// character key; no cookie, no session.
+		keyEntry(
+			base: string,
+			body: { key: string; serverId: string; ticket: "resolve" | "transport" | "enterworld"; },
+			signal: AbortSignal
+		) {
+			return request( { base, route: "/title/key-entry", signal, body } );
+		},
 		servers( base: string, signal: AbortSignal ) {
 			return request( { base, route: "/title/servers", signal, limit: LIST_RESPONSE_BYTES } );
 		},

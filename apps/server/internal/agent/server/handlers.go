@@ -79,6 +79,9 @@ type serverInfo struct {
 	// carries no transport URL, so it can be shown but never entered.
 	ComingSoon   bool   `json:"comingSoon"`
 	TransportURL string `json:"transportUrl"`
+	// CharacterKeys: character keys work on this server (port-only,
+	// SRO_CHARACTER_KEYS).
+	CharacterKeys bool `json:"characterKeys,omitempty"`
 }
 
 /*
@@ -92,7 +95,15 @@ func (server *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, serverListRows(server.directory.Snapshot(server.now()), server.comingSoonShards))
+	rows := serverListRows(server.directory.Snapshot(server.now()), server.comingSoonShards)
+	// Port-only, not native (key_entry.go): the title offers the key
+	// sign-in only where it works.
+	if server.characterKeys {
+		for i := range rows {
+			rows[i].CharacterKeys = !rows[i].ComingSoon
+		}
+	}
+	writeJSON(w, http.StatusOK, rows)
 }
 
 /*
@@ -194,6 +205,29 @@ func (server *Server) shardStarting(serverID string) bool {
 		}
 	}
 	return false
+}
+
+/*
+================
+accountEpoch
+
+The session epoch a new session of the account carries: the store's, never
+below one this Agent already revoked.
+================
+*/
+func (server *Server) accountEpoch(accountID string) uint64 {
+	epoch := uint64(1)
+	if epochAuth, ok := server.accounts.(sessionEpochAuthority); ok {
+		if current, active := epochAuth.SessionEpoch(accountID); active {
+			epoch = current
+		}
+	}
+	server.revokedMu.Lock()
+	defer server.revokedMu.Unlock()
+	if minEpoch := server.accountMinEpoch[accountID]; minEpoch > epoch {
+		epoch = minEpoch
+	}
+	return epoch
 }
 
 /*
@@ -382,22 +416,11 @@ func (server *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	server.passwordFailures.update(clientIP(r), request.ID, server.now(), false, true)
 	server.upgradePasswordCost(r.Context(), accountID, hash, request.Password)
 
-	epoch := uint64(1)
-	if epochAuth, ok := server.accounts.(sessionEpochAuthority); ok {
-		if current, active := epochAuth.SessionEpoch(accountID); active {
-			epoch = current
-		}
-	}
-	server.revokedMu.Lock()
-	if minEpoch := server.accountMinEpoch[accountID]; minEpoch > epoch {
-		epoch = minEpoch
-	}
-	server.revokedMu.Unlock()
 	token, err := server.sessionSigner.MintWithEpoch(
 		accountID,
 		definition.ID,
 		server.now().Add(auth.AgentSessionLifetime),
-		epoch,
+		server.accountEpoch(accountID),
 	)
 	if err != nil {
 		refuse(5, "INTERNAL", "Token generation failed.")

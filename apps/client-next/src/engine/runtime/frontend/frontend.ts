@@ -389,8 +389,10 @@ export function createFrontend(
 			}
 			if ( now >= statusUntil ) status = undefined;
 			if ( session?.phase === "character-select" ) flow.authenticated();
+			// Port-only (SRO_CHARACTER_KEYS): a key sign-in goes straight to the
+			// world, and its end returns to the title like any sign-out.
 			if (
-				session?.restoringWorld &&
+				session && (session.restoringWorld || session.keySession) &&
 				[ "connecting", "entering-world", "world", "reconnecting" ].includes( session.phase )
 			) {
 				authenticated = true;

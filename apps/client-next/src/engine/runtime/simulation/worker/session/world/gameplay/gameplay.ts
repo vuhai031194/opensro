@@ -763,6 +763,9 @@ export function createGameplay(
 	let staffRoster: readonly StaffRosterEntry[] = [], staffCapabilities = 0;
 	let autoPotionInputBlocked = false, autoPotionItemMallOpen = false;
 	let autoPotion = autoPotionBootstrap( {} );
+	// Port-only (SRO_CHARACTER_KEYS): another session plays this character,
+	// so nothing automatic acts for it here.
+	let followingAnother = false;
 	let potionFacts: AutoPotionFacts = { alive: false, hp: 0, mp: 0, maxHp: 0, maxMp: 0, abnormal: 0 };
 	const potionTimers: [AutoPotionTimer, AutoPotionTimer, AutoPotionTimer] = [
 		emptyAutoPotionTimer(),
@@ -1672,6 +1675,7 @@ reuse gate as manual activation. Recovery completion is server-owned.
 		// starts on the loading screen. The server pushes vitals at game-ready,
 		// which re-evaluates every channel once the world is live.
 		if ( !live ) return;
+		if ( followingAnother ) return;
 		const result = checkAutoPotionTimer( potionTimers[kind], {
 			kind,
 			settings: autoPotion,
@@ -2544,6 +2548,20 @@ next 0x3AC5 status-5 row throw "Unknown academy member status" (#2876).
 			localCountry = undefined;
 			dirty = true;
 		},
+		/*
+================
+mirrorRole
+
+following: another session plays this character, so nothing automatic acts
+for it here. shared: this client sees answers to another's requests.
+================
+		*/
+		mirrorRole( following: boolean, shared: boolean ) {
+			followingAnother = following;
+			movement.sharing( shared );
+		},
+		// The playing session's newest move command (mirror.ts).
+		moveMark: ( id: number ) => movement.numberAfter( id ),
 		/*
 ================
 speeds
@@ -6659,7 +6677,7 @@ before take assembles the presentation snapshot.
 				social = { ...warNext, notice: undefined };
 				dirty = true;
 			}
-			flushBindingRepairs();
+			if ( !followingAnother ) flushBindingRepairs();
 			const fortressNext = advanceFortressCountdowns( fortress, now );
 			if ( fortressNext !== fortress ) {
 				fortress = fortressNext;
@@ -6690,7 +6708,7 @@ before take assembles the presentation snapshot.
 					pickupTypes: petPickupTypes
 				} )
 			) {
-				sendFrame( frame );
+				if ( !followingAnother ) sendFrame( frame );
 			}
 			// A held click walks as soon as every gate that held it clears:
 			// the caster leaves action state 2 (the skill's action window
@@ -6801,12 +6819,14 @@ before take assembles the presentation snapshot.
 				returnScroll = undefined;
 				dirty = true;
 			}
-			for ( const kind of [ 0, 1, 2 ] as const ) checkAutomaticPotion( kind, now, "timer" );
-			checkMacroPotion( now );
-			// Hunt selects (and survives) before the skill tick so a new
-			// target is visible to Auto-Skills on the same frame.
-			checkMacroHunt( now, local );
-			checkMacroSkill( now, local );
+			if ( !followingAnother ) {
+				for ( const kind of [ 0, 1, 2 ] as const ) checkAutomaticPotion( kind, now, "timer" );
+				checkMacroPotion( now );
+				// Hunt selects (and survives) before the skill tick so a new
+				// target is visible to Auto-Skills on the same frame.
+				checkMacroHunt( now, local );
+				checkMacroSkill( now, local );
+			}
 
 			// A predicted attack chase follows its target: while the target
 			// moves, the leg re-aims at its new boundary, as the server's

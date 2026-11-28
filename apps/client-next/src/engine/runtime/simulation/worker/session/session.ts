@@ -15,7 +15,7 @@ carries releaseOutdated so the page offers the newer release.
 import { createWorldSession } from "./world/world";
 import { createSessionDecoder } from "./decode/decode";
 import { createSessionHttp } from "./http/http";
-import type { SessionCommand, SessionOwner, SessionState } from "@/engine/contracts/session";
+import type { CharacterKeyRole, SessionCommand, SessionOwner, SessionState } from "@/engine/contracts/session";
 import { type ClientIncident, INCIDENT_MESSAGE_LENGTH } from "@/engine/contracts/network";
 import { buildTag } from "@/engine/foundation/release/build-tag";
 import {
@@ -25,6 +25,13 @@ import {
 	serverStarting
 } from "@/engine/foundation/session/server-starting";
 import { dockRetryDelayMs } from "@/engine/foundation/session/dock-retry";
+import {
+	type KeyCredential,
+	keyInput,
+	keyRefusalMessage,
+	readCharacterKeys,
+	readKeyAdmission
+} from "@/engine/foundation/session/character-keys";
 
 // How long a failure report may take; it never holds up the session ending.
 const INCIDENT_TIMEOUT_MS = 5000;
@@ -79,6 +86,9 @@ export function createSession(): SessionOwner {
 		// proxies it over HTTP, so the world session dials no WebTransport.
 		edgeRoute: boolean;
 		nativeServerName?: string;
+		// Port-only (SRO_CHARACTER_KEYS): signed in with a character key
+		// instead of an account; the token is then empty.
+		key?: KeyCredential & { role: CharacterKeyRole; };
 	} | null = null;
 	let completion: {
 		generation: number;
@@ -89,7 +99,17 @@ export function createSession(): SessionOwner {
 		};
 		error?: string;
 		expectedShard: string;
-		kind: "login" | "restore" | "logout" | "return-to-dock" | "servers" | "roster" | "character-operation";
+		kind:
+			| "login"
+			| "restore"
+			| "logout"
+			| "return-to-dock"
+			| "servers"
+			| "roster"
+			| "character-operation"
+			| "key-login"
+			| "character-keys";
+		credential?: KeyCredential;
 		operation?: import("@/engine/contracts/session").CharacterOperationResult;
 		action?: number;
 		expectedCharacter?: string;
@@ -106,6 +126,16 @@ mintWorldToken
 		signal: AbortSignal
 	): Promise<string> {
 		if ( !identity ) throw new Error( "Authentication required" );
+		if ( identity.key ) {
+			const { apiBase, key } = identity;
+			return http.keyEntry( apiBase, { key: key.key, serverId: key.serverId, ticket: kind }, signal ).then(
+				result => {
+					const token = readKeyAdmission( result.httpOk, result.body ).token;
+					if ( !token ) throw new Error( "Admission rejected" );
+					return token;
+				}
+			);
+		}
 		return http.mint( identity.apiBase, identity.token, kind, character, identity.divisionId, signal ).then(
 			result => {
 				if ( result.status === 401 ) throw new Error( "Authentication required" );
@@ -384,6 +414,18 @@ publishWorld
 		if ( scope !== "world" ) return;
 		const value = world.status();
 		worldRevision = value.revision;
+		if ( value.phase === "disconnected" && !value.admitted && identity?.key ) {
+			// A key session has no character list to return to.
+			scope = "title";
+			identity = null;
+			publish( {
+				phase: "signed-out",
+				keyError: value.disconnectMessage || value.error,
+				disconnectMessage: value.disconnectMessage,
+				incidentID: value.incidentID
+			} );
+			return;
+		}
 		if ( value.phase === "disconnected" && !value.admitted && identity ) {
 			scope = "title";
 			restoringWorld = false;
@@ -419,8 +461,123 @@ publishWorld
 			incidentDelivery: incidentDelivery.get( value.incidentID ),
 			bugReportResult,
 			divisionId: identity?.divisionId,
-			characters: state.characters
+			characters: state.characters,
+			mirror: value.mirror,
+			keySession: identity?.key?.role
 		} );
+	}
+	/*
+================
+keyLogin
+
+Port-only (SRO_CHARACTER_KEYS): the key names the character and its
+tickets, so the sign-in goes straight to the world.
+================
+	*/
+	function keyLogin( command: Extract<SessionCommand, { kind: "key-login"; }> ) {
+		const servers = state.servers;
+		reset();
+		try {
+			const base = baseUrl( command.apiBase );
+			const credential = { key: keyInput( command.key ), serverId: command.serverId };
+			if ( !credential.serverId ) throw new Error( "UNKNOWN_SHARD" );
+			browserBase = base;
+			restoreAttempted = true;
+			const current = generation;
+			controller = new AbortController();
+			publish( { phase: "authenticating", servers } );
+			http.keyEntry( base, { ...credential, ticket: "resolve" }, controller.signal ).then( value => {
+				if ( !disposed && current === generation ) {
+					completion = {
+						generation: current,
+						value,
+						expectedShard: credential.serverId,
+						kind: "key-login",
+						apiBase: base,
+						credential
+					};
+				}
+			}, () => {
+				if ( !disposed && current === generation ) {
+					completion = {
+						generation: current,
+						error: "Authentication request failed",
+						expectedShard: credential.serverId,
+						kind: "key-login",
+						apiBase: base
+					};
+				}
+			} );
+		} catch ( error ) {
+			refuseKey( error, servers );
+		}
+	}
+	/*
+================
+refuseKey
+
+A refused key leaves the title as it was, with the reason beside the key.
+================
+	*/
+	function refuseKey( error: unknown, servers: SessionState["servers"] ) {
+		const code = error instanceof Error ? error.message : "";
+		publish( { phase: "signed-out", servers, code, keyError: keyRefusalMessage( code ) } );
+	}
+	/*
+================
+enterWithKey
+================
+	*/
+	function enterWithKey( result: NonNullable<typeof completion> ) {
+		try {
+			if ( !result.value || !result.credential ) throw new Error( "Admission rejected" );
+			const admission = readKeyAdmission( result.value.httpOk, result.value.body );
+			if ( admission.divisionId !== result.expectedShard ) throw new Error( "Admission rejected" );
+			identity = {
+				apiBase: result.apiBase,
+				token: "",
+				divisionId: admission.divisionId,
+				transportUrl: baseUrl( admission.transportUrl, result.apiBase ),
+				edgeRoute: admission.edgeRoute,
+				nativeServerName: admission.nativeServerName,
+				key: { ...result.credential, role: admission.role }
+			};
+			crestPrefix = admission.nativeServerId;
+			entryCharacter = admission.characterName;
+			world.enter( admission.characterName, identity.divisionId, identity.transportUrl, identity.edgeRoute );
+			cancelTitleRequest();
+			scope = "world";
+			publishWorld();
+		} catch ( error ) {
+			refuseKey( error, state.servers );
+		}
+	}
+	/*
+================
+manageKeys
+
+The owner reading or changing a character's keys, under their session. The
+answer lands in characterKeys, matched by operationId.
+================
+	*/
+	function manageKeys( command: Extract<SessionCommand, { kind: "character-keys"; }> ) {
+		const answer = ( result: import("@/engine/contracts/session").CharacterKeysResult ) => {
+			if ( scope === "title" ) publish( { ...state, characterKeys: result } );
+		};
+		if ( scope !== "title" || !identity || identity.key ) {
+			answer( { operationId: command.operationId, ok: false, code: "NO_SESSION" } );
+			return;
+		}
+		const { kind: _kind, operationId, ...request } = command;
+		const body = { ...request, divisionId: identity.divisionId };
+		const current = generation;
+		http.character( identity.apiBase, identity.token, "/character/keys", body, AbortSignal.timeout( 10000 ) )
+			.then(
+				value => readCharacterKeys( operationId, value.httpOk, value.body ),
+				() => ({ operationId, ok: false, code: "REQUEST_FAILED" })
+			).then( result => {
+				if ( !disposed && current === generation ) answer( result );
+			} );
 	}
 	/*
 ================
@@ -592,6 +749,21 @@ baseUrl
 				reportClient( command );
 				return;
 			}
+			if ( command.kind === "key-login" ) {
+				keyLogin( command );
+				return;
+			}
+			if ( command.kind === "character-keys" ) {
+				manageKeys( command );
+				return;
+			}
+			if ( command.kind === "mirror-pause" || command.kind === "mirror-status" ) {
+				if ( scope === "world" ) {
+					world.mirrorCommand( command );
+					publishWorld();
+				}
+				return;
+			}
 			if ( command.kind === "bug-report" ) {
 				fileBugReport( command );
 				return;
@@ -710,7 +882,14 @@ baseUrl
 			const selectedServer = command.kind === "login" ?
 				state.servers?.find( s => s.id === command.serverId ) :
 				undefined;
+			const keyed = !!identity?.key;
 			reset();
+			if ( command.kind === "logout" && keyed ) {
+				// No cookie came of a key sign-in, and an account's own cookie in
+				// this browser is not this session's to end.
+				publish( { phase: "signed-out" } );
+				return;
+			}
 			if ( command.kind === "login" ) lastTitleCommand = command;
 			crestPrefix = selectedServer?.nativeServerId;
 			if ( command.kind === "logout" ) {
@@ -807,7 +986,12 @@ baseUrl
 				resumeCharacter = undefined;
 				const base = identity.apiBase, current = generation;
 				controller = new AbortController();
-				if ( departure === 1 ) {
+				// A key session has no cookie to forget and no character list.
+				const keyed = !!identity.key;
+				if ( keyed ) {
+					identity = null;
+					publish( { phase: "signed-out" } );
+				} else if ( departure === 1 ) {
 					identity = null;
 					logoutPending = true;
 					publish( { phase: "authenticating" } );
@@ -819,7 +1003,9 @@ baseUrl
 						entityCount: 0,
 						error: undefined
 					} );}
-				if ( departure === 1 ) {
+				if ( keyed ) {
+					controller = null;
+				} else if ( departure === 1 ) {
 					settleNavigation( http.logout( base, controller.signal ), "logout", base, current );
 				} else {
 					dockAttempt = 0;
@@ -863,6 +1049,11 @@ baseUrl
 							return state;
 						}
 						forgetStartingRetry();
+						if ( result.kind === "key-login" ) {
+							enterWithKey( result );
+							dirty = false;
+							return state;
+						}
 						if ( result.kind === "return-to-dock" ) {
 							const delay = result.error || !result.value?.httpOk ?
 								dockRetryDelayMs( result.value ? { status: result.value.status } : {}, dockAttempt ) :
@@ -992,7 +1183,8 @@ baseUrl
 									divisionId: identity!.divisionId,
 									characters,
 									jobSuitHidesArmor: roster.jobSuitHidesArmor,
-									moonlitThiefSuit: roster.moonlitThiefSuit
+									moonlitThiefSuit: roster.moonlitThiefSuit,
+									keysOffered: roster.characterKeys
 								} );
 								if ( resume ) {
 									entryCharacter = resume.name;

@@ -111,8 +111,9 @@ export function registerMetaTools( ctx: Ctx, metrics: Metrics ) {
 		guard( ( a: { tip: string; } ) => {
 			const c = ctx.session.client;
 			if ( !c ) return fail( "Not connected." );
-			if ( !ctx.copilot ) return fail( "The AI co-pilot is off (SRO_COPILOT=0)." );
-			const refused = ctx.copilot.showTip( a.tip, c.heldByPlayer );
+			const badge = ctx.keyPlay ?? ctx.copilot;
+			if ( !badge ) return fail( "The AI co-pilot is off (SRO_COPILOT=0)." );
+			const refused = badge.showTip( a.tip, c.heldByPlayer );
 			return refused ? fail( refused ) : ok( "Shown in the player's badge." );
 		} )
 	);

@@ -12,6 +12,7 @@ presentation set (assets/worker/install.ts).
 ===========================================================================
 */
 
+import { characterKeysView, keysCommand, keyServers } from "@/engine/foundation/session/character-keys";
 import { nativeHeadingYaw } from "@/engine/foundation/math/angles";
 import { createRuntimeErrors } from "./runtime-errors";
 import { createPresentationRandom } from "./random/random";
@@ -30,7 +31,7 @@ import { createCharacterPresentation } from "./characters/characters";
 import { creationProtectorFloor } from "@/engine/foundation/ui/character-create";
 import { createWorldStream } from "./world/world";
 import { createPresentation } from "./presentation/presentation";
-import type { SessionState } from "@/engine/contracts/session";
+import type { ServerRecord, SessionState } from "@/engine/contracts/session";
 import { createAssets } from "./assets/assets";
 import { createReleaseWatch, releaseNotice } from "./release/release-watch";
 import { createInput } from "./input/input";
@@ -163,6 +164,9 @@ export function startRuntime(
 		} );
 		const presentation = own( createPresentation() );
 		let sessionState: SessionState | null = null;
+		// Port-only (SRO_CHARACTER_KEYS): the session the keys panel last
+		// showed, and the servers where keys work.
+		let keysShown: SessionState | null = null, keyShards: readonly ServerRecord[] = [];
 		const assets = own( createAssets() );
 		const audio = own(
 			createAudio( assets, new URL( "/", import.meta.url ).href, random, Math.trunc( performance.now() ) >>> 0 )
@@ -1520,6 +1524,14 @@ export function startRuntime(
 				const copilotSlice = copilot.experimentalChange();
 				if ( copilotSlice ) simulation.session( { kind: "experimental-gameplay", value: copilotSlice } );
 				platform.presentCopilot( copilot.view() );
+				// Port-only (SRO_CHARACTER_KEYS): the keys panel.
+				if ( sessionState !== keysShown ) {
+					keysShown = sessionState;
+					keyShards = keyServers( keyShards, sessionState?.servers );
+					platform.presentCharacterKeys( characterKeysView( sessionState, keyShards ) );
+				}
+				const keysAction = platform.takeCharacterKeysAction();
+				if ( keysAction ) simulation.session( keysCommand( keysAction, apiBase ) );
 				markStage( "ui" );
 				renderer.setDamageText( characters.damageText() );
 				// Hidden maintenance still acknowledges every ordered publication, but

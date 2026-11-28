@@ -59,6 +59,7 @@ import type { Platform, ReleaseNotice } from "@/engine/contracts/runtime";
 import type { AssetProgress } from "@/engine/contracts/assets";
 import { loadingDetailText } from "@/engine/foundation/ui/loading-detail";
 import { createCopilotBadge } from "./copilot-badge";
+import { createKeysPanel } from "./keys-panel";
 
 // How often the loading detail line may change while only its rate moves.
 const LOADING_DETAIL_REFRESH_MS = 250;
@@ -449,6 +450,7 @@ export function createPlatform(
 	}, { signal: lifetime.signal } );
 	// Port-only, not native: the AI co-pilot badge (copilot-badge.ts).
 	const copilotBadge = createCopilotBadge( lifetime.signal );
+	const keysPanel = createKeysPanel( lifetime.signal );
 	const updateNotice = document.getElementById( "update-notice" );
 	const updateText = updateNotice?.querySelector( "span" );
 	const updateButton = updateNotice?.querySelector( "button" );
@@ -1116,6 +1118,17 @@ export function createPlatform(
 		},
 		takeCopilotAction() {
 			return copilotBadge.takeAction();
+		},
+		/*
+		================
+		presentCharacterKeys / takeCharacterKeysAction
+		================
+		*/
+		presentCharacterKeys( view ) {
+			keysPanel.present( view );
+		},
+		takeCharacterKeysAction() {
+			return keysPanel.takeAction();
 		},
 		/*
 		================

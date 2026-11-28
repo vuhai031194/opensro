@@ -42,6 +42,10 @@ type AccountRevocationClaims struct {
 	Epoch     uint64 `json:"epoch"`
 	Expires   int64  `json:"expires"`
 	Nonce     string `json:"nonce"`
+	// EndKeys also ends the account's character-key sessions (port-only,
+	// SRO_CHARACTER_KEYS): set for a blocked account. A plain revocation -
+	// a logout - ends only the account's own sessions.
+	EndKeys bool `json:"endKeys,omitempty"`
 }
 
 /*
@@ -58,6 +62,35 @@ func (signer *AgentSessionSigner) MintAccountRevocation(
 	epoch uint64,
 	now time.Time,
 ) (string, error) {
+	return signer.mintAccountRevocation(AccountRevocationClaims{ShardID: shardID, AccountID: accountID, Epoch: epoch}, now)
+}
+
+/*
+================
+MintAccountBlock
+
+A revocation that also ends the account's character-key sessions: the
+account may not play at all.
+================
+*/
+func (signer *AgentSessionSigner) MintAccountBlock(
+	shardID string,
+	accountID string,
+	epoch uint64,
+	now time.Time,
+) (string, error) {
+	return signer.mintAccountRevocation(AccountRevocationClaims{ShardID: shardID, AccountID: accountID, Epoch: epoch, EndKeys: true}, now)
+}
+
+/*
+================
+mintAccountRevocation
+
+Signs the notice, filling in the key, expiry and nonce.
+================
+*/
+func (signer *AgentSessionSigner) mintAccountRevocation(claims AccountRevocationClaims, now time.Time) (string, error) {
+	shardID, accountID, epoch := claims.ShardID, claims.AccountID, claims.Epoch
 	if !domain.AccountIDValid(accountID) {
 		return "", ErrAccountIDInvalid
 	}
@@ -75,14 +108,10 @@ func (signer *AgentSessionSigner) MintAccountRevocation(
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	payload, err := json.Marshal(AccountRevocationClaims{
-		KeyID:     ring.activeKeyID,
-		ShardID:   shardID,
-		AccountID: accountID,
-		Epoch:     epoch,
-		Expires:   now.Add(AccountRevocationLifetime).Unix(),
-		Nonce:     base64.RawURLEncoding.EncodeToString(nonce),
-	})
+	claims.KeyID = ring.activeKeyID
+	claims.Expires = now.Add(AccountRevocationLifetime).Unix()
+	claims.Nonce = base64.RawURLEncoding.EncodeToString(nonce)
+	payload, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
 	}

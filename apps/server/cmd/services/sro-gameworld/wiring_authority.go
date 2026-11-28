@@ -32,6 +32,7 @@ import (
 	"opensro.online/server/internal/game/world/simulation"
 	"opensro.online/server/internal/platform/readiness"
 	"opensro.online/server/internal/security/auth"
+	"opensro.online/server/internal/security/characterkey"
 	"opensro.online/server/internal/transport"
 )
 
@@ -416,6 +417,12 @@ func openAuthorityPlane(
 			row, ok := textdata.Skills.SkillByID(id)
 			return row.Group, ok
 		},
+	}
+	// Port-only, not native (SRO_CHARACTER_KEYS): replacing or revoking a
+	// key ends the sessions it admitted.
+	config.CharacterKeys = characterkey.Enabled()
+	config.KeyRevoked = func(_, characterName string, role characterkey.Role) {
+		ts.Hub.EvictGrant(grantRole(role), characterName)
 	}
 	config.CharacterInPlay = func(divisionID, characterName string) bool {
 		key := divisionID + ":" + strings.ToLower(characterName)

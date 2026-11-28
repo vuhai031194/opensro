@@ -33,6 +33,7 @@ import (
 	"opensro.online/server/internal/platform/logging"
 	"opensro.online/server/internal/platform/readiness"
 	"opensro.online/server/internal/security/auth"
+	"opensro.online/server/internal/security/characterkey"
 	"opensro.online/server/internal/security/workload"
 )
 
@@ -131,6 +132,7 @@ func main() {
 		MaintenanceGatePath:     strings.TrimSpace(os.Getenv(agentapi.EnvMaintenanceGate)),
 		ComingSoonShards:        agentapi.ComingSoonShardsFromEnv(),
 		AccountRegistration:     agentapi.AccountRegistrationFromEnv(),
+		CharacterKeys:           characterkey.Enabled(),
 		ControlIdentityVerifier: controlVerifier,
 		ControlNamespace:        nomadNamespace,
 		AllowedOrigins:          splitCSV(os.Getenv(envOrigins)),

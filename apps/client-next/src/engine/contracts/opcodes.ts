@@ -96,6 +96,19 @@ export const CROW_VISUAL_OPCODE = 0x3fbb;
 export const HUNTING_HOWL_OPCODE = 0x3fbd;
 export const BROOD_WIND_OPCODE = 0x3fbe;
 
+// Port-only transport control (server transport/mirror.go,
+// SRO_CHARACTER_KEYS): sessions sharing one character.
+export const MIRROR_ROLE_OPCODE = 0x0020;
+export const MIRROR_SYNC_OPCODE = 0x0021;
+export const MIRROR_PAUSE_OPCODE = 0x0022;
+export const MIRROR_STATUS_OPCODE = 0x0023;
+export const MIRROR_END_OPCODE = 0x0024;
+export const MIRROR_REFRESH_OPCODE = 0x0025;
+export const MIRROR_MOVE_MARK_OPCODE = 0x0026;
+// A follower's entry refused for now, in the EnterWorld result's code.
+export const MIRROR_NOBODY_PLAYING_CODE = 0x5301;
+export const MIRROR_VIEWERS_FULL_CODE = 0x5302;
+
 // 0x7xxx: client requests
 export const TC_PASS_BUFF_REQUEST_OPCODE = 0x700c;
 export const MOTION_STATE_REQUEST_OPCODE = 0x7017;

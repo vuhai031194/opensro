@@ -85,6 +85,7 @@ func (h *Hub) retireSession(s *Session, cause error) (bool, error) {
 	}
 	h.releaseAccountWorldOfLocked(s)
 	h.mu.Unlock()
+	h.mirrorSessionClosed(s)
 
 	h.metrics.sessClosed.Add(1)
 	category, _ := classifyClose(cause)

@@ -15,6 +15,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { potionCount, potionSlot } from "./actions";
 import type { HeadlessClient } from "./client";
 import type { Copilot } from "./copilot";
+import type { KeyPlay } from "./key-play";
 import type { WorldPoint } from "./geo";
 import { experienceToLevel, zoneName } from "./names";
 import type { Walks } from "./areas";
@@ -41,6 +42,8 @@ export interface Ctx {
 	watchUrl: string;
 	// The player's game window link (copilot.ts); null when it is off.
 	copilot: Copilot | null;
+	// Sharing a character played with its control key (key-play.ts).
+	keyPlay: KeyPlay | null;
 	// The shard's quest definitions (quests.ts), for the hunt's own errands.
 	readonly quests?: QuestCatalog;
 }

@@ -641,6 +641,7 @@ func (s *Session) sendSceneUnreliableKeyed(opcode uint16, key uint64, payload []
 	if conn != nil && conn.SupportsUnreliable() {
 		err := conn.WriteUnreliable(Frame{Opcode: opcode, Payload: payload})
 		if err == nil {
+			s.mirrorWritten(Frame{Opcode: opcode, Payload: payload}, false)
 			s.hub.metrics.datagramsOut.Add(1)
 			s.hub.metrics.datagramBytesOut.Add(uint64(2 + len(payload)))
 			return nil

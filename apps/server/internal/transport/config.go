@@ -134,6 +134,10 @@ type Config struct {
 	// character is refused with the already-connected answer. The
 	// composition sets it from SRO_BETA_MULTI_CHARACTER.
 	AccountMultiWorld bool
+	// Mirror lets sessions follow a character another session plays
+	// (port-only, mirror.go, SRO_CHARACTER_KEYS). nil is native: a second
+	// entry of a character replaces the first.
+	Mirror MirrorPolicy
 	// MaxPendingHandshakes caps connections concurrently waiting for HELLO.
 	// Excess connections are rejected immediately instead of consuming a
 	// goroutine for the full HelloTimeout. 0 takes the default.

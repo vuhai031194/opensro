@@ -112,6 +112,8 @@ export interface ClientConfig {
 	readonly account: string;
 	readonly password: string;
 	readonly serverId?: string;
+	// A character's control key (SRO_CHARACTER_KEY), instead of an account.
+	readonly key?: string;
 }
 
 export interface AiEvent {
@@ -626,9 +628,41 @@ export class HeadlessClient {
 		);
 	}
 
+	/*
+	================
+	signInWithKey
+
+	The control key names the character: the sign-in goes straight into the
+	world, as its player, or beside the owner when they are playing it.
+	================
+	*/
+	async signInWithKey( budgetMs = SIGN_IN_LIST_MS + SIGN_IN_LOGIN_MS ): Promise<string> {
+		const apiBase = `${this.config.origin.replace( /\/$/, "" )}/api`;
+		const until = Date.now() + budgetMs;
+		this.sessionCommand( { kind: "servers", apiBase } );
+		const servers = await this.waitFor(
+			() => this.session?.servers?.length ? this.session.servers : this.failIfFailed(),
+			Math.max( 1000, Math.min( SIGN_IN_LIST_MS, until - Date.now() ) ),
+			"the server list"
+		);
+		const server = pickServer( servers, this.config.serverId );
+		this.enteredAt = Date.now();
+		this.sessionCommand( { kind: "key-login", apiBase, key: this.config.key ?? "", serverId: server.id } );
+		await this.finishEntry();
+		const name = this.session?.character;
+		if ( !name ) throw new Error( "The key sign-in named no character" );
+		this.note( "connection", `Entered the world as ${name} with its control key` );
+		return name;
+	}
+
 	async enterWorld( characterName: string ): Promise<void> {
 		this.enteredAt = Date.now();
 		this.sessionCommand( { kind: "enter-world", character: characterName } );
+		await this.finishEntry();
+		this.note( "connection", `Entered the world as ${characterName}` );
+	}
+
+	private async finishEntry(): Promise<void> {
 		await this.waitFor( () => this.session?.phase === "world" || this.failIfFailed(), 90000, "world entry" );
 		await this.waitFor(
 			() => this.readyRevision >= 0 && this.localGid() ? true : undefined,
@@ -637,7 +671,6 @@ export class HeadlessClient {
 		);
 		await this.sleepUntil( () => false, 1500 );
 		this.lootArmed = true;
-		this.note( "connection", `Entered the world as ${characterName}` );
 	}
 
 	/*

@@ -48,6 +48,7 @@ import (
 	"opensro.online/server/internal/game/world/townarea"
 	"opensro.online/server/internal/platform/connjournal"
 	"opensro.online/server/internal/platform/economy"
+	"opensro.online/server/internal/security/characterkey"
 	"opensro.online/server/internal/transport"
 )
 
@@ -533,6 +534,10 @@ func publicRules() publicstats.RulesResponse {
 				Native: "The world map shows only your own position.",
 				Now:    "The world map also shows other players.",
 				Why:    "Helps testers find each other on a small shard."},
+			{Flag: characterkey.EnvEnabled, On: characterkey.Enabled(),
+				Native: "A second sign-in of a character replaces the first; there are no keys.",
+				Now:    "A character's owner can issue a control key (for a program that plays it) and a view code (to watch). The owner signing in beside the control key joins it instead of replacing it.",
+				Why:    "Owner decision (2026-11-28): AI players and people watching them."},
 			{Flag: transport.EnvAccountMultiWorld, On: transport.AccountMultiWorldEnabled(),
 				Native: "An account has one character in the world at a time; a second login is refused.",
 				Now:    "Each browser tab can play a different character of the same account at once.",

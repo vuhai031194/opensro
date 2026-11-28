@@ -72,6 +72,11 @@ type Session struct {
 	// HELLO admission (in-process tests).
 	account atomic.Pointer[string]
 
+	// grant is the character key of the admission, and mirror the session's
+	// part in sharing a character (mirror.go).
+	grant  atomic.Pointer[Grant]
+	mirror sessionMirror
+
 	// Dispatch spans the complete handler, including publication. Attach may
 	// replace the reader while an old handler still owns a committed result.
 	dispatchMu sync.Mutex
@@ -448,6 +453,7 @@ func (s *Session) SendUnreliable(opcode uint16, payload []byte) error {
 	if conn != nil && conn.SupportsUnreliable() {
 		err := conn.WriteUnreliable(Frame{Opcode: opcode, Payload: payload})
 		if err == nil {
+			s.mirrorWritten(Frame{Opcode: opcode, Payload: payload}, false)
 			s.hub.metrics.datagramsOut.Add(1)
 			s.hub.metrics.datagramBytesOut.Add(uint64(2 + len(payload)))
 			return nil
@@ -655,6 +661,9 @@ func (s *Session) detachGen(gen int, cause error) {
 	if conn != nil {
 		conn.Close("detached")
 	}
+	// A follower that dropped leaves at once (mirror.go): it enters again
+	// to follow anew, and a dropped owner must not keep the controls.
+	s.hub.followerDetached(s)
 	if condemned {
 		// closeSession takes s.mu via closeNow; never call it locked.
 		s.hub.closeSession(s, nil)

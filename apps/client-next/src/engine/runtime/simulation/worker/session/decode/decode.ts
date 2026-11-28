@@ -208,7 +208,8 @@ export function createSessionDecoder() {
 						isTest: boolean( v.isTest ),
 						operating: boolean( v.operating ),
 						comingSoon,
-						transportUrl: comingSoon && v.transportUrl === "" ? "" : string( v.transportUrl )
+						transportUrl: comingSoon && v.transportUrl === "" ? "" : string( v.transportUrl ),
+						...(v.characterKeys === true ? { characterKeys: true } : {})
 					} );
 				} )
 			);
@@ -226,6 +227,8 @@ export function createSessionDecoder() {
 			// native. The dock dresses by them exactly as the world does.
 			readonly jobSuitHidesArmor: boolean;
 			readonly moonlitThiefSuit: boolean;
+			// Port-only (SRO_CHARACTER_KEYS): the shard takes character keys.
+			readonly characterKeys: boolean;
 		} {
 			const v = object( value );
 			if (
@@ -243,7 +246,8 @@ export function createSessionDecoder() {
 					} )
 				),
 				jobSuitHidesArmor: v.jobSuitHidesArmor === undefined ? false : boolean( v.jobSuitHidesArmor ),
-				moonlitThiefSuit: v.moonlitThiefSuit === undefined ? false : boolean( v.moonlitThiefSuit )
+				moonlitThiefSuit: v.moonlitThiefSuit === undefined ? false : boolean( v.moonlitThiefSuit ),
+				characterKeys: v.characterKeys === true
 			} );
 		}
 	};

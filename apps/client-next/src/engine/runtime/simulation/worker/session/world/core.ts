@@ -608,6 +608,8 @@ the entry continues it like the one after a world transfer.
 		notice: gameplay.notice,
 		chatBlocks: gameplay.chatBlocks,
 		options: gameplay.options,
+		mirrorRole: ( following: boolean, shared: boolean ) => gameplay.mirrorRole( following, shared ),
+		moveMark: ( id: number ) => gameplay.moveMark( id ),
 		experimental( value: import("@/engine/foundation/ui/experimental-options").ExperimentalGameplay ) {
 			gameplay.experimental( value );
 			entities.sunDropMarker( value.sunDropMarker === true );

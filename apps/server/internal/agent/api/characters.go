@@ -153,6 +153,10 @@ func (api *API) handleCharacterList(w http.ResponseWriter, r *http.Request) {
 	if api.moonlitThiefSuit {
 		body["moonlitThiefSuit"] = true
 	}
+	// Port-only (SRO_CHARACTER_KEYS): the character list offers the keys.
+	if api.characterKeys {
+		body["characterKeys"] = true
+	}
 	writeCharacterRosterResponse(w, body)
 }
 

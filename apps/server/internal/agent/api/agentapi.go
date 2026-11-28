@@ -38,6 +38,7 @@ import (
 	"opensro.online/server/internal/platform/pacer"
 	"opensro.online/server/internal/platform/readiness"
 	"opensro.online/server/internal/security/auth"
+	"opensro.online/server/internal/security/characterkey"
 )
 
 // Env configuration (documented in the operator's deployment guide).
@@ -277,6 +278,12 @@ type Config struct {
 	// character exactly as the world does (#4128). False is native.
 	JobSuitHidesArmor bool
 	MoonlitThiefSuit  bool
+	// CharacterKeys turns on the control key and view code routes
+	// (character_keys.go). Port-only, not native; false is native.
+	CharacterKeys bool
+	// KeyRevoked ends the live sessions a character's key of the role
+	// admitted; nil in tests with no live sessions.
+	KeyRevoked func(divisionID, characterName string, role characterkey.Role)
 }
 
 // API serves the agent HTTP surface.
@@ -323,6 +330,9 @@ type API struct {
 	maintenanceMessage      bool
 	jobSuitHidesArmor       bool
 	moonlitThiefSuit        bool
+	characterKeys           bool
+	keyRevoked              func(divisionID, characterName string, role characterkey.Role)
+	keys                    keyBook
 
 	allowedOrigins map[string]struct{}
 	listener       httpLifecycle
@@ -404,6 +414,8 @@ func New(config Config) (*API, error) {
 		maintenanceMessage:      config.MaintenanceMessage,
 		jobSuitHidesArmor:       config.JobSuitHidesArmor,
 		moonlitThiefSuit:        config.MoonlitThiefSuit,
+		characterKeys:           config.CharacterKeys,
+		keyRevoked:              config.KeyRevoked,
 		allowedOrigins:          allowedOrigins,
 		revocations:             newAccountRevoker(),
 	}
@@ -582,6 +594,20 @@ func (api *API) Handler() http.Handler {
 		"/auth/transport-token",
 		api.requireRunning(
 			api.browserSession(http.HandlerFunc(api.handleTransportAdmissionToken)),
+		),
+	)
+	// Port-only, not native (character_keys.go): always routed so the
+	// client can ask; off answers DISABLED.
+	mux.Handle(
+		CharacterKeysPath,
+		api.requireRunning(
+			api.browserSession(http.HandlerFunc(api.handleCharacterKeys)),
+		),
+	)
+	mux.Handle(
+		KeyEntryPath,
+		api.requireRunning(
+			releaseprotocol.Require(http.HandlerFunc(api.handleKeyEntry)),
 		),
 	)
 	mux.HandleFunc("/marks/", api.handleGuildMark)

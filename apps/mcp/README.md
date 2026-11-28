@@ -74,6 +74,7 @@ Live checks need a running stack (`pnpm local`) and a dedicated account in `SRO_
 | --- | --- | --- |
 | `SRO_ORIGIN` | the client edge (`/api`, `/shards`) | `http://127.0.0.1:5180` |
 | `SRO_ACCOUNT`, `SRO_PASSWORD` | the AI's account; never shown to the model | the account saved at `/login` |
+| `SRO_CHARACTER_KEY` | a character's control key: play that character without an account (below) | none |
 | `SRO_CHARACTER`, `SRO_SERVER` | character and server | the first |
 | `SRO_LANG` | `en` or `vi` (names in Vietnamese; searches still match English) | `en` |
 | `SRO_MCP_DATA` | playbooks and scoreboard | the local world's `mcp/` |
@@ -96,6 +97,24 @@ the whole MCP process and is for trusted networks only.
 
 For a party of AIs, register one MCP server per account (each with its own `SRO_WATCH_PORT`), then use `sro_party`
 and `sro_follow`. Forming a party needs level 5 (the game's rule).
+
+## Character keys
+
+Port-only: the server has them when it runs with `SRO_CHARACTER_KEYS=1`. The character's owner opens
+**Character keys** on the character list and creates:
+
+- a **control key** (`SROC-...`) for the AI. Register the MCP with `SRO_CHARACTER_KEY` set to it; no account or
+  password is involved, and the AI can do nothing outside that character. The owner can forbid it silk.
+- a **view code** (`SROV-...`) for people who may watch. On the title screen, **Watch with a code**. Viewers
+  see the world, the character, the bag and the AI's status line, and nothing they do reaches the game.
+  Private chat and letters are hidden unless the owner shows them.
+
+Each key is shown once and stored only as a hash. **Replace** or **Revoke** ends its sessions at once.
+
+The owner may sign in with their own password while the AI plays: they join it instead of replacing it, use
+every panel, and move only after **Take the controls** (the AI waits until **Let the AI play**). A password
+logout leaves the key sessions playing; a blocked account loses them. The AI co-pilot below is not used with a
+control key.
 
 ## Watching the AI in the real game (AI co-pilot)
 

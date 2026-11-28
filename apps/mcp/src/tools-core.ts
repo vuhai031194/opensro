@@ -99,9 +99,10 @@ function newClient( ctx: Ctx ): HeadlessClient {
 	const { env } = ctx;
 	return new HeadlessClient( {
 		origin: env.SRO_ORIGIN ?? "http://127.0.0.1:5180",
-		account: env.SRO_ACCOUNT!,
-		password: env.SRO_PASSWORD!,
-		serverId: env.SRO_SERVER
+		account: env.SRO_ACCOUNT ?? "",
+		password: env.SRO_PASSWORD ?? "",
+		serverId: env.SRO_SERVER,
+		key: env.SRO_CHARACTER_KEY
 	} );
 }
 
@@ -151,6 +152,67 @@ async function joinWindow(
 	return undefined;
 }
 
+/*
+================
+signInWithRetries
+
+One sign-in on a fresh client, repeated while the server is starting or
+restarting, within the budget.
+================
+*/
+async function signInWithRetries<T>(
+	ctx: Ctx,
+	budgetMs: number,
+	signIn: ( client: HeadlessClient, budgetMs: number ) => Promise<T>
+): Promise<{ client: HeadlessClient; answer: T; }> {
+	for ( const started = Date.now();; ) {
+		const client = newClient( ctx );
+		ctx.session.client = client;
+		try {
+			return {
+				client,
+				answer: await signIn( client, Math.max( CONNECT_RETRY_MS, budgetMs - (Date.now() - started) ) )
+			};
+		} catch ( error ) {
+			const text = error instanceof Error ? error.message : String( error );
+			client.dispose();
+			ctx.session.client = null;
+			if ( !SERVER_RESTARTING.test( text ) ) throw error;
+			if ( Date.now() - started > budgetMs - CONNECT_RETRY_MS ) {
+				// Say how long it tried: three quick-looking failures were read
+				// as "fails at once" though each had retried for 36 s. A stack
+				// still booting answers the next call: no sro_wait between
+				// (playtest, 2026-11-27).
+				throw new Error(
+					`The game server is not taking logins right now (${text}; retried for ${
+						Math.round( (Date.now() - started) / 1000 )
+					} s): it is most likely starting or restarting, which takes one to a few minutes. Call sro_connect again at once: each call keeps trying for about ${
+						Math.round( CONNECT_BUDGET_MS / 1000 )
+					} s, so it is its own wait. Nothing is wrong with the character.`
+				);
+			}
+			await new Promise( resolve => setTimeout( resolve, CONNECT_RETRY_MS ) );
+		}
+	}
+}
+
+/*
+================
+connectWithKey
+================
+*/
+async function connectWithKey( ctx: Ctx ): Promise<{ client: HeadlessClient; runtime: Runtime; }> {
+	const signed = await signInWithRetries(
+		ctx,
+		CONNECT_BUDGET_MS,
+		( client, budget ) => client.signInWithKey( budget )
+	);
+	const runtime = newRuntime( ctx, signed.client, signed.answer );
+	ctx.session.runtime = runtime;
+	runtime.start();
+	return { client: signed.client, runtime };
+}
+
 export function registerCoreTools( ctx: Ctx ) {
 	const { server, env } = ctx;
 	let lastCursor = 0;
@@ -197,6 +259,24 @@ export function registerCoreTools( ctx: Ctx ) {
 					"The player's own game window holds the character right now. Wait with sro_wait: the AI plays on in that window once its co-pilot connects, or signs back in by itself when the window closes. Only if the player asks you to take it back, call sro_connect take_back=true."
 				);
 			}
+			// A control key plays its one character; no account is involved.
+			if ( env.SRO_CHARACTER_KEY ) {
+				currentRuntime?.stop();
+				current?.dispose();
+				ctx.session.runtime = null;
+				const entered = await connectWithKey( ctx );
+				lastCursor = entered.client.lastEventSeq();
+				const role = entered.client.session?.mirror?.role;
+				const how = entered.client.session?.keySession === "view" ?
+					"Watching the character with its view code: nothing you do reaches the game." :
+					`Entered the world with the character's control key.${
+						role === "cooperator" ?
+							"\nThe owner is playing it too: you move and fight until they take the controls." :
+							""
+					}`;
+				return ok( `${how}
+${statusText( entered.client, entered.runtime )}${loadedText( entered.runtime )}` );
+			}
 			if ( !hasAccount() || !env.SRO_ACCOUNT || !env.SRO_PASSWORD ) {
 				// No account yet (an installer registers the MCP without one): the
 				// player signs in on the watch page, so the password never passes
@@ -228,34 +308,9 @@ ${statusText( joined.client, joined.runtime )}${loadedText( joined.runtime )}`
 					);
 				}
 			}
-			let c: HeadlessClient, roster: Awaited<ReturnType<HeadlessClient["signIn"]>>;
-			for ( const started = Date.now();; ) {
-				c = newClient( ctx );
-				ctx.session.client = c;
-				try {
-					roster = await c.signIn( Math.max( CONNECT_RETRY_MS, signInBudget - (Date.now() - started) ) );
-					break;
-				} catch ( error ) {
-					const text = error instanceof Error ? error.message : String( error );
-					c.dispose();
-					ctx.session.client = null;
-					if ( !SERVER_RESTARTING.test( text ) ) throw error;
-					if ( Date.now() - started > signInBudget - CONNECT_RETRY_MS ) {
-						// Say how long it tried: three quick-looking failures were read
-						// as "fails at once" though each had retried for 36 s. A stack
-						// still booting answers the next call: no sro_wait between
-						// (playtest, 2026-11-27).
-						throw new Error(
-							`The game server is not taking logins right now (${text}; retried for ${
-								Math.round( (Date.now() - started) / 1000 )
-							} s): it is most likely starting or restarting, which takes one to a few minutes. Call sro_connect again at once: each call keeps trying for about ${
-								Math.round( CONNECT_BUDGET_MS / 1000 )
-							} s, so it is its own wait. Nothing is wrong with the character.`
-						);
-					}
-					await new Promise( resolve => setTimeout( resolve, CONNECT_RETRY_MS ) );
-				}
-			}
+			const signed = await signInWithRetries( ctx, signInBudget, ( client, budget ) => client.signIn( budget ) );
+			const c = signed.client;
+			let roster = signed.answer;
 			if ( !roster.length ) {
 				if ( !create_name ) {
 					return fail(

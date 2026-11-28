@@ -135,11 +135,13 @@ func TestCorePackageBoundaries(t *testing.T) {
 		modulePath + "/internal/domain":                 true,
 		modulePath + "/internal/domain/charactervitals": true,
 		modulePath + "/internal/security/auth":          true,
-		modulePath + "/internal/platform/readiness":     true,
-		modulePath + "/internal/platform/pacer":         true,
-		modulePath + "/internal/data/store":             true,
-		modulePath + "/internal/game/world/worldarea":   true,
-		modulePath + "/internal/releaseprotocol":        true,
+		// A leaf: the character keys the API issues and reads (port-only).
+		modulePath + "/internal/security/characterkey": true,
+		modulePath + "/internal/platform/readiness":    true,
+		modulePath + "/internal/platform/pacer":        true,
+		modulePath + "/internal/data/store":            true,
+		modulePath + "/internal/game/world/worldarea":  true,
+		modulePath + "/internal/releaseprotocol":       true,
 	}, true)
 	// The release protocol owns the browser wire contract versions; every
 	// owner imports it, so it imports nothing from the module.

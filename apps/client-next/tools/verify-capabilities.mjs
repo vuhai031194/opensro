@@ -124,6 +124,8 @@ export const rules = {
 	createElement: [
 		runtime + "platform/telemetry.ts",
 		runtime + "platform/market-button.ts",
+		// The character keys panel (port-only, SRO_CHARACTER_KEYS).
+		runtime + "platform/keys-panel.ts",
 		uiBridge,
 		runtime + "platform/ui/cursor.ts",
 		runtime + "platform/ui/drag-shield.ts",
@@ -218,6 +220,8 @@ export const rules = {
 		runtime + "platform/ui/touch-inspect.ts",
 		// The AI co-pilot badge's one button (Experimental, off by default).
 		runtime + "platform/copilot-badge.ts",
+		// The character keys panel's open button and key presses.
+		runtime + "platform/keys-panel.ts",
 		bugReport,
 		bugDialog,
 		bugTrimmer,

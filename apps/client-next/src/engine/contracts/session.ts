@@ -48,7 +48,56 @@ export interface BugReportResult {
 	readonly code?: string;
 	readonly retryAfter?: number;
 }
+// Port-only, not native (SRO_CHARACTER_KEYS): a character's control key
+// (for the program that plays it) and view code (for watching).
+export type CharacterKeyRole = "control" | "view";
+/** Signs in with a character key instead of an account. */
+export interface KeyLoginCommand {
+	readonly kind: "key-login";
+	readonly apiBase: string;
+	readonly key: string;
+	readonly serverId: string;
+}
+/** The owner managing one of their characters' keys, under their session. */
+export interface CharacterKeysCommand {
+	readonly kind: "character-keys";
+	readonly operationId: number;
+	readonly characterName: string;
+	readonly action: "status" | "issue" | "revoke" | "options";
+	readonly role?: CharacterKeyRole;
+	readonly spendSilk?: boolean;
+	readonly showPrivateChat?: boolean;
+}
+export interface CharacterKeysResult {
+	readonly operationId: number;
+	readonly ok: boolean;
+	readonly code?: string;
+	readonly characterName?: string;
+	readonly controlKey?: boolean;
+	readonly viewKey?: boolean;
+	readonly spendSilk?: boolean;
+	readonly showPrivateChat?: boolean;
+	/** The key just issued, shown to the owner once. */
+	readonly key?: string;
+}
+/** This session's part in a character another session plays or helps. */
+export type MirrorRole = "alone" | "shared" | "cooperator" | "viewer";
+export interface MirrorState {
+	readonly role: MirrorRole;
+	/** A co-operator holds the controls: the playing client waits. */
+	readonly paused: boolean;
+	/** The playing client's own status line. */
+	readonly status: string;
+	/** Following has not started: nobody plays, or the viewers are full. */
+	readonly waiting?: "nobody-playing" | "viewers-full";
+}
+export type MirrorCommand =
+	| { readonly kind: "mirror-pause"; readonly paused: boolean; }
+	| { readonly kind: "mirror-status"; readonly text: string; };
 export type SessionCommand =
+	| KeyLoginCommand
+	| CharacterKeysCommand
+	| MirrorCommand
 	| WorldExitCommand
 	| { readonly kind: "chat-blocks"; readonly value: readonly string[]; }
 	| {
@@ -134,6 +183,15 @@ export type SessionState = Readonly<{
 	characterOperation?: CharacterOperationResult;
 	/** The last filed bug report's answer, matched by operationId. */
 	bugReportResult?: BugReportResult;
+	/** Port-only (SRO_CHARACTER_KEYS): sharing a character. */
+	mirror?: MirrorState;
+	/** Signed in with a character key of this role, not an account. */
+	keySession?: CharacterKeyRole;
+	/** Why the last key sign-in, or its session, ended. */
+	keyError?: string;
+	/** The signed-in account's shard takes character keys. */
+	keysOffered?: boolean;
+	characterKeys?: CharacterKeysResult;
 	character?: string;
 	restoringWorld?: boolean;
 	entityCount?: number;
@@ -208,6 +266,8 @@ export interface ServerRecord {
 	// empty: it can be shown but never entered. Absent is false.
 	readonly comingSoon: boolean;
 	readonly transportUrl: string;
+	// Port-only, not native (SRO_CHARACTER_KEYS): character keys work here.
+	readonly characterKeys?: boolean;
 }
 // One worn or avatar item of a character-list row: native (RefItemID, plus).
 export interface CharacterItem {

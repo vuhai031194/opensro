@@ -278,6 +278,9 @@ export function createMovement(
 	// Simulation time of the last stepped pose; presentation extrapolates from it.
 	let poseAtMs = 0;
 	let nextId = 0, acknowledged = 0, error: string | null = null;
+	// Port-only (SRO_CHARACTER_KEYS): another session shares this character,
+	// and receipts for its moves arrive here too.
+	let shared = false;
 	let life: "alive" | "dead" = "alive";
 	// A server-driven walk started locally before its acknowledgement (a
 	// pickup run-up): where it leaves from and the goal the server will walk.
@@ -1380,6 +1383,15 @@ arrives and corrects to that point (0xB2F5).
 mode
 ================
 		*/
+		sharing( value: boolean ) {
+			shared = value;
+		},
+		// This client numbers its commands after another sender's newest: the
+		// server refuses an id at or below it, and older receipts are stale.
+		numberAfter( id: number ) {
+			nextId = Math.max( nextId, id );
+			acknowledged = Math.max( acknowledged, id );
+		},
 		mode( value: number, now = 0 ) {
 			advanceTo( now );
 			mode = value;
@@ -1988,7 +2000,15 @@ receive
 				record( receiptEvent );
 				return;
 			}
-			const command = pending.get( r.id );
+			let command = pending.get( r.id );
+			if ( !command && shared ) {
+				// The sharing session's move: applied as the newest command, and
+				// this client numbers its own after it.
+				const to = receiptWorld( r ).spawn;
+				command = { to, from: pose ?? to, sent: now };
+				pending.set( r.id, command );
+				nextId = Math.max( nextId, r.id );
+			}
 			if ( !command ) {
 				throw new Error( "Unsolicited movement receipt" );
 			}

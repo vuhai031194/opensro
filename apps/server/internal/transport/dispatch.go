@@ -74,8 +74,29 @@ func (h *Hub) dispatch(s *Session, f Frame) {
 			h.refuseEnterWorldAuth(s, denyCode, nil)
 			return
 		}
+		// A character key admits its own character only.
+		if grant := s.Grant(); grant.Role != GrantAccount && !strings.EqualFold(grant.Character, ew.CharName) {
+			h.refuseEnterWorldAuth(s, enterWorldUnauthorizedCode, nil)
+			return
+		}
 	}
 
+	if h.handleMirrorFrame(s, f) {
+		return
+	}
+
+	h.route(s, f)
+}
+
+/*
+================
+route
+
+Runs the opcode's handler for the session. The caller holds the session's
+dispatch lock.
+================
+*/
+func (h *Hub) route(s *Session, f Frame) {
 	fn := h.handlers.lookup(f.Opcode)
 	if fn == nil {
 		h.metrics.unhandledFrames.Add(1)

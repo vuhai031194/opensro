@@ -19,8 +19,10 @@ import (
 	"opensro.online/server/internal/config"
 	"opensro.online/server/internal/config/shardsettings"
 	"opensro.online/server/internal/data/store"
+	"opensro.online/server/internal/game/mirrorpolicy"
 	"opensro.online/server/internal/platform/logging"
 	"opensro.online/server/internal/platform/processguard"
+	"opensro.online/server/internal/security/characterkey"
 	"opensro.online/server/internal/transport"
 )
 
@@ -197,6 +199,12 @@ func gameWorldTransportServer(ownedShard shard.Definition) (*transport.Server, e
 	if transportConfig.AccountMultiWorld {
 		log.Infof("transport: several characters of one account may stand in the world (%s, port-only, not native)",
 			transport.EnvAccountMultiWorld)
+	}
+	// Port-only, not native (SRO_CHARACTER_KEYS): a view code, or the
+	// owner beside a control key, follows the playing session.
+	if characterkey.Enabled() {
+		transportConfig.Mirror = mirrorpolicy.Policy{}
+		log.Infof("transport: character keys on (%s, port-only, not native)", characterkey.EnvEnabled)
 	}
 	transportConfig.MaxSessions = ownedShard.Capacity
 	warnTransportCatalogMismatch(ownedShard, transportConfig)

@@ -440,6 +440,11 @@ func newGameWorldApplication(
 	authority.agentAPI.InstallAccountRevoker(func(accountID string) {
 		ts.Hub.EvictAccount(accountID)
 	})
+	// Port-only (SRO_CHARACTER_KEYS): a block also ends the account's key
+	// sessions.
+	authority.agentAPI.InstallAccountKeyRevoker(func(accountID string) {
+		ts.Hub.EvictAccountKeys(accountID)
+	})
 
 	controlAddr, err := controlListenAddress(ownedShard.ControlURL)
 	if err != nil {

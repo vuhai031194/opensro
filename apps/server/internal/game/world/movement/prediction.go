@@ -35,6 +35,12 @@ func (rt *Runtime) registerPredictedMovement(hub *transport.Hub) {
 	ledger := newPredictionLedger()
 	rt.predictLedger = ledger
 	hub.OnSessionClose(func(s *transport.Session, _ error) { ledger.forget(s.ID) })
+	// Port-only (transport/mirror.go): a co-operator's moves run as the
+	// playing session, so it numbers them after that session's newest.
+	hub.OnMirrorJoin(func(playing *transport.Session) []transport.Frame {
+		mark := binary.LittleEndian.AppendUint32(nil, ledger.highWater(playing.ID))
+		return []transport.Frame{{Opcode: transport.OpMirrorMoveMark, Payload: mark}}
+	})
 	hub.Handle(transport.OpPredictedMove, func(s *transport.Session, _ uint16, p []byte) {
 		if _, live := s.SceneRevision(); !live {
 			// Scene still loading: hold the command for scene-ready so

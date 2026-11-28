@@ -54,6 +54,7 @@ type accountRevoker struct {
 	revokedTickets map[[sha256.Size]byte]int64
 	seenNotices    map[string]int64
 	evictAccount   func(accountID string)
+	evictKeys      func(accountID string)
 }
 
 /*
@@ -188,6 +189,34 @@ func (api *API) InstallAccountRevoker(evict func(accountID string)) {
 
 /*
 ================
+InstallAccountKeyRevoker
+
+Port-only (character_keys.go): ends the live key sessions of a blocked
+account.
+================
+*/
+func (api *API) InstallAccountKeyRevoker(evict func(accountID string)) {
+	api.revocations.mu.Lock()
+	api.revocations.evictKeys = evict
+	api.revocations.mu.Unlock()
+}
+
+/*
+================
+endAccountKeys
+================
+*/
+func (api *API) endAccountKeys(accountID string) {
+	api.revocations.mu.RLock()
+	evict := api.revocations.evictKeys
+	api.revocations.mu.RUnlock()
+	if evict != nil {
+		evict(accountID)
+	}
+}
+
+/*
+================
 RevokeAccount
 
 Advances the minimum accepted session epoch for accountID on this shard,
@@ -230,6 +259,22 @@ func (api *API) RevokeAccount(accountID string, epoch uint64) {
 	if evict != nil {
 		evict(accountID)
 	}
+}
+
+/*
+================
+revokeTicket
+
+Refuses one unconsumed ticket from now until it expires.
+================
+*/
+func (api *API) revokeTicket(digest [sha256.Size]byte, expiry int64) {
+	if expiry <= api.now().Unix() {
+		return
+	}
+	api.revocations.mu.Lock()
+	api.revocations.revokedTickets[digest] = expiry
+	api.revocations.mu.Unlock()
 }
 
 /*
@@ -364,6 +409,10 @@ func (api *API) handleAccountRevoke(w http.ResponseWriter, r *http.Request) {
 	if !api.deliverRevocation(claims.KeyID+":"+claims.Nonce, claims.AccountID, claims.Epoch, claims.Expires, now) {
 		http.Error(w, "revocation replay capacity reached", http.StatusTooManyRequests)
 		return
+	}
+	// A replayed block ends nothing new: ending key sessions is idempotent.
+	if claims.EndKeys {
+		api.endAccountKeys(claims.AccountID)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

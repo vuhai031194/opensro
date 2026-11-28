@@ -22,6 +22,7 @@ import (
 	"opensro.online/server/internal/game/world/monster"
 	"opensro.online/server/internal/game/world/simulation"
 	"opensro.online/server/internal/security/auth"
+	"opensro.online/server/internal/security/characterkey"
 	"opensro.online/server/internal/transport"
 	"opensro.online/server/internal/transport/worldsession"
 )
@@ -400,6 +401,21 @@ func installEnterWorldVerifier(
 
 /*
 ================
+grantRole
+
+The transport's name for a character key's role. An unknown role only
+watches.
+================
+*/
+func grantRole(role characterkey.Role) transport.GrantRole {
+	if role == characterkey.RoleControl {
+		return transport.GrantControl
+	}
+	return transport.GrantView
+}
+
+/*
+================
 installTransportAdmissionVerifier
 ================
 */
@@ -440,10 +456,21 @@ func installTransportAdmissionVerifier(
 			}
 			return ledger.Consume(string(token))
 		}
-		return transport.AdmissionIdentity{
+		identity := transport.AdmissionIdentity{
 			AccountID: claims.AccountID,
 			ShardID:   claims.ShardID,
-		}, commit, nil
+		}
+		// A ticket bought with a character key carries its grant
+		// (port-only, agent/api character_keys.go).
+		if api != nil {
+			if grant, ok := api.TicketGrant(string(token)); ok {
+				identity.Grant = transport.Grant{
+					Role: grantRole(grant.Role), Character: grant.Character,
+					NoSilk: grant.NoSilk, ShowPrivateChat: grant.ShowPrivateChat,
+				}
+			}
+		}
+		return identity, commit, nil
 	})
 	log.Info("transport: authenticated HELLO verifier uses a process-local one-use key, consumed at WELCOME")
 	return nil
