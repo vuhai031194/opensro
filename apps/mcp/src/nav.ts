@@ -28,7 +28,13 @@ const POLL_MS = 250;
 // mover's "moving" flag is not trusted on its own: a walker pressed
 // against a wall or a crowd can report moving without going anywhere.
 const STALL_MS = 1500;
-const STUCK_MOVING_MS = 4000;
+// A walker that reports moving is given at least this long: a click's end
+// reaches the headless client up to about 5 s later, however short the
+// click, and 4 s read as a stall. The walker stood at the click's end a
+// second after it was called stuck, and the sidesteps that followed sent
+// it round the village chief's platform for minutes (playtest,
+// 2026-11-28).
+const STUCK_MOVING_MS = 8000;
 // Closer than this by a poll counts as progress (map units).
 const PROGRESS_STEP = 0.3;
 // A walker hit by a monster or brushing a crowd stops for a moment; it
@@ -61,6 +67,8 @@ const CLICK_TIME_MARGIN = 1.5;
 const CLICK_TIME_SLACK_MS = 1500;
 // Where a leg ends on an NPC, the click moves this far aside (map units).
 const NPC_NUDGES = [ 3, 4.5 ];
+// The eighth turns off the walker's side, nearest first.
+const NUDGE_TURNS = [ 0, 1, -1, 2, -2, 3, -3, 4 ] as const;
 // A click carries the mover at most 25 map units (measured on the live
 // server: every longer click stopped at exactly 250 region units), so a
 // leg is walked as clicks a little shorter than that.
@@ -259,7 +267,7 @@ export async function walkTo(
 		await c.sleepUntil( () => !npcOpen( c ), NPC_CLOSE_MS );
 	}
 	if ( !nav?.available() ) {
-		const blind = await walkBlind( c, goal, deadline );
+		const blind = await walkBlind( c, goal, deadline, abort );
 		return { ...blind, note: blind.note ?? "no route service: walked blind" };
 	}
 	let legs = 0, stalls = 0, plans = 0;
@@ -284,7 +292,7 @@ export async function walkTo(
 		trace( "plan", plan, "from", navPose( here.wire ), "to", to, "->", route.status, route.points );
 		if ( !route.ok || !route.points?.length ) {
 			if ( route.status === "no-geometry" || route.error ) {
-				const blind = await walkBlind( c, goal, deadline );
+				const blind = await walkBlind( c, goal, deadline, abort );
 				return {
 					...blind,
 					legs: legs + blind.legs,
@@ -554,9 +562,14 @@ clicks next to the guard instead of on him.
 function clickable( c: HeadlessClient, leg: WirePose ): WirePose {
 	if ( !npcRefusesWalk( leg, c.entities.values() ) ) return leg;
 	const at = toWorld( leg.regionId, leg.x, leg.z );
+	// The side the walker comes from is tried first: a fixed order put the
+	// click behind the village chief, where no walk led (playtest,
+	// 2026-11-28).
+	const from = c.localPosition()?.point;
+	const facing = from ? Math.atan2( from.y - at.y, from.x - at.x ) : 0;
 	for ( const radius of NPC_NUDGES ) {
-		for ( let step = 0; step < 8; step++ ) {
-			const a = (step * Math.PI) / 4;
+		for ( const turn of NUDGE_TURNS ) {
+			const a = facing + (turn * Math.PI) / 4;
 			const nudged = fromWorld( at.x + Math.cos( a ) * radius, at.y + Math.sin( a ) * radius, leg.y );
 			if ( !npcRefusesWalk( nudged, c.entities.values() ) ) {
 				trace( "nudged leg off an NPC", leg, "->", nudged );
@@ -570,10 +583,16 @@ function clickable( c: HeadlessClient, leg: WirePose ): WirePose {
 // ============================================================================
 // blind fallback
 
-async function stepTo( c: HeadlessClient, x: number, y: number, deadline: number ): Promise<number> {
+async function stepTo(
+	c: HeadlessClient,
+	x: number,
+	y: number,
+	deadline: number,
+	abort: () => boolean
+): Promise<number> {
 	const start = c.localPosition();
 	if ( !start ) return 0;
-	await walkSegments( c, fromWorld( x, y, start.height ), deadline );
+	await walkSegments( c, fromWorld( x, y, start.height ), deadline, null, abort );
 	const end = c.localPosition();
 	return end ? Math.hypot( end.point.x - start.point.x, end.point.y - start.point.y ) : 0;
 }
@@ -583,10 +602,16 @@ async function stepTo( c: HeadlessClient, x: number, y: number, deadline: number
 walkBlind
 
 Straight steps toward the goal; a blocked step tries detour headings
-around the obstacle (a simple "bug" walk).
+around the obstacle (a simple "bug" walk). It ends where it stands when the
+walk is cancelled: it can run for minutes.
 ================
 */
-async function walkBlind( c: HeadlessClient, goal: { x: number; y: number; }, deadline: number ): Promise<WalkResult> {
+async function walkBlind(
+	c: HeadlessClient,
+	goal: { x: number; y: number; },
+	deadline: number,
+	abort: () => boolean
+): Promise<WalkResult> {
 	let legs = 0, failedDetours = 0;
 	for ( ;; ) {
 		const here = c.localPosition();
@@ -594,13 +619,16 @@ async function walkBlind( c: HeadlessClient, goal: { x: number; y: number; }, de
 		const dx = goal.x - here.point.x, dy = goal.y - here.point.y, left = Math.hypot( dx, dy );
 		if ( left <= ARRIVE ) return { arrived: true, blocked: false, at: here.point, legs };
 		if ( Date.now() > deadline ) return { arrived: false, blocked: false, at: here.point, legs };
-		if ( c.isDead() ) return { arrived: false, blocked: false, at: here.point, legs, note: "dead" };
+		if ( abort() ) {
+			return { arrived: false, blocked: false, at: here.point, legs, note: c.isDead() ? "dead" : "cancelled" };
+		}
 		const reach = Math.min( STEP, left );
 		const moved = await stepTo(
 			c,
 			here.point.x + (dx / left) * reach,
 			here.point.y + (dy / left) * reach,
-			deadline
+			deadline,
+			abort
 		);
 		legs++;
 		if ( moved >= MIN_PROGRESS ) {
@@ -610,7 +638,7 @@ async function walkBlind( c: HeadlessClient, goal: { x: number; y: number; }, de
 		const heading = Math.atan2( dy, dx );
 		let escaped = false;
 		for ( const angle of DETOUR_ANGLES ) {
-			if ( Date.now() > deadline ) break;
+			if ( Date.now() > deadline || abort() ) break;
 			const a = heading + (angle * Math.PI) / 180;
 			const from = c.localPosition();
 			if ( !from ) break;
@@ -618,7 +646,8 @@ async function walkBlind( c: HeadlessClient, goal: { x: number; y: number; }, de
 				c,
 				from.point.x + Math.cos( a ) * DETOUR_STEP,
 				from.point.y + Math.sin( a ) * DETOUR_STEP,
-				deadline
+				deadline,
+				abort
 			);
 			legs++;
 			if ( got >= MIN_PROGRESS * 3 ) {
@@ -626,7 +655,7 @@ async function walkBlind( c: HeadlessClient, goal: { x: number; y: number; }, de
 				break;
 			}
 		}
-		if ( !escaped && ++failedDetours >= MAX_FAILED_DETOURS ) {
+		if ( !escaped && !abort() && ++failedDetours >= MAX_FAILED_DETOURS ) {
 			return { arrived: false, blocked: true, at: c.localPosition()?.point ?? here.point, legs };
 		}
 	}

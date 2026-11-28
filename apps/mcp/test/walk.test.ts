@@ -30,7 +30,7 @@ A client whose own position jumps at the end of each click, CLICK_REACH
 of the way to where the click aimed (or all of it when that is close).
 ================
 */
-function scriptedMover( start: { x: number; y: number; } ) {
+function scriptedMover( start: { x: number; y: number; }, clickMs = CLICK_MS ) {
 	let at = { ...start }, moving = false, clicks = 0;
 	const client = {
 		entities: new Map(),
@@ -54,7 +54,7 @@ function scriptedMover( start: { x: number; y: number; } ) {
 				at = { x: at.x + dx * share, y: at.y + dy * share };
 				moving = false;
 				client.gameplay.moving = moving;
-			}, CLICK_MS );
+			}, clickMs );
 			return clicks;
 		}
 	};
@@ -181,6 +181,16 @@ test("A cancelled walk stops at its next leg, and a walk closes an open NPC firs
 	assert.ok( sent.includes( "move" ) );
 });
 
+test("A walk without the route service stops once cancelled", async () => {
+	const { client, clicks } = scriptedMover( { x: 6300, y: 1140 } );
+	let cancelled = false;
+	setTimeout( () => (cancelled = true), 10 );
+	const stopped = await walkTo( client, null, { x: 6100, y: 1140 }, 30000, () => cancelled );
+	assert.equal( stopped.arrived, false );
+	assert.equal( stopped.note, "cancelled" );
+	assert.ok( clicks() <= 2, "no more clicks once cancelled" );
+});
+
 test("A hunt fights only with skills the worn weapon can use, else normal attacks", () => {
 	const SWORD = 2, SPEAR = 4, ANY = 0xff;
 	const row = ( id: number, level: number, kinds: [number, number] ) => ({
@@ -301,4 +311,23 @@ test("A walk to a spot an NPC stands on arrives beside it", async () => {
 	assert.equal( result.arrived, true, result.note ?? "arrived" );
 	assert.ok( Math.hypot( result.at.x - 6613, result.at.y - 1103 ) <= 6, "beside the NPC" );
 	assert.ok( clicks() <= 6, `no clicking on and on: ${clicks()}` );
+});
+
+test("A click whose end is told late is no stall: one plan, no sidestep", async () => {
+	const { client, clicks } = scriptedMover( { x: 6620, y: 1129 }, 6000 );
+	const { nav, routes } = oneLegRoutes();
+	const result = await walkTo( client, nav, { x: 6611, y: 1129 }, 40000 );
+	assert.equal( result.arrived, true, result.note ?? "arrived" );
+	assert.equal( routes(), 1 );
+	assert.ok( clicks() <= 3, "re-aimed once or twice, no sidestep: " + clicks() );
+});
+
+test("A spot beside an NPC is taken on the walker's side", async () => {
+	const { client } = scriptedMover( { x: 6613, y: 1112 } );
+	const npc = fromWorld( 6613, 1103, 0 );
+	(client.entities as Map<number, unknown>).set( 9, { gid: 9, tidWord: 0x244, ...npc } );
+	const { nav } = oneLegRoutes();
+	const result = await walkTo( client, nav, { x: 6613, y: 1103 }, 30000 );
+	assert.equal( result.arrived, true, result.note ?? "arrived" );
+	assert.ok( result.at.y > 1104, "north of the NPC, where it came from: " + result.at.y.toFixed( 1 ) );
 });
