@@ -27,6 +27,7 @@ import { createSimulation } from "@/engine/runtime/simulation/worker/simulation"
 import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
 import type { SystemNotice } from "@/engine/foundation/gameplay/system-notices";
 import { noticeText as formatNotice } from "@/engine/foundation/ui/notice-text";
+import { monsterMaximumHp } from "@/engine/foundation/ui/target-status";
 import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay";
 import type { EntityState, WorldEvent } from "@/engine/contracts/world";
 import type {
@@ -1175,7 +1176,11 @@ export class HeadlessClient {
 			if ( entity.gid === own ) continue;
 			const vitals = this.gameplay?.vitals?.find( v => v.gid === entity.gid );
 			const hp = this.dead.has( entity.gid ) ? 0 : this.hp.get( entity.gid ) ?? vitals?.hp;
-			const maxHp = entity.maxHp ?? vitals?.maxHp;
+			// A monster's grade multiplies the reference's maximum (a giant's by
+			// twenty): unmultiplied, a giant read as 100% through two minutes of
+			// fighting (playtest, 2026-11-28).
+			const maxHp = (entity.kind === "monster" ? monsterMaximumHp( entity ) : undefined) ??
+				entity.maxHp ?? vitals?.maxHp;
 			out.push( {
 				gid: entity.gid,
 				kind: entity.kind,

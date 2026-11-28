@@ -150,6 +150,7 @@ export function registerPlanTools( ctx: Ctx ) {
 			max_minutes?: number;
 		} ) => {
 			const { c, rt } = requireAlive( ctx );
+			if ( !a.resume ) rt.replaceWalk();
 			await rt.settleCancelled( CANCEL_WAIT_MS );
 			if ( rt.task ) {
 				return fail(

@@ -90,6 +90,9 @@ benchmark: tools/live/grind.mjs
 - You died twice here in 30 minutes (sro-recovery).
 - Other players crowd the area for more than 5 minutes.
 
+It also leaves an area whose EXP fell under half of what it gave ("EXP here fell to N a minute from M"),
+and after a walk to an area fails, `sro_hunt_start resume=true` goes back to the area hunted before.
+
 The hunt also leaves an outgrown area by itself: when its monsters average 3 or more levels below you
 it notes "Monsters here average level M, you are level L: moving the hunt to ..." and walks there. Let it,
 and do not move it back. It stays while a running quest's monsters are there, with `targets` named, or

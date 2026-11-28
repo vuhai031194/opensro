@@ -795,9 +795,31 @@ export function planBuild(
 	for ( const row of passives ) {
 		if ( row.spCost <= sp - reserve ) learn( row );
 	}
+
+	// A pile of SP the build's skills do not take: the other masteries rise to
+	// the cap too, each level adding one percent to their skills' damage
+	// (combat masteryEnhancement). A level-21 archer held 9,700 SP with Fire
+	// one level under the cap (playtest, 2026-11-28).
+	for ( const id of build.masteries.slice( 1 ) ) {
+		for ( let guard = 0; guard < 200; guard++ ) {
+			const now = levels.get( id ) ?? 0;
+			if ( now >= cap ) break;
+			const rule = masteryRule( id, now );
+			if ( rule.reason || sp - reserve - rule.cost < SPARE_SP ) break;
+			sp -= rule.cost;
+			levels.set( id, now + 1 );
+			steps.push( { kind: "mastery", id, toLevel: now + 1, cost: rule.cost } );
+			learnFirstLines( reserve );
+			for ( const row of upgrades() ) {
+				if ( row.spCost <= sp - reserve ) learn( row );
+			}
+		}
+	}
 	return steps;
 }
 
+// SP left over beyond this raises the other masteries to the cap.
+const SPARE_SP = 1000;
 // Enough SP for any plan: the "what is the SP saved for" plan never runs out.
 const PLAN_SP_UNLIMITED = 1e9;
 // The highest character level the held-gap search looks at.

@@ -484,6 +484,13 @@ const SPOT_BETTER = 1.5;
 // The outgrown-area check (areaTick), and the least time between two moves.
 const AREA_CHECK_MS = 3 * 60000;
 const AREA_MOVE_GAP_MS = 15 * 60000;
+// A fading area (fadedArea): the rate over this many one-minute samples,
+// under this share of the best; centres this close are one area.
+const RATE_SAMPLES = 5;
+const FADED_SHARE = 0.45;
+const SAME_AREA = 40;
+// The task that walks a hunt to its area (startHunt).
+const WALK_TASK = "walk to the hunting area";
 // A walk from the field this many times the walk from town goes by town.
 const DETOUR_WORTH_RECALL = 1.5;
 const FOLLOW_GAP_MS = 1200;
@@ -601,6 +608,17 @@ interface FarmCounters {
 	readonly levelKills: number;
 }
 
+// One farm-spot sample's part of the area rate (noteAreaRate).
+interface AreaSample {
+	readonly minutes: number;
+	readonly exp: number;
+}
+
+function sampleRate( samples: readonly AreaSample[] ): number {
+	const minutes = samples.reduce( ( sum, s ) => sum + s.minutes, 0 );
+	return minutes > 0 ? samples.reduce( ( sum, s ) => sum + s.exp, 0 ) / minutes : 0;
+}
+
 /*
 ================
 workingPlan
@@ -678,6 +696,10 @@ export class Runtime {
 	private areaCheckAt = 0;
 	private areaSearching = false;
 	private areaMovedAt = 0;
+	// The last plan actually hunted: where a failed walk's resume goes.
+	private hunted: HuntPlan | undefined;
+	// The EXP samples of the area hunted now (noteAreaRate).
+	private areaRate: { x: number; y: number; samples: AreaSample[]; best: number; } | undefined;
 	private readonly questDuty: QuestDuty;
 	// When the premium package may be tried again (ensurePremium).
 	private premiumRetryAt = 0;
@@ -979,7 +1001,7 @@ export class Runtime {
 			this.save();
 			const stock = this.leaveTownStock();
 			this.runTask(
-				stock ? "stock up on potions, then walk to the hunting area" : "walk to the hunting area",
+				stock ? `stock up on potions, then ${WALK_TASK}` : WALK_TASK,
 				async () => {
 					// Short of potions is no reason to stay in town: say so and go.
 					if ( stock ) {
@@ -1063,6 +1085,7 @@ export class Runtime {
 		// 2026-11-27: a radius-15 fight became the saved hunt, and the
 		// character patrolled that empty ring after the next errand).
 		this.lastPlan = returnTo ?? plan;
+		if ( !returnTo ) this.hunted = plan;
 		this.follow = null;
 		this.save();
 		if ( returnTo ) return;
@@ -1219,6 +1242,7 @@ export class Runtime {
 	*/
 	runTask( name: string, work: () => Promise<string>, resumeHunt = true, after: HuntPlan | null = null ): boolean {
 		if ( this.task ) return false;
+		const walkTask = name.endsWith( WALK_TASK );
 		const plan = after ?? (resumeHunt && this.hunt ? workingPlan( this.hunt ) : null);
 		this.hunt = null;
 		this.task = { name, startedAt: Date.now(), plan };
@@ -1248,10 +1272,19 @@ export class Runtime {
 				if ( this.taskAborted ) {
 					// Cancelled: the character stays where the walk stopped.
 				} else if ( failed && plan ) {
-					this.lastPlan = plan;
+					// A walk that failed is not tried again by resume: resume goes
+					// to the area hunted before (playtest, 2026-11-28: the same
+					// failing walk started again).
+					const before = walkTask ? this.hunted : undefined;
+					this.lastPlan = before ?? plan;
+					this.save();
 					this.client.note(
 						"hunt-stopped",
-						`${name} failed, so the hunt waits here: fix it, then sro_hunt_start resume=true`
+						before && before !== plan ?
+							`${name} failed, so the hunt waits here: sro_hunt_start resume=true goes back to ${
+								fmtPoint( before.center )
+							}, or start another area` :
+							`${name} failed, so the hunt waits here: fix it, then sro_hunt_start resume=true`
 					);
 				} else if ( plan && this.holds.size ) this.resumePlan = plan;
 				else if ( plan && this.defendPending ) {
@@ -1415,6 +1448,18 @@ export class Runtime {
 			false,
 			plan
 		);
+	}
+
+	/*
+	================
+	replaceWalk
+
+	A new plan takes the place of a walk to a hunting area: cancel it (it
+	was refused as busy until sro_hunt_stop, playtest 2026-11-28).
+	================
+	*/
+	replaceWalk(): boolean {
+		return !!this.task?.name.endsWith( WALK_TASK ) && this.cancelTask( "a new hunting plan" );
 	}
 
 	/*
@@ -3448,7 +3493,39 @@ export class Runtime {
 	private areaTick( h: HuntState, now: number, level: number ) {
 		if ( h.returnTo || this.task || this.questing || this.held() || now < this.areaCheckAt ) return;
 		this.areaCheckAt = now + AREA_CHECK_MS;
-		void this.leaveArea( h, level );
+		void this.leaveArea( h, level, this.fadedArea( h.plan.center ) );
+	}
+
+	/*
+	================
+	noteAreaRate / fadedArea
+
+	The EXP a minute of the last RATE_SAMPLES farm-spot samples at one
+	centre, against the best it gave since the hunt came there. Fallen under
+	FADED_SHARE of that best, the area is thinning even while there is
+	always some target: 1171 EXP a minute fell to 368 with no move
+	(playtest, 2026-11-28).
+	================
+	*/
+	private noteAreaRate( center: WorldPoint, minutes: number, exp: number ) {
+		const r = this.areaRate;
+		if ( !r || Math.hypot( r.x - center.x, r.y - center.y ) > SAME_AREA ) {
+			this.areaRate = { x: center.x, y: center.y, samples: [ { minutes, exp } ], best: 0 };
+			return;
+		}
+		r.samples = [ ...r.samples, { minutes, exp } ].slice( -RATE_SAMPLES );
+		if ( r.samples.length === RATE_SAMPLES ) r.best = Math.max( r.best, sampleRate( r.samples ) );
+	}
+
+	private fadedArea( center: WorldPoint ): string | undefined {
+		const r = this.areaRate;
+		if ( !r || r.samples.length < RATE_SAMPLES || Math.hypot( r.x - center.x, r.y - center.y ) > SAME_AREA ) {
+			return undefined;
+		}
+		const rate = sampleRate( r.samples );
+		return rate < r.best * FADED_SHARE ?
+			`EXP here fell to ${Math.round( rate )} a minute from ${Math.round( r.best )}` :
+			undefined;
 	}
 
 	/*
@@ -3544,6 +3621,7 @@ export class Runtime {
 		const from = h.spotFrom, to = this.farmCounters( now );
 		h.spotFrom = to;
 		if ( !level ) return;
+		this.noteAreaRate( h.plan.center, (to.at - from.at) / 60000, to.exp - from.exp );
 		this.spots = recordSpot( this.spots, {
 			x: h.plan.center.x,
 			y: h.plan.center.y,

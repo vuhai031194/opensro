@@ -337,6 +337,22 @@ test("From level 9 every mastery stays at least 5 levels below the character (ow
 	assert.deepEqual( raises( 15, 10, 1, [ row( 40, MASTERY.fire, 11, 1, "attack", 2 ) ] ), [] );
 });
 
+test("A pile of spare SP raises the other masteries to the cap", () => {
+	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "str" as const };
+	const state = {
+		level: 21,
+		skillPoints: 1100,
+		statPoints: 0,
+		masteries: [ { id: MASTERY.pacheon, level: 19 }, { id: MASTERY.fire, level: 14 } ]
+	};
+	const rule = () => ({ cost: 40 });
+	assert.deepEqual( planBuild( build, state, [], rule ), [
+		{ kind: "mastery", id: MASTERY.fire, toLevel: 15, cost: 40 },
+		{ kind: "mastery", id: MASTERY.fire, toLevel: 16, cost: 40 }
+	] );
+	assert.deepEqual( planBuild( build, { ...state, skillPoints: 900 }, [], rule ), [], "not spare" );
+});
+
 test("A mastery the gap holds keeps no SP back, and the plan says what the SP waits for", () => {
 	// The playtest case: level 19, Pacheon 18 (raised before the gap rule), 41 SP. The reserve held 41 SP for
 	// Pacheon 19, which the gap allows only at level 24, so the 41-SP upgrade waited forever.
