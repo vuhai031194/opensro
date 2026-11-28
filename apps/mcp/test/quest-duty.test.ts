@@ -9,7 +9,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { QuestRecord } from "@/engine/contracts/gameplay";
 import { toWorld } from "../src/geo";
-import { questHunt, questPlan, type QuestFacts, type QuestWorld, rewardPicks } from "../src/quest-duty";
+import {
+	nextStage,
+	questHunt,
+	questPlan,
+	type QuestFacts,
+	type QuestWorld,
+	reachablePlan,
+	rewardPicks
+} from "../src/quest-duty";
 import { loadQuestCatalog, type QuestDef, QuestCatalog } from "../src/quests";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +35,9 @@ const FACTS: QuestFacts = {
 		{ refObjId: 3, name: "bandit", nameKey: "b", level: 10, points: [ { regionId: REGION, x: 900, z: 0 } ] }
 	],
 	refForCodename: code => ({ TIGER: 1, GHOST: 2, BANDIT: 3 })[code as "TIGER"],
+	codenameForRef: ref => ref === 77 ? "NPC" : ref === 78 ? "ACROSS" : undefined,
+	towns: [ AT( 0, 0 ) ],
+	counting: r => r.contents.some( x => x.description.includes( "%d" ) ),
 	npcAt: code => code === "FAR_NPC" ? AT( 90000, 0 ) : AT( 10, 10 )
 };
 
@@ -72,6 +83,7 @@ function world( over: Partial<QuestWorld> = {} ): QuestWorld {
 		from: HERE,
 		center: AT( 5000, 0 ),
 		skip: new Set(),
+		inTown: true,
 		...over
 	};
 }
@@ -113,6 +125,64 @@ test("Finished quests are handed in, a talk stage is visited, a running hunt que
 	// A refused quest is left alone.
 	const skipped = questPlan( world( { records: [ record( 2, 2 ) ], skip: new Set( [ 2 ] ) } ), false );
 	assert.deepEqual( skipped.handIn, [] );
+});
+
+test("From the field no trip for an unpaid stage or a stage still counting", () => {
+	const quests = [ quest( 5, { exp: 0, gold: 0, objectives: [ { kind: 0, end: "NPC" } ] } ), quest( 1, {} ) ];
+	const w = world( { cat: new QuestCatalog( quests ), records: [ record( 5, 1, [ 77 ] ) ] } );
+	assert.deepEqual( questPlan( w, false ).visit.map( r => r.refId ), [ 5 ] );
+	assert.deepEqual( questPlan( { ...w, inTown: false }, false ).visit, [] );
+	const counting = { ...record( 5, 1, [ 77 ] ) };
+	counting.contents = [ { ...counting.contents[0]!, description: "Hunt 30 (%d)" } ];
+	assert.deepEqual( questPlan( { ...w, records: [ counting ] }, false ).visit, [] );
+});
+
+test("A collect quest filled by any monster is hunted, not visited", () => {
+	const q = quest( 7, {
+		objectives: [ { kind: 1, collect: "H", collectCount: 10, drop: { item: "H", any: true, chance: 5 } } ]
+	} );
+	const w = world( { cat: new QuestCatalog( [ q ] ) } );
+	assert.deepEqual( questPlan( w, true ).take.map( t => t.id ), [ 7 ] );
+	const running = questPlan( { ...w, records: [ record( 7, 1, [ 77 ] ) ] }, false );
+	assert.deepEqual( running.visit, [] );
+	assert.equal( running.area, undefined );
+});
+
+test("A lone NPC far from town is not visited for a new quest", () => {
+	const facts: QuestFacts = { ...FACTS, npcAt: code => code === "ACROSS" ? AT( 20000, 0 ) : AT( 10, 10 ) };
+	const quests = [ quest( 5, { start: "ACROSS", end: "ACROSS", objectives: [ { kind: 0, end: "ACROSS" } ] } ) ];
+	assert.deepEqual( questPlan( world( { cat: new QuestCatalog( quests ), facts } ), true ).take, [] );
+});
+
+test("A running quest whose NPC no walk reaches is left out", async () => {
+	// The NPC across the river is far from town and not walkable.
+	const facts: QuestFacts = { ...FACTS, npcAt: code => code === "ACROSS" ? AT( -20000, 0 ) : AT( 10, 10 ) };
+	const quests = [ quest( 5, { objectives: [ { kind: 0, end: "ACROSS" } ] } ), quest( 1, {} ) ];
+	const { plan, unreached } = await reachablePlan(
+		world( {
+			cat: new QuestCatalog( quests ),
+			facts,
+			records: [ record( 5, 1, [ 78 ] ) ],
+			who: { level: 10, country: 0, active: new Set( [ 5 ] ), completed: new Set() }
+		} ),
+		true,
+		async () => false
+	);
+	assert.deepEqual( unreached, [ 5 ] );
+	assert.deepEqual( plan.visit, [] );
+	assert.deepEqual( plan.take.map( q => q.id ), [ 1 ], "town NPCs need no route check" );
+});
+
+test("A talk stage naming another town NPC is followed at once", () => {
+	const quests = [ quest( 5, { objectives: [ { kind: 0, end: "NPC" } ] } ) ];
+	const w = world( { cat: new QuestCatalog( quests ) } );
+	const was = record( 5, 1, [ 99 ] ), now = record( 5, 1, [ 77 ] );
+	assert.equal( nextStage( w, was, [ now ] ), now );
+	assert.equal( nextStage( w, now, [ now ] ), undefined, "unchanged" );
+	assert.equal( nextStage( w, was, [] ), undefined, "finished" );
+	const filled = record( 5, 2, [ 77 ] );
+	assert.equal( nextStage( w, now, [ filled ] ), filled, "the talk made the reward ready" );
+	assert.equal( nextStage( w, filled, [ filled ] ), undefined, "asked once" );
 });
 
 test("A quest hunt moves the centre and takes champions only when asked", () => {

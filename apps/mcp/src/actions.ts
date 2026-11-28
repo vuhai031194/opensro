@@ -68,6 +68,7 @@ const SHOP_SENT_MS = 1500;
 // items.return-scroll) beats the walk, and a town has every service. The
 // Thief Den scroll goes elsewhere and is never read for this.
 const RECALL_WALK = 600;
+const TOWN_RADIUS = 300;
 // The mall's Instant Return Scroll (ITEM_MALL_RETURN_SCROLL_HIGH_SPEED, 3
 // silk) is a return scroll too, and the quickest: read first.
 const RETURN_SCROLL = /^(ITEM_ETC_SCROLL_RETURN_(0\d|NEWBIE_\d+)|ITEM_MALL_RETURN_SCROLL_HIGH_SPEED)$/;
@@ -273,7 +274,10 @@ export async function goToNpc(
 		let place = nearestPlace( c, query.name );
 		if ( !place ) throw new Error( `No NPC named "${query.name}" is known.` );
 		const here = c.localPosition()?.point;
-		if ( here && distance( here, place.at ) > RECALL_WALK && await recallToTown( c ) ) {
+		// Not from inside a town: the scroll lands where the character
+		// already is, and a quest errand read one before every far NPC
+		// (playtest, 2026-11-28).
+		if ( here && distance( here, place.at ) > RECALL_WALK && !inTown( c ) && await recallToTown( c ) ) {
 			place = nearestPlace( c, query.name ) ?? place;
 			npc = findNpc( c, undefined, query.name );
 		}
@@ -374,6 +378,31 @@ function shortOf( from: WorldPoint, to: { x: number; y: number; }, reach: number
 	if ( d <= reach ) return { x: from.x, y: from.y };
 	const k = (d - reach) / d;
 	return { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k };
+}
+
+/*
+================
+inTown
+
+Within TOWN_RADIUS of a Blacksmith: the whole of a walled town.
+================
+*/
+export function inTown( c: HeadlessClient ): boolean {
+	const here = c.localPosition()?.point, smith = nearestPlace( c, "Blacksmith" );
+	return !!here && !!smith && distance( here, smith.at ) <= TOWN_RADIUS;
+}
+
+/*
+================
+walkOrigin
+
+Where a walk to a hunting area starts from: here when in town, else the
+town last stood in (a return scroll and a walk back start there).
+================
+*/
+export function walkOrigin( c: HeadlessClient, home: WorldPoint | undefined ): WorldPoint | undefined {
+	const here = c.localPosition()?.point;
+	return inTown( c ) ? here : home ?? here;
 }
 
 /*

@@ -142,7 +142,7 @@ const DEFAULT_ABOVE = 2;
 const DEFAULT_LIMIT = 5;
 // Walking is about 5 map units a second: 400 units is well over a minute
 // each way, which the score weighs against a denser area farther out.
-const DISTANCE_SCALE = 400;
+export const DISTANCE_SCALE = 400;
 // Spawn points within this of a group's seed hunt as one area. Outdoor
 // nests lie 50-150 units apart, so a fixed grid cut most fields into
 // cells of one or two points (the VSRO atlas around Jangan at level 5:

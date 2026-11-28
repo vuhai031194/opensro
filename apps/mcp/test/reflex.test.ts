@@ -27,6 +27,7 @@ const TICK_MS = 300;
 const PLAN = {
 	center: { x: 6543, y: 1513, dungeon: false },
 	radius: 60,
+	targets: [],
 	skills: [],
 	buffs: [],
 	loot: false
@@ -592,10 +593,10 @@ test("A thin area widens the search step by step, and steps back when busy", () 
 		run( 60000 );
 		assert.equal( h.reach, 100, "two more steps, capped" );
 		// The window ends still thin at the widest, no farm spot remembered:
-		// the model is told once to choose another area.
+		// said once, and another area is looked for.
 		run( 30000 );
 		assert.equal( notes.filter( n => /stays thin even at radius 100/.test( n.words ) ).length, 1 );
-		assert.ok( notes.some( n => /choose another area for level 10/.test( n.words ) ) );
+		assert.ok( notes.some( n => /looking for another area a walk reaches/.test( n.words ) ) );
 		// A busy window (a target all along) steps back towards the plan's.
 		h.idleSince = 0;
 		h.target = 9;
@@ -1071,6 +1072,32 @@ test("Thin even at the widest, the hunt moves to a better farm spot it remembers
 		assert.equal( runtime.lastPlan?.radius, 70 );
 		assert.match( runtime.task?.name ?? "", /walk to the hunting area/ );
 		runtime.cancelTask( "test over" );
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+test("A plan that says stay keeps its thin area and tells the model", () => {
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const { runtime, notes } = scriptedCharacter();
+		const inner = runtime as unknown as {
+			spots: object[];
+			hunt: { idleSince: number; };
+			widenTick( h: object, now: number, level: number ): boolean;
+		};
+		inner.spots = [
+			{ x: 7140, y: 1510, radius: 70, level: 10, minutes: 20, kills: 100, deaths: 0, exp: 9000, seenAt: "x" }
+		];
+		runtime.startHunt( { ...PLAN, radius: 100, stay: true }, false );
+		const h = inner.hunt;
+		h.idleSince = Date.now();
+		for ( let t = 0; t < 121000 / TICK_MS; t++ ) {
+			mock.timers.tick( TICK_MS );
+			assert.equal( inner.widenTick( h, Date.now(), 10 ), false );
+		}
+		assert.ok( notes.some( n => /choose another area for level 10/.test( n.words ) ) );
+		runtime.stopHunt( "test over" );
 	} finally {
 		mock.timers.reset();
 	}

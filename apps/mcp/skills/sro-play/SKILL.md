@@ -24,7 +24,12 @@ real game window (AI co-pilot) and may take the controls at any time.
 Resuming a character that was hunting: when the `sro_connect` status offers the "last hunt plan
 (sro_hunt_start resume=true)", shows potions and a pet out, and no death or full bag, start that hunt
 first with `sro_hunt_start resume=true` and do steps 1-6 below during the first `sro_wait` windows: the
-hunt plays while you read. Then check the area against the level window (sro-leveling).
+hunt plays while you read. Then check the area against the level window (sro-leveling): the hunt moves
+itself off an outgrown area, so read its "moving the hunt to" note before moving it yourself.
+
+The hunt does quests by itself, often before it leaves town: "Quest step: ..." events and the status
+"quests" mean it is working, for several minutes at times. Wait with `sro_wait`; never stop it to walk or
+hunt by hand (a long walk with no fight is normal).
 
 1. `sro_connect` (it already returns the status), then `sro_inventory`. "Joined the player's game window"
    means the player is watching and kept their window: play on as usual.
@@ -149,7 +154,8 @@ potions or arrows:
   `Played: signed in from another window` means the player signed in to watch or play. Never `sro_connect`
   then: it takes the character out of their window. `sro_wait` (60 s at a time, no other tools) until the
   window's co-pilot connects (you play on in that window) or the window closes (the AI signs back in by
-  itself after about 15 s). Take the character back only when the player says so
+  itself after about 15 s, trying again while a restarting server refuses; only when it says it could
+  not sign back in, call `sro_connect`). Take the character back only when the player says so
   (`sro_connect take_back=true`; without it `sro_connect` refuses while their window holds the character).
 - `sro_copilot` gives the pairing code if the player asks how to watch.
 

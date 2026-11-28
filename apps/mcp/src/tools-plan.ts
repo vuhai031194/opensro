@@ -31,6 +31,8 @@ const RANKS = [
 const SCOREBOARD_ROWS = 10;
 // The server's party formation check: a proposer below this level cannot form.
 const PARTY_FORM_LEVEL = 5;
+// A cancelled errand gets this long to end before a new hunt is refused.
+const CANCEL_WAIT_MS = 20000;
 
 const condition = z.object( {
 	hp_below: z.number().min( 0 ).max( 100 ).optional().describe( "HP percent below" ),
@@ -122,11 +124,14 @@ export function registerPlanTools( ctx: Ctx ) {
 					"Monster ranks allowed besides ordinary ones"
 				),
 				avoid_contested: z.boolean().default( true ).describe( "Leave monsters another player is fighting" ),
+				stay: z.boolean().default( false ).describe(
+					"Keep to this area even when its monsters fall 3 levels below you or it stays thin. By default the hunt then moves itself to a better area a walk reaches (never while targets are named)"
+				),
 				stop_at_level: z.number().int().optional(),
 				max_minutes: z.number().positive().optional()
 			}
 		},
-		guard( ( a: {
+		guard( async ( a: {
 			resume: boolean;
 			radius: number;
 			center_x?: number;
@@ -140,10 +145,12 @@ export function registerPlanTools( ctx: Ctx ) {
 			max_level_above: number;
 			ranks: string[];
 			avoid_contested: boolean;
+			stay: boolean;
 			stop_at_level?: number;
 			max_minutes?: number;
 		} ) => {
 			const { c, rt } = requireAlive( ctx );
+			await rt.settleCancelled( CANCEL_WAIT_MS );
 			if ( rt.task ) {
 				return fail(
 					`Busy with ${rt.task.name}; the hunt resumes after it. sro_hunt_stop cancels it to start another plan.`
@@ -182,7 +189,8 @@ export function registerPlanTools( ctx: Ctx ) {
 				maxMinutes: a.max_minutes,
 				maxLevelAbove: a.max_level_above,
 				ranks: a.ranks,
-				avoidContested: a.avoid_contested
+				avoidContested: a.avoid_contested,
+				stay: a.stay
 			};
 			rt.startHunt( plan );
 			return ok(

@@ -30,6 +30,7 @@ export interface SavedHunt {
 	readonly maxLevelAbove: number;
 	readonly ranks: readonly string[];
 	readonly avoidContested: boolean;
+	readonly stay?: boolean;
 }
 
 export interface Playbook {
@@ -38,6 +39,8 @@ export interface Playbook {
 	potion?: { enabled: boolean; hpBelow: number; mpBelow: number; };
 	// Where the character farmed and how it went (spots.ts).
 	spots?: FarmSpot[];
+	// Where it last stood in town: walks to hunting areas are measured from there.
+	home?: { readonly x: number; readonly y: number; };
 }
 
 export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window" | "quests";

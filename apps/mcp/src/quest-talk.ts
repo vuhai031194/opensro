@@ -20,6 +20,8 @@ import type { NavQuery } from "./nav";
 import { questRefusal, type QuestCatalog, type QuestCharacter, type QuestDef } from "./quests";
 
 const TALK_WAIT_MS = 8000;
+// The server's SkillExpPerSP (progression/levelup.go).
+const SKILL_EXP_PER_SP = 400;
 const DIALOGUE_STEPS = 12;
 const EXIT = "SN_TALK_COMMON_EXIT";
 const DENY = "SN_TALK_COMMON_DENY";
@@ -130,7 +132,8 @@ export function objectiveText( q: QuestDef ): string {
 export function rewardText( q: QuestDef ): string {
 	const parts = [];
 	if ( q.exp ) parts.push( `${q.exp} EXP` );
-	if ( q.sp ) parts.push( `${q.sp} SP` );
+	// The reward is skill EXP: SKILL_EXP_PER_SP of it make one SP.
+	if ( q.sp ) parts.push( `${q.sp} skill EXP (about ${Math.floor( q.sp / SKILL_EXP_PER_SP )} SP)` );
 	if ( q.gold ) parts.push( `${q.gold} gold` );
 	for ( const i of q.items ?? [] ) parts.push( `${nameForCodename( i.codename )} x${i.count}` );
 	if ( q.selectionCount ) parts.push( `choose ${q.selectionCount} reward item(s)` );

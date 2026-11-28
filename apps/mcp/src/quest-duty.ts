@@ -17,16 +17,17 @@ already in the hunting area (owner's limits).
 ===========================================================================
 */
 import type { QuestRecord } from "@/engine/contracts/gameplay";
-import { BAG_FIRST_SLOT } from "./actions";
+import type { Walks } from "./areas";
+import { BAG_FIRST_SLOT, buy, closeNpc, goToNpc, inTown, openShop } from "./actions";
 import type { HeadlessClient } from "./client";
 import { distance, toWorld, type WorldPoint } from "./geo";
 import type { AtlasEntry } from "./guide";
 import { lootJunk } from "./loot";
-import { codenameForRef, nameForCodename, places, priceForCodename, refForCodename } from "./names";
+import { codenameForRef, nameForCodename, places, priceForCodename, refForCodename, text } from "./names";
 import type { NavQuery } from "./nav";
 import { lootContext, moveAndWait } from "./outfit";
 import { savedBuild } from "./growth";
-import { acceptQuest, turnInQuest, who } from "./quest-talk";
+import { acceptQuest, questTitle, turnInQuest, who } from "./quest-talk";
 import {
 	admissionLevel,
 	availableQuests,
@@ -48,6 +49,13 @@ const LEVEL_ABOVE = 1;
 const LEVEL_BELOW = 8;
 // The farthest NPC or spawn a new quest may need.
 const MAX_FAR = 3000;
+// A new quest's NPCs stand in the home town, this close to its Blacksmith,
+// or this close to the character: a walk out to a lone NPC and back costs
+// more than its quest pays (playtest, 2026-11-28: ten minutes to the ferry).
+const TOWN_NPC_RANGE = 800;
+const NEAR_NPC = 300;
+// Talk stages one errand follows through.
+const MAX_STAGES = 6;
 // Spawn points this close make one hunting area.
 const AREA_SPAN = 80;
 export const AREA_RADIUS = 80;
@@ -57,6 +65,10 @@ const TAKE_EVERY_MS = 20 * 60000;
 // reached, this long.
 const REFUSED_MS = 30 * 60000;
 const UNREACHED_MS = 5 * 60000;
+// A quest no walk reaches is left alone this long.
+const NO_ROUTE_MS = 2 * 60 * 60000;
+// Replans while a plan keeps naming unreachable places.
+const REACH_ROUNDS = 3;
 // One NPC walk of an errand: town crossings take minutes.
 const NPC_WALK_MS = 4 * 60000;
 
@@ -66,13 +78,43 @@ const OBJECTIVE_KILL = 2;
 export interface QuestFacts {
 	readonly atlas: readonly AtlasEntry[];
 	readonly refForCodename: ( codename: string ) => number | undefined;
+	readonly codenameForRef: ( refId: number ) => string | undefined;
 	readonly npcAt: ( codename: string ) => WorldPoint | undefined;
+	// The Blacksmiths: one a town.
+	readonly towns: readonly WorldPoint[];
+	// Whether a record's current stage counts kills or items: nothing to say
+	// to its NPC until it is full.
+	readonly counting: ( record: QuestRecord ) => boolean;
+}
+
+/*
+================
+inHomeTown
+
+Whether at stands in the town nearest from (the one a return scroll and a
+walk back reach).
+================
+*/
+export function inHomeTown( facts: QuestFacts, at: WorldPoint, from: WorldPoint ): boolean {
+	let home: WorldPoint | undefined;
+	for ( const town of facts.towns ) {
+		if ( !home || distance( from, town ) < distance( from, home ) ) home = town;
+	}
+	return !!home && distance( at, home ) <= TOWN_NPC_RANGE;
 }
 
 function hunting( q: QuestDef ): boolean {
 	return q.objectives.some( o =>
-		o.kind === OBJECTIVE_KILL && !!o.kill?.length || o.kind === OBJECTIVE_COLLECT && !!o.drop?.monsters?.length
+		o.kind === OBJECTIVE_KILL && !!o.kill?.length ||
+		o.kind === OBJECTIVE_COLLECT && (!!o.drop?.monsters?.length || !!o.drop?.any)
 	);
+}
+
+// Drops from any monster: the hunt fills it wherever it is. Read as a talk
+// quest, it asked for its unfinished reward at every check (playtest,
+// 2026-11-28: the resuscitation potion).
+function anywhere( q: QuestDef ): boolean {
+	return hunting( q ) && !questMonsters( q ).length;
 }
 
 function champions( q: QuestDef ): boolean {
@@ -140,6 +182,8 @@ export interface QuestWorld {
 	readonly center: WorldPoint;
 	// Quests an NPC refused lately.
 	readonly skip: ReadonlySet<number>;
+	// Out in the field a quest that pays nothing waits for the next town.
+	readonly inTown: boolean;
 }
 
 export interface QuestPlan {
@@ -150,7 +194,7 @@ export interface QuestPlan {
 	// New quests to take.
 	readonly take: readonly QuestDef[];
 	// Where to hunt for the running quests when the hunt covers none.
-	readonly area?: { readonly center: WorldPoint; readonly quest: string; };
+	readonly area?: { readonly center: WorldPoint; readonly quest: string; readonly id: number; };
 	// A running quest asks for champions: fight those met in the area.
 	readonly champion: boolean;
 }
@@ -172,13 +216,28 @@ function worthTaking( w: QuestWorld, q: QuestDef ): boolean {
 	if ( w.skip.has( q.id ) || admissionLevel( q ) < w.who.level - LEVEL_BELOW ) return false;
 	const near = ( code: string ) => {
 		const at = w.facts.npcAt( code );
-		return !!at && distance( w.from, at ) <= MAX_FAR;
+		return !!at && (distance( w.from, at ) <= NEAR_NPC || inHomeTown( w.facts, at, w.from ));
 	};
 	if ( !near( q.start ) ) return false;
-	if ( !hunting( q ) ) return near( q.end );
+	if ( !hunting( q ) || anywhere( q ) ) return near( q.end );
 	if ( champions( q ) || rareDrop( q ) ) return covers( w.facts, q, w.who.level, w.center );
 	const area = questArea( w.facts, q, w.who.level, w.from );
 	return !!area && distance( w.from, area ) <= MAX_FAR;
+}
+
+// Whether finishing q gives anything.
+function pays( q: QuestDef ): boolean {
+	return q.exp > 0 || q.sp > 0 || q.gold > 0 || !!q.items?.length || !!q.selectionCount;
+}
+
+// A stage that waits for a talk with the NPC the server points at.
+function talking( facts: QuestFacts, q: QuestDef, r: QuestRecord ): boolean {
+	return (!hunting( q ) || !!q.staged) && !!r.targetIds[0] && !facts.counting( r );
+}
+
+// A quest that may move the hunt to its monsters, and keeps it there.
+function movesHunt( q: QuestDef ): boolean {
+	return hunting( q ) && !champions( q ) && !rareDrop( q );
 }
 
 /*
@@ -193,11 +252,16 @@ export function questPlan( w: QuestWorld, mayTake: boolean ): QuestPlan {
 		const q = w.cat.byId.get( r.refId );
 		return q && !w.skip.has( r.refId ) ? [ { r, q } ] : [];
 	} );
-	const handIn = active.filter( x => readyToHandIn( x.r ) ).map( x => x.r );
+	// A trip from the field is made only for pay: the tutorial's stages sent
+	// a level-20 hunter back to town again and again (playtest, 2026-11-28).
+	const worthTrip = ( q: QuestDef ) => w.inTown || pays( q );
+	const handIn = active.filter( x => readyToHandIn( x.r ) && worthTrip( x.q ) ).map( x => x.r );
 	const open = active.filter( x => !readyToHandIn( x.r ) );
-	const visit = open.filter( x => (!hunting( x.q ) || x.q.staged) && !!x.r.targetIds[0] ).map( x => x.r );
-	const running = open.filter( x => hunting( x.q ) && !visit.includes( x.r ) ).map( x => x.q );
-	let room = AUTO_MAX - running.length;
+	const talks = open.filter( x => talking( w.facts, x.q, x.r ) );
+	const visit = talks.filter( x => worthTrip( x.q ) ).map( x => x.r );
+	const running = open.filter( x => hunting( x.q ) && !talks.includes( x ) ).map( x => x.q );
+	// A quest filled anywhere takes none of the hunting room.
+	let room = AUTO_MAX - running.filter( q => !anywhere( q ) ).length;
 	const take: QuestDef[] = [];
 	if ( mayTake ) {
 		const pay = ( q: QuestDef ) => (q.exp + q.gold) / Math.max( effort( q ), 1 );
@@ -205,23 +269,119 @@ export function questPlan( w: QuestWorld, mayTake: boolean ): QuestPlan {
 			.sort( ( a, b ) => pay( b ) - pay( a ) );
 		for ( const q of fits ) {
 			// Talk and delivery quests take no hunting room, but stay few.
-			if ( hunting( q ) ? room <= 0 : take.filter( t => !hunting( t ) ).length >= AUTO_MAX ) continue;
-			if ( hunting( q ) ) room--;
+			const roomed = hunting( q ) && !anywhere( q );
+			const others = () => take.filter( t => !hunting( t ) || anywhere( t ) ).length;
+			if ( roomed ? room <= 0 : others() >= AUTO_MAX ) continue;
+			if ( roomed ) room--;
 			take.push( q );
 		}
 	}
 	const next = [ ...running, ...take.filter( hunting ) ];
-	const movable = next.filter( q => !champions( q ) && !rareDrop( q ) );
+	const movable = next.filter( movesHunt );
 	let area: QuestPlan["area"];
 	if ( !next.some( q => covers( w.facts, q, w.who.level, w.center ) ) ) {
 		for ( const q of movable ) {
 			const at = questArea( w.facts, q, w.who.level, w.from );
 			if ( at && (!area || distance( w.from, at ) < distance( w.from, area.center )) ) {
-				area = { center: at, quest: q.codename };
+				area = { center: at, quest: q.codename, id: q.id };
 			}
 		}
 	}
 	return { handIn, visit, take, area, champion: next.some( champions ) };
+}
+
+// A spot a plan sends the character to, and the quest it is for.
+export interface QuestStop {
+	readonly quest: number;
+	readonly at: WorldPoint;
+}
+
+// An NPC of the home town is reached through the town (a return scroll,
+// then streets): asked from a field behind a mountain, the route service
+// found no way to a trader in town (playtest, 2026-11-28).
+
+/*
+================
+questStops
+
+Where a plan walks: the NPC of each hand-in, visit and new quest, and the
+hunting area.
+================
+*/
+export function questStops( w: QuestWorld, plan: QuestPlan ): QuestStop[] {
+	const stops: QuestStop[] = [];
+	const npc = ( quest: number, code: string | undefined ) => {
+		const at = code ? w.facts.npcAt( code ) : undefined;
+		if ( at ) stops.push( { quest, at } );
+	};
+	for ( const r of [ ...plan.handIn, ...plan.visit ] ) {
+		// The reward window needs no walk.
+		if ( r.u10 === 2 ) continue;
+		const target = r.targetIds[0] ? w.facts.codenameForRef( r.targetIds[0] ) : undefined;
+		npc( r.refId, target ?? w.cat.byId.get( r.refId )?.end );
+	}
+	for ( const q of plan.take ) {
+		npc( q.id, q.start );
+		if ( !hunting( q ) ) npc( q.id, q.end );
+	}
+	const area = plan.area;
+	if ( area ) stops.push( { quest: area.id, at: area.center } );
+	return stops;
+}
+
+/*
+================
+reachablePlan
+
+questPlan without the quests whose NPC or area no walk reaches (another
+town needs a ferry or a gate): they are named in unreached, and others
+take their place.
+================
+*/
+export async function reachablePlan(
+	w: QuestWorld,
+	mayTake: boolean,
+	reaches: ( at: WorldPoint ) => Promise<boolean>
+): Promise<{ plan: QuestPlan; unreached: number[]; }> {
+	const skip = new Set( w.skip ), unreached: number[] = [];
+	for ( let round = 0;; round++ ) {
+		const world = { ...w, skip };
+		const plan = questPlan( world, mayTake );
+		let blocked = false;
+		for ( const stop of questStops( world, plan ) ) {
+			if ( skip.has( stop.quest ) || inHomeTown( w.facts, stop.at, w.from ) ) continue;
+			if ( await reaches( stop.at ) ) continue;
+			skip.add( stop.quest );
+			unreached.push( stop.quest );
+			blocked = true;
+		}
+		if ( !blocked ) return { plan, unreached };
+		// Still finding unreachable ones: nothing this time, the next check
+		// starts with all of them skipped.
+		if ( round >= REACH_ROUNDS ) {
+			return { plan: { handIn: [], visit: [], take: [], champion: false }, unreached };
+		}
+	}
+}
+
+/*
+================
+nextStage
+
+The record's next talk when it names an NPC of the home town: another
+NPC's stage, or a reward the talk just made ready (a second trip for it,
+playtest, 2026-11-28). Undefined when the quest is finished, unchanged,
+still hunting, or the NPC is far.
+================
+*/
+export function nextStage( w: QuestWorld, was: QuestRecord, records: readonly QuestRecord[] ): QuestRecord | undefined {
+	const now = records.find( r => r.refId === was.refId ), q = w.cat.byId.get( was.refId );
+	const target = now?.targetIds[0];
+	if ( !now || !q || !target ) return undefined;
+	const claim = readyToHandIn( now ) && JSON.stringify( now ) !== JSON.stringify( was );
+	if ( !claim && (target === was.targetIds[0] || (hunting( q ) && !q.staged)) ) return undefined;
+	const code = w.facts.codenameForRef( target ), at = code ? w.facts.npcAt( code ) : undefined;
+	return at && inHomeTown( w.facts, at, w.from ) ? now : undefined;
 }
 
 /*
@@ -295,7 +455,8 @@ export class QuestDuty {
 
 	constructor(
 		private readonly client: HeadlessClient,
-		private readonly nav: NavQuery | null,
+		// The walks' route service, and the walk lengths the reach checks ask.
+		private readonly routes: { readonly walk: NavQuery | null; readonly reach: Walks; },
 		private readonly store: Store | null,
 		private readonly character: string
 	) {}
@@ -303,15 +464,7 @@ export class QuestDuty {
 	async step( cat: QuestCatalog, center: WorldPoint, now: number ): Promise<QuestStepPlan | undefined> {
 		const c = this.client, from = c.localPosition()?.point;
 		if ( !from || c.isDead() ) return undefined;
-		const atlas = await loadAtlas( c );
-		const facts: QuestFacts = {
-			atlas,
-			refForCodename,
-			npcAt: code => {
-				const p = places.find( x => x.codename === code );
-				return p ? toWorld( p.regionId, p.x, p.z ) : undefined;
-			}
-		};
+		const facts = await this.facts();
 		const skip = new Set( [ ...this.refused ].filter( ( [, until] ) => until > now ).map( ( [id] ) => id ) );
 		const world: QuestWorld = {
 			cat,
@@ -320,49 +473,118 @@ export class QuestDuty {
 			records: c.gameplay?.quests ?? [],
 			from,
 			center,
-			skip
+			skip,
+			inTown: inTown( c )
 		};
 		const due = questPlan( world, false );
 		const mayTake = due.handIn.length > 0 || due.visit.length > 0 || now >= this.takeAt;
-		const plan = mayTake ? questPlan( world, true ) : due;
+		const { plan, unreached } = await reachablePlan( world, mayTake, at => this.reaches( at ) );
 		if ( mayTake ) this.takeAt = now + TAKE_EVERY_MS;
+		for ( const id of unreached ) {
+			this.refused.set( id, now + NO_ROUTE_MS );
+			c.note( "task", `Quest ${cat.byId.get( id )?.codename ?? id}: no walk reaches it from here; left out` );
+		}
 		const errand = plan.handIn.length || plan.visit.length || plan.take.length ?
-			( abort: () => boolean ) => this.errand( cat, plan, abort ) :
+			( abort: () => boolean ) => this.errand( world, plan, abort ) :
 			undefined;
 		return { errand, area: plan.area, champion: plan.champion };
 	}
 
-	private async errand( cat: QuestCatalog, plan: QuestPlan, abort: () => boolean ): Promise<string> {
-		const c = this.client, done: string[] = [];
+	// Whether a walk from here reaches a spot; true without a route service.
+	private async reaches( at: WorldPoint ): Promise<boolean> {
+		const from = this.client.localPosition()?.point;
+		return !from || await this.routes.reach.length( from, at ) !== null;
+	}
+
+	private async facts(): Promise<QuestFacts> {
+		return {
+			towns: places.filter( p => /Blacksmith/.test( p.name ) ).map( p => toWorld( p.regionId, p.x, p.z ) ),
+			atlas: await loadAtlas( this.client ),
+			refForCodename,
+			codenameForRef,
+			counting: r => r.contents.some( x => (text( x.description ) ?? x.description).includes( "%d" ) ),
+			npcAt: code => {
+				const p = places.find( x => x.codename === code );
+				return p ? toWorld( p.regionId, p.x, p.z ) : undefined;
+			}
+		};
+	}
+
+	/*
+	================
+	holds
+
+	Whether a running quest's monsters keep the hunt at center: the quests
+	that may move it there (questPlan) and are not yet full.
+	================
+	*/
+	async holds( cat: QuestCatalog, center: WorldPoint ): Promise<boolean> {
+		const level = this.client.gameplay?.progression?.level ?? 1;
+		const facts = await this.facts();
+		return (this.client.gameplay?.quests ?? []).some( r => {
+			const q = cat.byId.get( r.refId );
+			return !!q && !readyToHandIn( r ) && !talking( facts, q, r ) && movesHunt( q ) &&
+				covers( facts, q, level, center );
+		} );
+	}
+
+	private async errand( w: QuestWorld, plan: QuestPlan, abort: () => boolean ): Promise<string> {
+		const c = this.client, cat = w.cat, done: string[] = [];
 		const walk = { abort, timeoutMs: NPC_WALK_MS };
+		// Each step is told as it happens: a silent errand of several NPCs read
+		// as no progress and was cancelled (playtest, 2026-11-28).
+		const say = ( text: string ) => {
+			done.push( text );
+			c.note( "task", `Quest step: ${text}` );
+		};
 		const run = async ( id: number, work: () => Promise<{ ok: boolean; text: string; }> ) => {
+			const q = cat.byId.get( id );
+			c.note( "task", `Quest step: going to the NPC for ${q ? questTitle( q ) : id}` );
 			try {
 				const step = await work();
-				done.push( step.text );
+				say( step.text );
 				if ( !step.ok ) this.refused.set( id, Date.now() + REFUSED_MS );
 			} catch ( error ) {
 				this.refused.set( id, Date.now() + UNREACHED_MS );
-				done.push( error instanceof Error ? error.message : String( error ) );
+				say( error instanceof Error ? error.message : String( error ) );
 			}
 		};
-		for ( const record of [ ...plan.handIn, ...plan.visit ] ) {
-			if ( abort() ) break;
-			const q = cat.byId.get( record.refId );
-			await run( record.refId, async () => {
-				if ( q ) await this.wearForStage( q, record );
-				return turnInQuest( c, this.nav, cat, record, q ? this.picks( q ) : undefined, walk );
-			} );
+		for ( const first of [ ...plan.handIn, ...plan.visit ] ) {
+			const q = cat.byId.get( first.refId );
+			// A talk stage that names another NPC of the town is followed at
+			// once, not on the next trip.
+			let record: QuestRecord | undefined = first;
+			for ( let stage = 0; record && stage < MAX_STAGES && !abort(); stage++ ) {
+				const current: QuestRecord = record;
+				await run( current.refId, async () => {
+					if ( q ) await this.wearForStage( q, current );
+					return turnInQuest( c, this.routes.walk, cat, current, q ? this.picks( q ) : undefined, walk );
+				} );
+				record = nextStage( w, current, c.gameplay?.quests ?? [] );
+			}
 		}
 		for ( const q of plan.take ) {
 			if ( abort() ) break;
-			await run( q.id, () => acceptQuest( c, this.nav, cat, q, walk ) );
+			await run( q.id, () => acceptQuest( c, this.routes.walk, cat, q, walk ) );
 		}
-		return done.join( "; " ) || "nothing done";
+		return done.length ? `${done.length} step(s), told above` : "nothing done";
 	}
 
 	private picks( q: QuestDef ): number[] | undefined {
 		const ctx = lootContext( this.client, savedBuild( this.store, this.character ) );
 		return rewardPicks( q, code => !lootJunk( code, ctx ), code => priceForCodename( code ) ?? 0 );
+	}
+
+	private async buyFrom( npc: string, codename: string ) {
+		const c = this.client;
+		await goToNpc( c, this.routes.walk, { name: npc.toLowerCase() }, NPC_WALK_MS );
+		try {
+			await openShop( c );
+			const offer = c.gameplay?.shop?.offers.find( x => codenameForRef( x.refObjId ) === codename );
+			if ( offer ) await buy( c, { tab: offer.tab, slot: offer.slot }, 1 );
+		} finally {
+			closeNpc( c );
+		}
 	}
 
 	// A stage that wants an item worn when its NPC is spoken to.
@@ -373,7 +595,10 @@ export class QuestDuty {
 			if ( !o.wear || o.end !== npc ) continue;
 			const inventory = c.gameplay?.inventory ?? [];
 			if ( inventory.some( i => i.slot < BAG_FIRST_SLOT && i.codename === o.wear ) ) continue;
-			const item = inventory.find( i => i.slot >= BAG_FIRST_SLOT && i.codename === o.wear );
+			const carried = () => c.gameplay?.inventory?.find( i => i.slot >= BAG_FIRST_SLOT && i.codename === o.wear );
+			// Sold as outgrown gear, or never bought: the stage's NPC sells it.
+			if ( !carried() ) await this.buyFrom( npc, o.wear );
+			const item = carried();
 			if ( item && await moveAndWait( c, item.slot ) === undefined ) {
 				c.note( "task", `Wore ${nameForCodename( o.wear )} for the quest` );
 			}

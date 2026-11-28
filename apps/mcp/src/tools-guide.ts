@@ -11,11 +11,12 @@ facts about this shard rather than from memories of other versions.
 ===========================================================================
 */
 import { z } from "zod";
-import { placePoints } from "./actions";
+import { placePoints, walkOrigin } from "./actions";
+import { reachableAreas, walkScore } from "./areas";
 import { MODE_GOLD, PICKUP_BAND, pickupOn } from "./pets";
 import type { HeadlessClient } from "./client";
 import { fail, fmtPoint, guard, ok, requireWorld, type Ctx } from "./context";
-import { direction, fromWorld } from "./geo";
+import { direction, distance, fromWorld, type WorldPoint } from "./geo";
 import { applyBuild, planFor, savedBuild, skillLabel, stepText, waitFor } from "./growth";
 import {
 	BUILDS,
@@ -37,12 +38,13 @@ import type { QuestCatalog } from "./quests";
 import { questGuide } from "./tools-quest";
 
 const ATLAS_FETCH_TIMEOUT_MS = 15000;
-const ROUTE_CHECKS = 3;
 // Areas farther than this are another region's business: travel (a teleport
-// or a town of that region) comes first. The route planner is asked only
-// about areas within ROUTE_CHECK_MAX, a walk it answers in time.
+// or a town of that region) comes first.
 const DEFAULT_MAX_DISTANCE = 3000;
-const ROUTE_CHECK_MAX = 2000;
+// The areas ranked before the walks to them are asked (areas.ts), and how
+// long one guide call waits for those answers: a tool answers within 50 s.
+const GUIDE_CANDIDATES = 12;
+const GUIDE_ROUTE_MS = 25000;
 // The wall check: a straight line from an area's centre to each of its spawn
 // points, through the route service's clip. An area whose monsters stand
 // behind walls or ledges keeps the hunt shooting at what it cannot reach
@@ -86,32 +88,6 @@ export async function loadAtlas( c: HeadlessClient ): Promise<AtlasEntry[]> {
 
 function speciesName( s: { refObjId: number; name: string; nameKey: string; } ): string {
 	return text( s.nameKey ) ?? nameForRef( s.refObjId, s.name ) ?? s.name;
-}
-
-/*
-================
-routeCheck
-
-Whether the server's planner finds a walk from here to the area, and how
-long it is: the same planner sro_move walks with.
-================
-*/
-async function routeCheck( ctx: Ctx, c: HeadlessClient, area: HuntArea ): Promise<string> {
-	if ( !ctx.nav.available() ) return "route not checked (no route service)";
-	const here = c.localPosition();
-	if ( !here ) return "route not checked (own position unknown)";
-	const target = fromWorld( area.center.x, area.center.y, here.height );
-	const pose = ( p: { regionId: number; x: number; y: number; z: number; } ) => ({
-		region: p.regionId,
-		x: p.x,
-		y: p.y,
-		z: p.z
-	});
-	const ground = await ctx.nav.ask( { op: "height", at: pose( target ) } );
-	const to = { ...pose( target ), y: ground.ok && ground.height !== undefined ? ground.height : here.height };
-	const route = await ctx.nav.ask( { op: "route", smooth: true, from: pose( here.wire ), to } );
-	if ( !route.ok || !route.points?.length ) return `no route found${route.error ? ` (${route.error})` : ""}`;
-	return `route ok, ${route.points.length} ${route.points.length === 1 ? "leg" : "legs"}`;
 }
 
 /*
@@ -162,7 +138,9 @@ async function huntGuide(
 		limit: number;
 		check_routes: boolean;
 		max_distance?: number;
-	}
+	},
+	// The town last stood in, where walks to areas start (runtime).
+	home: WorldPoint | undefined
 ): Promise<string> {
 	const here = c.localPosition();
 	const level = a.level ?? c.gameplay?.progression?.level ?? c.localEntity()?.level;
@@ -174,14 +152,15 @@ async function huntGuide(
 	const atlas = await loadAtlas( c );
 	const maxDistance = a.max_distance ?? DEFAULT_MAX_DISTANCE;
 	const skipped: HuntSkips = { stronger: 0, sparse: 0, far: 0 };
+	const origin = a.x !== undefined ? from : walkOrigin( c, home ) ?? from;
 	const ranked = huntAreas(
 		atlas,
 		{
 			level,
-			from,
+			from: origin,
 			below: a.below,
 			above: a.above,
-			limit: Math.max( a.limit, WALL_CHECKS ),
+			limit: Math.max( a.limit, GUIDE_CANDIDATES ),
 			maxDistance,
 			supply: placePoints( SUPPLY_NPC )
 		},
@@ -194,9 +173,32 @@ async function huntGuide(
 			if ( share !== undefined ) walls.set( area, share );
 		}
 	}
-	const walled = ( area: HuntArea ) => area.score * (1 - WALL_PENALTY * (walls.get( area ) ?? 0));
-	const areas = [ ...ranked ].sort( ( x, y ) => walled( y ) - walled( x ) ).slice( 0, a.limit );
+	const open = ( area: HuntArea ) => 1 - WALL_PENALTY * (walls.get( area ) ?? 0);
+	const sorted = [ ...ranked ].sort( ( x, y ) => y.score * open( y ) - x.score * open( x ) );
+	// Only areas a walk reaches are offered, ranked by that walk.
+	const reach = a.check_routes && ctx.walks ?
+		await reachableAreas( sorted, origin, ctx.walks, { want: a.limit, budgetMs: GUIDE_ROUTE_MS } ) :
+		undefined;
+	const walkOf = new Map( (reach?.reached ?? []).map( r => [ r.area, r.walk ] ) );
+	const walked = ( area: HuntArea ) => {
+		const walk = walkOf.get( area );
+		return (walk === undefined ? area.score : walkScore( area, walk )) * open( area );
+	};
+	const areas = (reach ?
+		[
+			...[ ...walkOf.keys() ].sort( ( x, y ) => walked( y ) - walked( x ) ),
+			...sorted.filter( x => reach.unchecked.includes( x ) )
+		] :
+		sorted).slice( 0, a.limit );
+	const unreached = reach?.unreached.length ?
+		`Left out, no walk reaches them (another bank or town: a ferry or teleport): ${
+			reach.unreached.map( x => fmtPoint( x.center ) ).join( ", " )
+		}.` :
+		"";
 	const lo = Math.max( 1, level - a.below );
+	if ( !areas.length && unreached ) {
+		return `No hunting area for level ${level} that a walk reaches from ${fmtPoint( origin )}. ${unreached}`;
+	}
 	if ( !areas.length ) {
 		return `No hunting area within ${maxDistance} units holds monsters of level ${lo}-${
 			level + a.above
@@ -217,16 +219,18 @@ async function huntGuide(
 		const species = area.species.slice( 0, 4 ).map( s => `${speciesName( s )} lv${s.level} x${s.anchors}` ).join(
 			", "
 		);
-		const route = a.check_routes && i < ROUTE_CHECKS && area.distance <= ROUTE_CHECK_MAX ?
-			`; ${await routeCheck( ctx, c, area )}` :
-			"";
-		const seconds = Math.round( area.distance / WALK_SPEED );
+		const walk = walkOf.get( area );
+		const seconds = Math.round( (walk ?? area.distance) / WALK_SPEED );
+		const time = `about ${seconds < 90 ? `${seconds} s` : `${Math.round( seconds / 60 )} min`}`;
+		const way = walk !== undefined ?
+			`a walk of ${Math.round( walk )} units from ${fmtPoint( origin )}, ${time}` :
+			`${time} on foot in a straight line${reach ? "; walk not checked yet, ask again" : ""}`;
 		lines.push(
 			`${i + 1}. ${zone ? `${zone} ` : ""}${
 				fmtPoint( area.center )
-			}: ${area.anchors} spawn points (${species}). ${Math.round( area.distance )} units ${
+			}: ${area.anchors} spawn points (${species}). ${Math.round( distance( from, area.center ) )} units ${
 				direction( from, area.center )
-			} (about ${seconds < 90 ? `${seconds} s` : `${Math.round( seconds / 60 )} min`} on foot${route})${
+			} (${way})${
 				area.supplyDistance !== undefined ?
 					`; ${SUPPLY_NPC} ${Math.round( area.supplyDistance )} units from it` :
 					""
@@ -242,6 +246,7 @@ async function huntGuide(
 			} radius=${area.radius}${petLoots ? " loot=false" : ""}`
 		);
 	}
+	if ( unreached ) lines.push( unreached );
 	lines.push(
 		"Spawn points are where monsters appear, not how many are alive now; other players may hunt there too. Areas with monsters above the window beside them are left out."
 	);
@@ -461,7 +466,7 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 		{
 			title: "Game guide",
 			description:
-				"Facts about this shard computed for your character. topic=hunt: the best hunting areas for your level near you (from the shard's spawn atlas), with a ready sro_hunt_start call and a route check. topic=build: your saved build and the next points to spend (same as sro_build). topic=skills: your learned skills sorted for a hunt (attacks, buffs, passives) with the sro_hunt_start call that uses them. topic=gear: worn gear against the bag and the open shop, by your build, with the sro_equip or sro_shop_buy call for each upgrade. topic=quest: the quests the server would offer you now (its own counts and rewards), givers, where the monsters are.",
+				"Facts about this shard computed for your character. topic=hunt: the best hunting areas for your level that a walk reaches (from the shard's spawn atlas), each with its walk and a ready sro_hunt_start call. topic=build: your saved build and the next points to spend (same as sro_build). topic=skills: your learned skills sorted for a hunt (attacks, buffs, passives) with the sro_hunt_start call that uses them. topic=gear: worn gear against the bag and the open shop, by your build, with the sro_equip or sro_shop_buy call for each upgrade. topic=quest: the quests the server would offer you now (its own counts and rewards), givers, where the monsters are.",
 			inputSchema: {
 				topic: z.enum( [ "hunt", "build", "skills", "gear", "quest" ] ),
 				level: z.number().int().min( 1 ).max( 140 ).optional().describe(
@@ -476,7 +481,9 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 					"hunt: highest monster level = level + above"
 				),
 				limit: z.number().int().min( 1 ).max( 10 ).default( 5 ),
-				check_routes: z.boolean().default( true ).describe( "hunt: ask the route planner about the top 3" ),
+				check_routes: z.boolean().default( true ).describe(
+					"hunt: offer only areas a walk reaches, ranked by that walk"
+				),
 				max_distance: z.number().min( 0 ).max( 50000 ).optional().describe(
 					"hunt: only areas this close (default 3000; 0 = anywhere)"
 				)
@@ -494,7 +501,7 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 			max_distance?: number;
 		} ) => {
 			const { c, rt } = requireWorld( ctx );
-			if ( a.topic === "hunt" ) return ok( await huntGuide( ctx, c, a ) );
+			if ( a.topic === "hunt" ) return ok( await huntGuide( ctx, c, a, rt.home ) );
 			if ( a.topic === "skills" ) return ok( skillsGuide( c ) );
 			if ( a.topic === "gear" ) return ok( gearGuide( c, savedBuild( ctx.store, rt.character ) ) );
 			if ( a.topic === "quest" ) return ok( await questGuide( c, quests, a.limit ) );

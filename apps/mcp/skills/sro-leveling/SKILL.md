@@ -20,8 +20,9 @@ benchmark: tools/live/grind.mjs
    it names (`sro_hunt_start targets=[...]` there): the kills pay twice. Otherwise:
 1. Monsters from level - 2 to level + 2 are the window; slightly above your level pays more EXP a kill,
    and EXP falls off fast below it. `sro_guide topic=hunt` ranks areas from the shard's spawn atlas for
-   exactly this window and checks the route. Take the first area with a route unless `sro_notes` says it
-   is bad. The guide also weighs the walk to the nearest Herbalist (printed per area): every supply trip
+   exactly this window, and offers only areas a walk reaches, ranked by that walk (it leaves out the ones
+   across a river or in another town and names them). Take the first area unless `sro_notes` says it is
+   bad. The guide also weighs the walk to the nearest Herbalist (printed per area): every supply trip
    pays it.
 2. The status line "Farm spots for level L: ..." lists where this character earned the most EXP a minute
    lately ("N EXP/min, K kills/min, monsters Lv M over the last T min"). It leaves out spots whose monsters
@@ -82,11 +83,16 @@ benchmark: tools/live/grind.mjs
   ledges, stairs. The hunt already prefers monsters it can reach, but a walled area leaves few of them.
   Move to open ground; `sro_guide topic=hunt` says when an area's spawn points are behind walls and ranks
   such areas lower.
-- The hunt says "This area stays thin even at radius 100": it moves to a remembered farm spot by itself
-  when it knows a better one; when it ends with "choose another area for level L (sro_guide topic=hunt)",
-  do that now - the hunt only keeps going there meanwhile.
+- The hunt says "This area stays thin even at radius 100": it moves to a remembered farm spot, or looks
+  for another area a walk reaches, by itself; only when it ends with "choose another area for level L
+  (sro_guide topic=hunt)" (a plan with `stay` or `targets`) do that yourself.
 - You died twice here in 30 minutes (sro-recovery).
 - Other players crowd the area for more than 5 minutes.
+
+The hunt also leaves an outgrown area by itself: when its monsters average 3 or more levels below you
+it notes "Monsters here average level M, you are level L: moving the hunt to ..." and walks there. Let it,
+and do not move it back. It stays while a running quest's monsters are there, with `targets` named, or
+with `stay=true` (use `stay` only when the player wants this very area, or you hunt it for its drops).
 
 Then `sro_hunt_stop`, `sro_guide topic=hunt` again, and walk to the next area.
 

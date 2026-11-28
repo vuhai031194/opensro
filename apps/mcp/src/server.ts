@@ -36,6 +36,7 @@ import { initAccount } from "./account";
 import type { Ctx } from "./context";
 import { Copilot } from "./copilot";
 import { loadNames, type Language } from "./names";
+import { Walks } from "./areas";
 import { NavQuery } from "./nav";
 import { ChatGuard } from "./policy";
 import { Store } from "./store";
@@ -102,10 +103,18 @@ const KIT_VERSION = kitVersion();
 
 const lang: Language = env.SRO_LANG === "vi" ? "vi" : "en";
 console.error( `[sro-mcp] ${loadNames( path.join( GAME_DATA, "textdata" ), lang )}` );
-const nav = new NavQuery(
-	fileURLToPath( new URL( SRO_MCP_NAVQUERY, import.meta.url ) ),
-	path.join( GAME_DATA, "world-authority" )
-);
+const routeService = () =>
+	new NavQuery(
+		fileURLToPath( new URL( SRO_MCP_NAVQUERY, import.meta.url ) ),
+		path.join( GAME_DATA, "world-authority" )
+	);
+const nav = routeService();
+// A second route service for the reach checks (quests, hunting areas):
+// finding that no walk reaches another town takes it up to half a minute,
+// and the hunt's walks must not wait behind that. Its process starts at the
+// first check.
+const scout = routeService();
+const walks = new Walks( scout );
 console.error( `[sro-mcp] routes: ${nav.available() ? "sro-navquery ready" : "sro-navquery missing, walking blind"}` );
 
 const server = new McpServer(
@@ -134,6 +143,7 @@ const ctx: Ctx = {
 	server,
 	env,
 	nav,
+	walks,
 	store: new Store( DATA_DIR ),
 	chat: new ChatGuard(),
 	session: { client: null, runtime: null },
@@ -258,6 +268,7 @@ async function main() {
 			console.error( `[sro-mcp] ${await leave( ctx )}` );
 		} finally {
 			nav.stop();
+			scout.stop();
 			copilot?.stop();
 			stopWatch();
 			process.exit( 0 );

@@ -21,7 +21,12 @@ Owner, 2026-11-28: automatic quests. Between fights the hunt hands in finished q
 talk or delivery stage points at, takes up to 3 new kill or collect quests at the character's level (and the
 talk and delivery ones nearby), picks the reward that fits the character, wears what a stage asks for, and
 moves the hunt to a quest's monsters ("Quest X: moving the hunt to its monsters"). It never moves only for
-champion targets or drops rarer than 20%. Do not move the hunt away from a quest area it chose; report its
+champion targets or drops rarer than 20%. A quest whose NPC or monsters no walk reaches (another town,
+across the river: it needs the ferry) is left out ("no walk reaches it from here"); tell the player
+that much. New quests come only from NPCs of the home town (or beside the character), and the errand
+runs before the hunt leaves town; talk stages are followed through in one go. While the status shows
+"quests" or "quests before leaving town", wait with `sro_wait` and do not stop it: it ends by itself
+(each NPC walk takes up to a few minutes). Do not move the hunt away from a quest area it chose; report its
 "quests: ..." task results to the player. `sro_quest action=auto enabled=false` only when the player asks.
 The steps below are for what it cannot do or when the player names a quest.
 

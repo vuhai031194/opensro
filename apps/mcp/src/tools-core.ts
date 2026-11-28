@@ -109,6 +109,7 @@ function newRuntime( ctx: Ctx, c: HeadlessClient, character: string ): Runtime {
 	return new Runtime( {
 		client: c,
 		nav: ctx.nav,
+		walks: ctx.walks,
 		chat: ctx.chat,
 		store: ctx.store,
 		character,

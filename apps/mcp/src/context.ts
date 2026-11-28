@@ -17,6 +17,7 @@ import type { HeadlessClient } from "./client";
 import type { Copilot } from "./copilot";
 import type { WorldPoint } from "./geo";
 import { experienceToLevel, zoneName } from "./names";
+import type { Walks } from "./areas";
 import type { NavQuery } from "./nav";
 import type { ChatGuard } from "./policy";
 import { BERSERK_FULL, describeGoal, potionName, type Runtime } from "./runtime";
@@ -31,6 +32,9 @@ export interface Ctx {
 	readonly server: McpServer;
 	readonly env: NodeJS.ProcessEnv;
 	readonly nav: NavQuery;
+	// Walk lengths to hunting areas and quest spots (areas.ts), asked of a
+	// route service of their own.
+	readonly walks?: Walks;
 	readonly store: Store;
 	readonly chat: ChatGuard;
 	readonly session: Session;

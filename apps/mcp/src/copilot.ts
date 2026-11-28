@@ -65,7 +65,8 @@ const COPILOT_TICK_MS = 1000;
 const LINE_LIMIT = 200;
 const LINE_EVENTS = 30;
 // Signing back in after the window closed: tries, and the wait between.
-const RETURN_TRIES = 3;
+// A restarting game server takes minutes to accept logins again.
+const RETURN_TRIES = 8;
 const RETURN_RETRY_MS = 30000;
 const LOOPBACK_HOSTS = [ "127.0.0.1", "localhost", "[::1]" ];
 
@@ -96,7 +97,9 @@ export interface CopilotConfig {
 	readonly returnGraceMs: number;
 }
 
-type CopilotMode = "headless" | "displaced" | "window" | "returning" | "parked";
+// parked: the player keeps the character. lost: signing back in failed and
+// nobody is known to hold it, so sro_connect may try again.
+type CopilotMode = "headless" | "displaced" | "window" | "returning" | "parked" | "lost";
 
 /*
 ================
@@ -768,7 +771,7 @@ export class Copilot {
 			if ( generation !== this.generation ) return;
 			const why = error instanceof Error ? error.message : String( error );
 			if ( ++this.returnTries >= RETURN_TRIES ) {
-				this.mode = "parked";
+				this.mode = "lost";
 				c.note( "window", `Could not sign back in (${why}). Call sro_connect to try again.` );
 			} else {
 				this.returnAt = Date.now() + RETURN_RETRY_MS;
@@ -834,7 +837,9 @@ export class Copilot {
 					Math.max( 0, Math.ceil( (this.returnAt - Date.now()) / 1000 ) )
 				} s from now`;
 			case "parked":
-				return "with the player (co-pilot off, or signing back in failed); the AI waits";
+				return "with the player (co-pilot off); the AI waits";
+			case "lost":
+				return "signing back in failed; sro_connect tries again";
 			default:
 				return "headless (no game window attached)";
 		}

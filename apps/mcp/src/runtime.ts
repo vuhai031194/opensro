@@ -28,17 +28,23 @@ import {
 	closeNpc,
 	freeBagSlots,
 	goToNpc,
+	inTown,
 	itemCount,
 	nearestPlace,
 	openShop,
+	placePoints,
 	potionBagCount,
 	potionCount,
 	potionSlot,
 	recallToTown,
 	repairAll,
 	restock,
+	walkOrigin,
 	BAG_FIRST_SLOT
 } from "./actions";
+import { areaLevel, betterArea, Walks } from "./areas";
+import { fmtPoint } from "./context";
+import { loadAtlas } from "./tools-guide";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { BERSERK_FULL, type HeadlessClient, type TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
@@ -89,7 +95,7 @@ import {
 	refusalMeaning,
 	REFUSALS_TO_BENCH
 } from "./refusals";
-import { type FarmSpot, recordSpot, spotRate, spotsFor, spotText } from "./spots";
+import { type FarmSpot, recordSpot, SPOT_MONSTERS_BELOW, spotRate, spotsFor, spotText } from "./spots";
 import { AMMO_CODENAMES, pickupFilter, pickupWanted } from "./loot";
 import type { Playbook, SavedHunt, Store } from "./store";
 
@@ -252,9 +258,6 @@ const POTION_BAG_SIZES: readonly { readonly size: number; readonly heals: number
 ];
 // A mall that refused (no silk, no such offer) is not asked again for this long.
 const MALL_RETRY_MS = 10 * 60000;
-// Within this of a Blacksmith the character is in town: ammunition is
-// bought there with gold; farther out, from the mall with silk (owner).
-const IN_TOWN_RADIUS = 150;
 // The quickslots the AI fills (owner, 2026-11-27): what the hunt uses, in
 // order - attacks in rotation order, buffs (imbues first), the HP potion
 // (a bag first), the MP potion, a return scroll, a resurrection scroll -
@@ -468,6 +471,11 @@ const SPOT_SAMPLE_MS = 60000;
 const SPOT_FAR_ENOUGH = 150;
 const SPOT_MOVE_MAX = 2500;
 const SPOT_BETTER = 1.5;
+// The outgrown-area check (areaTick), and the least time between two moves.
+const AREA_CHECK_MS = 3 * 60000;
+const AREA_MOVE_GAP_MS = 15 * 60000;
+// A walk from the field this many times the walk from town goes by town.
+const DETOUR_WORTH_RECALL = 1.5;
 const FOLLOW_GAP_MS = 1200;
 // A full bag (owner, 2026-11-27: "Khi đầy thùng đồ thì về thành bán đồ và
 // sửa đồ xong sau đó mới ra farm tiếp"). Between fights, every
@@ -511,6 +519,8 @@ export interface HuntPlan {
 	readonly ranks: readonly string[];
 	// Leave monsters another player is fighting alone.
 	readonly avoidContested: boolean;
+	// Keep to this area even when it is outgrown or thin (areaTick).
+	readonly stay?: boolean;
 }
 
 export interface Goal {
@@ -597,6 +607,8 @@ function workingPlan( h: HuntState ): HuntPlan {
 export interface RuntimeDeps {
 	readonly client: HeadlessClient;
 	readonly nav: NavQuery | null;
+	// Walk lengths for quest spots and hunting areas (default: asked of nav).
+	readonly walks?: Walks;
 	readonly chat: ChatGuard;
 	readonly store: Store | null;
 	readonly character: string;
@@ -647,6 +659,13 @@ export class Runtime {
 	// The quest check (questTick).
 	private questCheckAt = 0;
 	private questing = false;
+	private readonly walks: Walks;
+	// Where the character last stood in town (areas are walked to from there).
+	home: WorldPoint | undefined;
+	// The area check (areaTick): when next, a search under way, the last move.
+	private areaCheckAt = 0;
+	private areaSearching = false;
+	private areaMovedAt = 0;
 	private readonly questDuty: QuestDuty;
 	// When the premium package may be tried again (ensurePremium).
 	private premiumRetryAt = 0;
@@ -761,7 +780,13 @@ export class Runtime {
 	constructor( private readonly deps: RuntimeDeps ) {
 		this.client = deps.client;
 		this.eventCursor = deps.client.lastEventSeq();
-		this.questDuty = new QuestDuty( deps.client, deps.nav, deps.store, deps.character );
+		this.walks = deps.walks ?? new Walks( deps.nav );
+		this.questDuty = new QuestDuty(
+			deps.client,
+			{ walk: deps.nav, reach: this.walks },
+			deps.store,
+			deps.character
+		);
 		const saved = deps.store?.loadPlaybook( deps.character );
 		if ( saved ) this.restore( saved );
 	}
@@ -837,6 +862,7 @@ export class Runtime {
 		if ( saved.potion ) this.potion = { ...saved.potion };
 		if ( saved.hunt ) this.lastPlan = { ...saved.hunt, center: { ...saved.hunt.center, dungeon: false } };
 		if ( Array.isArray( saved.spots ) ) this.spots = saved.spots;
+		if ( saved.home ) this.home = { x: saved.home.x, y: saved.home.y, dungeon: false };
 	}
 
 	save() {
@@ -852,14 +878,16 @@ export class Runtime {
 				lootRadius: this.lastPlan.lootRadius,
 				maxLevelAbove: this.lastPlan.maxLevelAbove,
 				ranks: this.lastPlan.ranks,
-				avoidContested: this.lastPlan.avoidContested
+				avoidContested: this.lastPlan.avoidContested,
+				...(this.lastPlan.stay ? { stay: true } : {})
 			} :
 			undefined;
 		this.deps.store?.savePlaybook( this.deps.character, {
 			rules: this.rules,
 			hunt,
 			potion: this.potion,
-			spots: this.spots
+			spots: this.spots,
+			...(this.home ? { home: { x: Math.round( this.home.x ), y: Math.round( this.home.y ) } } : {})
 		} );
 	}
 
@@ -925,8 +953,8 @@ export class Runtime {
 	the way (startDefence): the plan kept and saved stays returnTo.
 	================
 	*/
-	startHunt( plan: HuntPlan, approach = true, returnTo: HuntPlan | null = null ) {
-		plan = this.oneImbue( plan );
+	startHunt( request: HuntPlan, approach = true, returnTo: HuntPlan | null = null ) {
+		let plan = this.oneImbue( request );
 		this.recovery = null;
 		const here = this.client.localPosition()?.point;
 		if ( approach && here && distance( here, plan.center ) > plan.radius + APPROACH_SLACK ) {
@@ -945,6 +973,9 @@ export class Runtime {
 							this.client.note( "task", `Leaving without potions: ${why}` );
 						}
 					}
+					if ( this.taskAborted ) return "cancelled";
+					// The quests' NPCs first, while still in town.
+					plan = await this.townQuests( plan );
 					if ( this.taskAborted ) return "cancelled";
 					const r = await this.walkToArea( plan );
 					if ( this.taskAborted ) return "cancelled";
@@ -1190,6 +1221,8 @@ export class Runtime {
 			// characters (playtest, 2026-11-27). Under a hold the plan waits
 			// for the release instead.
 			try {
+				// The errand may have moved the area it leads back to (townQuests).
+				const plan = this.task?.plan ?? null;
 				if ( this.taskAborted ) {
 					// Cancelled: the character stays where the walk stopped.
 				} else if ( failed && plan ) {
@@ -1346,6 +1379,19 @@ export class Runtime {
 		return true;
 	}
 
+	/*
+	================
+	settleCancelled
+
+	Wait up to waitMs for a cancelled task to end at its next leg: a new
+	hunt asked right after sro_hunt_stop was refused as busy for half a
+	minute (playtest, 2026-11-28).
+	================
+	*/
+	async settleCancelled( waitMs: number ) {
+		if ( this.task && this.taskAborted ) await this.client.sleepUntil( () => !this.task, waitMs );
+	}
+
 	// ============================================================================
 	// tick
 
@@ -1357,6 +1403,7 @@ export class Runtime {
 			return;
 		}
 		if ( !c.inWorld() || !c.gameplay ) return;
+		if ( inTown( c ) ) this.home = c.localPosition()?.point;
 		const fresh = c.eventsSince( this.eventCursor );
 		// Each refusal is answered for what it is (refusals.ts, answerRefusal).
 		// Blocked: the refusal the first time, the notice alone after that.
@@ -2284,6 +2331,49 @@ export class Runtime {
 
 	/*
 	================
+	townQuests
+
+	Before a hunt leaves town: the quests' errand at once, so the walk out
+	is not walked back for it a minute later. The plan returned is the one
+	to walk to (a quest may move the area); the running task resumes it.
+	================
+	*/
+	private async townQuests( plan: HuntPlan ): Promise<HuntPlan> {
+		const cat = this.deps.quests, c = this.client, now = Date.now();
+		if ( !cat || this.questing || now < this.questCheckAt || !inTown( c ) ) return plan;
+		if ( !autoQuests( this.deps.store, this.deps.character ) ) return plan;
+		this.questCheckAt = now + QUEST_CHECK_MS;
+		this.questing = true;
+		const task = this.task, walking = task?.name ?? "";
+		try {
+			const step = await this.questDuty.step( cat, plan.center, now );
+			if ( !step ) return plan;
+			if ( step.errand ) {
+				// Named for what it does: shown as the walk out, an errand of
+				// several NPCs read as a stuck walk and was cancelled (playtest,
+				// 2026-11-28).
+				if ( task ) task.name = "quests before leaving town";
+				c.note( "task", "Quests before leaving town: talking to the NPCs first; the walk out follows" );
+				const done = await step.errand( () => this.taskAborted );
+				c.note( "task", `Quests before leaving town: ${done}` );
+			}
+			const next = questHunt( plan, step.area?.center, step.champion );
+			if ( step.area ) c.note( "hunt", `Quest ${step.area.quest}: hunting at its monsters` );
+			if ( this.task ) this.task.plan = next;
+			this.lastPlan = next;
+			this.save();
+			return next;
+		} catch ( error ) {
+			c.note( "task", `Quests: ${error instanceof Error ? error.message : String( error )}` );
+			return plan;
+		} finally {
+			if ( task ) task.name = walking;
+			this.questing = false;
+		}
+	}
+
+	/*
+	================
 	questTick
 
 	Between fights, at most every QUEST_CHECK_MS: the quests' plan
@@ -2301,7 +2391,17 @@ export class Runtime {
 			if ( !step || this.hunt !== h || this.task || this.held() ) return;
 			const plan = questHunt( workingPlan( h ), step.area?.center, step.champion );
 			if ( step.errand ) {
-				this.runTask( "quests", () => step.errand!( () => this.taskAborted ), true, plan );
+				this.runTask(
+					"quests",
+					// The next check counts from the errand's end: one begun two
+					// seconds after the way back read another return scroll.
+					() =>
+						step.errand!( () => this.taskAborted ).finally( () => {
+							this.questCheckAt = Date.now() + QUEST_CHECK_MS;
+						} ),
+					true,
+					plan
+				);
 			} else if ( step.area ) {
 				this.client.note( "hunt", `Quest ${step.area.quest}: moving the hunt to its monsters` );
 				this.startHunt( plan );
@@ -2609,18 +2709,6 @@ export class Runtime {
 
 	/*
 	================
-	inTown
-
-	Within IN_TOWN_RADIUS of a Blacksmith.
-	================
-	*/
-	private inTown(): boolean {
-		const here = this.client.localPosition()?.point, smith = nearestPlace( this.client, "Blacksmith" );
-		return !!here && !!smith && distance( here, smith.at ) <= IN_TOWN_RADIUS;
-	}
-
-	/*
-	================
 	reloadTick
 
 	A shooting weapon with nothing in its socket: load a stack from the
@@ -2664,7 +2752,7 @@ export class Runtime {
 			return true;
 		}
 		// In the field, a quiver from the mall: no walk back (owner).
-		if ( !this.inTown() && this.mallUsable() ) {
+		if ( !inTown( this.client ) && this.mallUsable() ) {
 			return this.runTask(
 				`out of ${ammo.item}s: a quiver from the Item Mall`,
 				() => this.mallSupplies( [ ammo.mall ] )
@@ -3130,6 +3218,7 @@ export class Runtime {
 			this.speedTick( now );
 			if ( this.bagTick( h, now ) ) return;
 			this.questTick( h, now );
+			this.areaTick( h, now, level ?? 1 );
 		}
 		if ( !target && h.plan.loot && this.lootTick( h, all, here.point, now ) ) return;
 
@@ -3263,29 +3352,121 @@ export class Runtime {
 	*/
 	private thinArea( h: HuntState, level: number ): boolean {
 		if ( h.thinTold ) return false;
+		const auto = !h.plan.stay && !h.plan.targets.length;
 		h.thinTold = true;
 		const minutes = Math.max( (Date.now() - h.startedAt) / 60000, 1 );
 		const rate = (this.client.expGained - h.expAtStart) / minutes;
 		const kills = (this.client.kills - h.killsAtStart) / minutes;
 		const here = h.plan.center;
-		const spot = spotsFor( this.spots, level ).find( p =>
-			Math.hypot( p.x - here.x, p.y - here.y ) > SPOT_FAR_ENOUGH &&
-			Math.hypot( p.x - here.x, p.y - here.y ) <= SPOT_MOVE_MAX && spotRate( p ) > 0 &&
-			spotRate( p ) >= SPOT_BETTER * rate
-		);
+		const spot = h.plan.stay ?
+			undefined :
+			spotsFor( this.spots, level ).find( p =>
+				Math.hypot( p.x - here.x, p.y - here.y ) > SPOT_FAR_ENOUGH &&
+				Math.hypot( p.x - here.x, p.y - here.y ) <= SPOT_MOVE_MAX && spotRate( p ) > 0 &&
+				spotRate( p ) >= SPOT_BETTER * rate
+			);
 		const thin = `This area stays thin even at radius ${Math.round( h.reach )} (${Math.round( rate )} EXP/min, ${
 			kills.toFixed( 1 )
 		} kills/min)`;
 		if ( !spot ) {
 			this.client.note(
 				"hunt",
-				`${thin}: choose another area for level ${level} (sro_guide topic=hunt); the hunt goes on here meanwhile`
+				auto ?
+					`${thin}: looking for another area a walk reaches; the hunt goes on here meanwhile` :
+					`${thin}: choose another area for level ${level} (sro_guide topic=hunt); the hunt goes on here meanwhile`
 			);
+			if ( auto ) void this.leaveArea( h, level, thin );
 			return false;
 		}
 		this.client.note( "hunt", `${thin}: moving to the remembered farm spot ${spotText( spot )}` );
 		this.startHunt( { ...h.plan, center: { x: spot.x, y: spot.y, dungeon: false }, radius: spot.radius } );
 		return true;
+	}
+
+	/*
+	================
+	areaTick
+
+	Between fights, every AREA_CHECK_MS: leave an outgrown area (leaveArea).
+	================
+	*/
+	private areaTick( h: HuntState, now: number, level: number ) {
+		if ( h.returnTo || this.task || this.questing || this.held() || now < this.areaCheckAt ) return;
+		this.areaCheckAt = now + AREA_CHECK_MS;
+		void this.leaveArea( h, level );
+	}
+
+	/*
+	================
+	leaveArea
+
+	Move the hunt to a better area a walk reaches (areas.ts betterArea) when
+	its monsters average SPOT_MONSTERS_BELOW or more levels under the
+	character, or, with thin, because it gives too little. It stays when the
+	plan says stay or names its targets, when a running quest's monsters
+	keep it there, and for AREA_MOVE_GAP_MS after a move. A level-21 archer
+	kept hunting level-18 monsters at a quarter of the EXP (playtest,
+	2026-11-28).
+	================
+	*/
+	private async leaveArea( h: HuntState, level: number, thin?: string ) {
+		const started = Date.now();
+		if (
+			this.areaSearching || h.plan.stay || h.plan.targets.length ||
+			started - this.areaMovedAt < AREA_MOVE_GAP_MS
+		) return;
+		this.areaSearching = true;
+		try {
+			const atlas = await loadAtlas( this.client );
+			const mean = areaLevel( atlas, h.plan.center, h.reach );
+			if ( !thin && (mean === undefined || level - mean < SPOT_MONSTERS_BELOW) ) return;
+			if ( this.deps.quests && await this.questDuty.holds( this.deps.quests, h.plan.center ) ) return;
+			const origin = walkOrigin( this.client, this.home );
+			if ( !origin ) return;
+			const found = await betterArea( atlas, {
+				level,
+				origin,
+				current: h.plan.center,
+				supply: placePoints( "Herbalist" )
+			}, this.walks );
+			// The search takes a while: the hunt it was for may be gone.
+			if ( this.hunt !== h || this.task || this.held() ) return;
+			const why = thin ?? `Monsters here average level ${Math.round( mean! )}, you are level ${level}`;
+			this.areaMovedAt = Date.now();
+			if ( !found ) {
+				this.client.note(
+					"hunt",
+					`${why}: no better area a walk reaches, so the hunt stays here (areas across a river or in another town need the ferry or a gate: sro_teleport)`
+				);
+				return;
+			}
+			const { area, walk } = found;
+			// From the field the way there may only lead through town.
+			const here = this.client.localPosition()?.point;
+			const direct = here && !inTown( this.client ) ? await this.walks.length( here, area.center ) : undefined;
+			if ( this.hunt !== h || this.task || this.held() ) return;
+			this.client.note(
+				"hunt",
+				`${why}: moving the hunt to ${
+					fmtPoint( area.center )
+				}, monsters Lv ${area.minLevel}-${area.maxLevel}, a walk of ${Math.round( walk )} units from town`
+			);
+			const plan = { ...workingPlan( h ), center: area.center, radius: area.radius };
+			if ( direct === null || (direct !== undefined && direct > walk * DETOUR_WORTH_RECALL) ) {
+				this.runTask(
+					"back through town to the new hunting area",
+					async () => await recallToTown( this.client ) ? "in town" : "no return scroll: walking from here",
+					false,
+					plan
+				);
+				return;
+			}
+			this.startHunt( plan );
+		} catch ( error ) {
+			this.client.note( "hunt", `Area check: ${error instanceof Error ? error.message : String( error )}` );
+		} finally {
+			this.areaSearching = false;
+		}
 	}
 
 	/*

@@ -62,6 +62,28 @@ const goalRingSteps = 8
 // probes, 17-20 s) although the other end finds it in a few.
 const quickProbeBudget = 40000
 
+// standInProbeBudget bounds the search from each ground spot around an
+// enclosed goal. With the full budget sixteen of them took 74-144 s for a
+// town no walk reaches, and every route asked meanwhile timed out
+// (playtest, 2026-11-28: quest NPCs in another town).
+const standInProbeBudget = 10000
+
+// A walk between viaMinUnits and viaMaxUnits (800 to 2000 map units) is
+// also tried in two halves, through walkable spots at or beside its middle
+// (viaOffsetUnits apart) until viaProbeCap probes are spent: the search
+// from Jangan to its ferry floods its budget in one piece (75-90 s, no
+// route) and ends in a few seconds in two (playtest, 2026-11-28). Longer
+// walks cross to another town and would only cost the caller its wait.
+const (
+	viaMinUnits    = 8000.0
+	viaMaxUnits    = 20000.0
+	viaOffsetUnits = 600.0
+	viaProbeCap    = 600000
+)
+
+// regionSpanUnits is an outdoor region's side in region-local units.
+const regionSpanUnits = 1920.0
+
 // maxLegUnits caps one smoothed leg (region-local units, 10 per map
 // unit): a click the AI sends stays within what a player sees on screen.
 const maxLegUnits = 600.0
@@ -187,9 +209,10 @@ func serve(authority *movement.WaterValidator, req request) answer {
 planRoute
 
 A cheap search (quickProbeBudget) from the walker to the goal, then from
-the goal to the walker, then the server's homing search; when its probe
-budget runs out, that search the other way round (and, for an enclosed
-goal, from open ground around it). Into a walled town the forward search
+the goal to the walker, then, for a long walk, two halves through its
+middle (viaRoute), then the server's homing search; when its probe budget
+runs out, that search the other way round (and, for an enclosed goal,
+from open ground around it). Into a walled town the forward search
 floods the open field before it finds a gate, while from inside the town
 the gate is close, so the reverse search ends long before the budget -
 and run first in full it took longer than the caller waits (playtest,
@@ -199,6 +222,41 @@ smoothRoute then checks every click in the walking direction.
 ================
 */
 func planRoute(authority *movement.WaterValidator, from, to pose) ([]pose, monster.NavigationRouteStatus, int) {
+	points, status, probes := quickRoute(authority, from, to)
+	if status != monster.NavigationSearchExhausted {
+		return points, status, probes
+	}
+	via, spent := viaRoute(authority, from, to)
+	probes += spent
+	if via != nil {
+		return via, monster.NavigationRouteReady, probes
+	}
+	points, status, spent = homingRoute(authority, from, to)
+	probes += spent
+	if status != monster.NavigationSearchExhausted {
+		return points, status, probes
+	}
+	// A goal no search reaches is usually enclosed (behind a stall's
+	// counter, inside an object): the nearest open ground around it will do.
+	for _, goal := range goalsAround(to) {
+		near := authority.PlanMonsterRouteWithBudget(monsterPose(goal), monsterPose(from), standInProbeBudget)
+		probes += near.Probes()
+		if near.Status() == monster.NavigationRouteReady {
+			return reverseRoute(routePoints(near), goal), monster.NavigationRouteReady, probes
+		}
+	}
+	return nil, status, probes
+}
+
+/*
+================
+quickRoute
+
+The cheap search from the walker, then from the goal. Exhausted means
+neither budget settled it.
+================
+*/
+func quickRoute(authority *movement.WaterValidator, from, to pose) ([]pose, monster.NavigationRouteStatus, int) {
 	quick := authority.PlanMonsterRouteWithBudget(monsterPose(from), monsterPose(to), quickProbeBudget)
 	if quick.Status() != monster.NavigationSearchExhausted {
 		return routePoints(quick), quick.Status(), quick.Probes()
@@ -209,21 +267,105 @@ func planRoute(authority *movement.WaterValidator, from, to pose) ([]pose, monst
 	if back.Status() == monster.NavigationRouteReady {
 		return reverseRoute(routePoints(back), to), monster.NavigationRouteReady, probes
 	}
+	return nil, quick.Status(), probes
+}
+
+/*
+================
+homingRoute
+
+The server's homing search from the walker, then from the goal.
+================
+*/
+func homingRoute(authority *movement.WaterValidator, from, to pose) ([]pose, monster.NavigationRouteStatus, int) {
 	route := authority.PlanMonsterGlobalRoute(monsterPose(from), monsterPose(to))
-	probes += route.Probes()
 	if route.Status() != monster.NavigationSearchExhausted {
-		return routePoints(route), route.Status(), probes
+		return routePoints(route), route.Status(), route.Probes()
 	}
-	// A goal no search reaches is usually enclosed (behind a stall's
-	// counter, inside an object): the nearest open ground around it will do.
-	for _, goal := range append([]pose{to}, goalsAround(to)...) {
-		back := authority.PlanMonsterGlobalRoute(monsterPose(goal), monsterPose(from))
-		probes += back.Probes()
-		if back.Status() == monster.NavigationRouteReady {
-			return reverseRoute(routePoints(back), goal), monster.NavigationRouteReady, probes
-		}
+	probes := route.Probes()
+	back := authority.PlanMonsterGlobalRoute(monsterPose(to), monsterPose(from))
+	probes += back.Probes()
+	if back.Status() == monster.NavigationRouteReady {
+		return reverseRoute(routePoints(back), to), monster.NavigationRouteReady, probes
 	}
 	return nil, route.Status(), probes
+}
+
+/*
+================
+viaRoute
+
+A long outdoor walk in two halves through a spot at its middle. Nil when
+the walk is short or too long, indoors, or no spot joins both halves.
+================
+*/
+func viaRoute(authority *movement.WaterValidator, from, to pose) ([]pose, int) {
+	if worldgeom.IsDungeonRegion(from.Region) || worldgeom.IsDungeonRegion(to.Region) {
+		return nil, 0
+	}
+	if length := legUnits(from, to); length < viaMinUnits || length > viaMaxUnits {
+		return nil, 0
+	}
+	half := func(a, b pose) ([]pose, bool, int) {
+		points, status, probes := quickRoute(authority, a, b)
+		if status == monster.NavigationSearchExhausted {
+			var spent int
+			points, status, spent = homingRoute(authority, a, b)
+			probes += spent
+		}
+		return points, status == monster.NavigationRouteReady, probes
+	}
+	probes := 0
+	for _, mid := range middleSpots(from, to) {
+		if probes >= viaProbeCap {
+			break
+		}
+		height, ok := authority.WalkableTerrainHeightAt(mid.Region, mid.X, mid.Z)
+		if !ok {
+			continue
+		}
+		mid.Y = height
+		first, ok, spent := half(from, mid)
+		probes += spent
+		if ok {
+			second, ok, spent := half(mid, to)
+			probes += spent
+			if ok {
+				return append(first, second...), probes
+			}
+		}
+	}
+	return nil, probes
+}
+
+/*
+================
+middleSpots
+
+The middle of an outdoor walk, then the spots one and two offsets to each
+side of it.
+================
+*/
+func middleSpots(from, to pose) []pose {
+	global := func(p pose) (float64, float64) {
+		return float64(p.Region&0xff)*regionSpanUnits + p.X, float64(p.Region>>8)*regionSpanUnits + p.Z
+	}
+	ax, az := global(from)
+	bx, bz := global(to)
+	length := math.Hypot(bx-ax, bz-az)
+	if length == 0 {
+		return nil
+	}
+	sideX, sideZ := -(bz-az)/length, (bx-ax)/length
+	var out []pose
+	for _, step := range []float64{0, 1, -1, 2, -2} {
+		x := (ax+bx)/2 + sideX*step*viaOffsetUnits
+		z := (az+bz)/2 + sideZ*step*viaOffsetUnits
+		sx, sz := math.Floor(x/regionSpanUnits), math.Floor(z/regionSpanUnits)
+		region := uint16(sz)<<8 | uint16(sx)
+		out = append(out, pose{Region: region, X: x - sx*regionSpanUnits, Z: z - sz*regionSpanUnits})
+	}
+	return out
 }
 
 /*
