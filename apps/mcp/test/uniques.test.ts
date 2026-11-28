@@ -13,7 +13,9 @@ fighting. No game server needed.
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { GameplayState } from "@/engine/contracts/gameplay";
 import { HeadlessClient } from "../src/client";
+import { detectGameplayEvents, inviterName, noteInvitation } from "../src/client-events";
 import { uniquesText } from "../src/tools-uniques";
 
 const TIGER = { refObjId: 1954, name: "Tiger Girl", level: 20, regionId: 0x5d5c, killer: "" };
@@ -25,12 +27,10 @@ function feed( revision: number, rows: object[] ) {
 
 test("A unique's flip in the status feed is a unique-spawn or unique-killed event with its region", () => {
 	const c = Object.create( HeadlessClient.prototype ) as HeadlessClient;
-	Object.assign( c, { journal: [], eventSeq: 0, noticeSeen: 0 } );
+	// No constructor runs: the event methods detectGameplayEvents calls too.
+	Object.assign( c, { journal: [], eventSeq: 0, noticeSeen: 0, noteInvitation, inviterName } );
 	const detect = ( before: object | null, after: object ) =>
-		(c as unknown as { detectGameplayEvents( b: object | null, a: object ): void; }).detectGameplayEvents(
-			before,
-			after
-		);
+		detectGameplayEvents.call( c, before as GameplayState | null, after as GameplayState );
 	const first = feed( 1, [ { ...TIGER, alive: false, diedAtMs: 0 }, { ...CERBERUS, alive: true, diedAtMs: 0 } ] );
 	detect( null, first );
 	assert.equal( c.eventsSince( 0 ).length, 0, "the first feed is no news: Cerberus may have been up for hours" );

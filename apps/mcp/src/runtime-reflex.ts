@@ -1,0 +1,322 @@
+/*
+===========================================================================
+
+runtime-reflex.ts - deaths and recovery, the model's rules and goals, following
+
+Part of the runtime (runtime.ts), split by responsibility: each function
+runs with the Runtime as its this, and the class binds it by name, so the
+runtime's state stays in one place.
+
+===========================================================================
+*/
+import { freeBagSlots, itemCount, potionCount, BAG_FIRST_SLOT } from "./actions";
+import { BERSERK_FULL } from "./client";
+import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
+import { walkTo } from "./nav";
+import { itemSearch } from "./names";
+import { RULE_COOLDOWN_S, ruleMatches, type Rule, type RuleView } from "./rules";
+import { TRIP_TIMEOUT_MS, describeGoal, formatDuration } from "./runtime-shared";
+import type { HuntPlan } from "./runtime";
+import type { Runtime } from "./runtime";
+
+// What the rules can see around the character.
+const RULE_VIEW_RADIUS = 60;
+const FOLLOW_SLACK = 2;
+// The death reflex (reflexes are the runtime's, owner 2026-11-27): a
+// character that dies while hunting revives in town after a moment and
+// goes back to the hunt, stocking up first. A second death in the window
+// still revives it in town but stops there: dying again in the same area
+// is the model's to rethink (a safer area), not a loop to repeat.
+const DEATH_REVIVE_DELAY_MS = 3000;
+const DEATH_REVIVE_RETRY_MS = 10000;
+const DEATH_WINDOW_MS = 30 * 60000;
+const DEATHS_BEFORE_STOPPING = 2;
+// The rebirth command's town choice (the in-place one is 2).
+const REBIRTH_IN_TOWN = 1;
+const REBIRTH_IN_PLACE = 2;
+// The rule actions that still run while the character is dead.
+const DEAD_RULE_ACTIONS: ReadonlySet<string> = new Set( [ "revive", "notify", "logout" ] );
+const RESURRECT_WAIT_MS = 6000;
+const FOLLOW_GAP_MS = 1200;
+
+// ============================================================================
+// death
+
+/*
+================
+deathReflex
+
+A death in the middle of a hunt. Unless the playbook revives on its
+own (a revive rule), the character revives in town and goes back; the
+second death in DEATH_WINDOW_MS revives it but stays in town and asks
+the model for a safer plan.
+================
+*/
+export function deathReflex( this: Runtime, plan: HuntPlan ) {
+	const now = Date.now();
+	this.deathTimes = [ ...this.deathTimes.filter( t => now - t < DEATH_WINDOW_MS ), now ];
+	if ( this.rules.some( r => r.enabled !== false && r.do.action === "revive" ) ) return;
+	const area = `(${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})`;
+	if ( this.deathTimes.length >= DEATHS_BEFORE_STOPPING ) {
+		this.recovery = { plan: null, diedAt: now, askedAt: 0 };
+		this.client.note(
+			"hunt-stopped",
+			`Died ${this.deathTimes.length} times in ${
+				DEATH_WINDOW_MS / 60000
+			} minutes hunting around ${area}: reviving in town and staying there. Choose a safer area or plan (sro_guide topic=hunt, sro_facts topic=exp).`
+		);
+		return;
+	}
+	this.recovery = { plan, diedAt: now, askedAt: 0 };
+	this.client.note(
+		"task",
+		`Died hunting around ${area}: reviving in town, then stocking up and going back (sro_hunt_stop cancels)`
+	);
+}
+
+/*
+================
+recoveryTick
+
+Dead: ask for the revival in town (again if the corpse was not yet
+settled). Alive again: once the travel to town has settled, go back to
+the interrupted hunt, if there is one.
+================
+*/
+export function recoveryTick( this: Runtime ) {
+	const r = this.recovery, c = this.client, now = Date.now();
+	if ( !r ) return;
+	if ( c.isDead() ) {
+		if ( now - r.diedAt < DEATH_REVIVE_DELAY_MS ) return;
+		// A death on the way back to a hunt revives where it fell when it
+		// can (a scroll refunds EXP too); a second death goes to town.
+		if ( r.scrollAt === undefined && r.plan ) {
+			r.scrollAt = this.resurrectInPlace() ? now : 0;
+			if ( r.scrollAt ) return;
+		}
+		if ( r.scrollAt && now - r.scrollAt < RESURRECT_WAIT_MS ) return;
+		this.requestRevive( "town" );
+		return;
+	}
+	if ( !c.travelState().settled || !c.localPosition() ) return;
+	this.recovery = null;
+	if ( r.plan && !this.task ) this.startHunt( r.plan );
+}
+
+/*
+================
+requestRevive
+
+The one way to ask for a revival, for the death reflex, a playbook
+rule and sro_revive alike: a second request sent while the first is
+being answered lands in the re-entry and the server closes the
+connection (playtest, 2026-11-27: the reflex and sro_revive both
+asked). Returns why nothing was sent, or null when it was.
+================
+*/
+export function requestRevive( this: Runtime, where: "town" | "here" ): string | null {
+	if ( !this.client.isDead() ) return "You are alive.";
+	const now = Date.now();
+	if ( now - this.lastReviveAt < DEATH_REVIVE_RETRY_MS ) return "A revival is already on its way.";
+	this.client.command( { kind: "rebirth", choice: where === "here" ? REBIRTH_IN_PLACE : REBIRTH_IN_TOWN } );
+	this.lastReviveAt = now;
+	return null;
+}
+
+// ============================================================================
+// rules
+
+export function ruleView( this: Runtime, events: ReadonlySet<string> ): RuleView {
+	const c = this.client, me = c.localVitals(), here = c.localPosition()?.point;
+	const nearby = here ?
+		c.tracked().map( e => ({ kind: e.kind, rank: e.rank, distance: distance( here, e.pos ) }) ).filter( e =>
+			e.distance <= RULE_VIEW_RADIUS
+		) :
+		[];
+	return {
+		hpPct: me?.maxHp ? ((me.hp ?? me.maxHp) / me.maxHp) * 100 : 100,
+		mpPct: me?.maxMp ? ((me.mp ?? me.maxMp) / me.maxMp) * 100 : 100,
+		dead: c.isDead(),
+		level: c.gameplay?.progression?.level ?? 0,
+		gold: Number( c.gameplay?.progression?.gold ?? 0 ),
+		hpPotions: potionCount( c, "hp" ),
+		mpPotions: potionCount( c, "mp" ),
+		freeSlots: freeBagSlots( c ),
+		hunting: this.hunt !== null,
+		nearby,
+		events,
+		itemCount: name => itemCount( c, name )
+	};
+}
+
+export function runRules( this: Runtime, events: ReadonlySet<string> ) {
+	if ( !this.rules.length ) return;
+	const view = this.ruleView( events ), now = Date.now();
+	for ( const rule of this.rules ) {
+		if ( rule.enabled === false ) continue;
+		// A dead character only revives, tells or leaves: a restock rule
+		// fired on a corpse walked nowhere (playtest, 2026-11-27).
+		if ( view.dead && !DEAD_RULE_ACTIONS.has( rule.do.action ) ) continue;
+		const last = this.ruleFiredAt.get( rule.name ) ?? -Infinity;
+		if ( now - last < (rule.cooldown_s ?? RULE_COOLDOWN_S) * 1000 ) continue;
+		if ( !ruleMatches( rule.when, view ) ) continue;
+		this.ruleFiredAt.set( rule.name, now );
+		this.client.note( "rule", `Rule "${rule.name}" fired: ${rule.do.action}` );
+		this.fire( rule );
+		// One rule per tick: the next sees the world after this one acted.
+		return;
+	}
+}
+
+/*
+================
+fire
+================
+*/
+export function fire( this: Runtime, rule: Rule ) {
+	const c = this.client, act = rule.do;
+	switch ( act.action ) {
+		case "stop_hunt":
+			this.stopHunt( `rule ${rule.name}` );
+			return;
+		case "resume_hunt":
+			if ( !this.hunt && this.lastPlan ) this.startHunt( this.lastPlan );
+			return;
+		case "restock": {
+			const refusal = this.restockAffordable( act.item );
+			if ( refusal ) {
+				c.note( "rule", `Rule "${rule.name}" skipped: ${refusal}` );
+				return;
+			}
+			this.runTask( `restock ${act.item}`, () => this.restockTrip( act.npc, act.item, act.quantity ) );
+			return;
+		}
+		case "repair":
+			this.runTask( "repair", () => this.repairErrand( act.npc ?? "Blacksmith" ) );
+			return;
+		case "use_item": {
+			const wanted = act.name.toLowerCase();
+			const item = (c.gameplay?.inventory ?? []).find( i =>
+				i.slot >= BAG_FIRST_SLOT &&
+				itemSearch( i.codename ).includes( wanted )
+			);
+			if ( item ) this.useItem( item.slot );
+			else c.note( "rule", `Rule "${rule.name}": no ${act.name} in the bag` );
+			return;
+		}
+		case "cast": {
+			const id = this.resolveSkill( act.skill );
+			if ( id !== undefined ) c.command( { kind: "skill", skillId: id } );
+			return;
+		}
+		case "move":
+			this.runTask( `walk to (${act.x}, ${act.y})`, async () => {
+				const r = await walkTo( c, this.deps.nav, { x: act.x, y: act.y }, TRIP_TIMEOUT_MS );
+				return r.arrived ? "arrived" : "stopped short";
+			}, false );
+			return;
+		case "revive":
+			this.requestRevive( act.where ?? "town" );
+			return;
+		case "chat": {
+			const refusal = this.deps.chat.check( act.text, Date.now() );
+			if ( refusal ) return;
+			c.command( { kind: "chat", channel: 1, text: act.text } );
+			this.deps.chat.record( act.text, Date.now() );
+			return;
+		}
+		case "notify":
+			c.note( "alert", act.text );
+			return;
+		case "berserk":
+			if ( !this.fireBerserk( `rule ${rule.name}` ) ) {
+				c.note( "rule", `Rule "${rule.name}": the Berserk gauge is ${c.berserkGauge()}/${BERSERK_FULL}` );
+			}
+			return;
+		case "logout":
+			this.stopHunt( `rule ${rule.name}` );
+			this.runTask( "logout", async () => {
+				await c.leaveWorld();
+				return "logged out";
+			}, false );
+			return;
+	}
+}
+
+export function checkGoals( this: Runtime ) {
+	for ( const goal of this.goals ) {
+		if ( this.goalProgress( goal ) < goal.target ) continue;
+		const seconds = Math.round( (Date.now() - goal.startedAt) / 1000 );
+		const label = describeGoal( goal );
+		this.client.note( "goal", `Goal reached: ${label} in ${formatDuration( seconds )}` );
+		this.deps.store?.addScore( {
+			character: this.deps.character,
+			goal: label,
+			seconds,
+			finishedAt: new Date().toISOString()
+		} );
+		this.goals = this.goals.filter( g => g !== goal );
+	}
+}
+
+export function followTick( this: Runtime, f: { name: string; distance: number; } ) {
+	const c = this.client, now = Date.now();
+	if ( now - this.lastFollowAt < FOLLOW_GAP_MS ) return;
+	const here = c.localPosition();
+	const leader = c.tracked().find( e => e.kind === "player" && e.name.toLowerCase() === f.name.toLowerCase() );
+	if ( !here || !leader ) {
+		// Out of sight but in the party: the party roster still says
+		// where the leader is, so walk there along a route (playtest,
+		// 2026-11-27: a support could not find its leader at all).
+		const far = this.partyMemberAt( f.name );
+		if ( here && far && distance( here.point, far ) > f.distance + FOLLOW_SLACK ) {
+			const goal = far;
+			const started = this.runTask(
+				`walk toward ${f.name}`,
+				async () => {
+					const r = await walkTo( c, this.deps.nav, goal, TRIP_TIMEOUT_MS, () => this.taskAborted );
+					return r.arrived ? "arrived" : `stopped at (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})`;
+				},
+				false
+			);
+			if ( started ) {
+				c.note(
+					"follow",
+					`${f.name} is out of sight: walking toward them at (${far.x.toFixed( 0 )}, ${far.y.toFixed( 0 )})`
+				);
+			}
+			this.lastFollowAt = now;
+			return;
+		}
+		if ( !this.followLost ) c.note( "follow", `${f.name} is out of sight` );
+		this.followLost = true;
+		return;
+	}
+	this.followLost = false;
+	const away = distance( here.point, leader.pos );
+	if ( away <= f.distance + FOLLOW_SLACK ) return;
+	const k = (away - f.distance) / away;
+	const x = here.point.x + (leader.pos.x - here.point.x) * k,
+		y = here.point.y + (leader.pos.y - here.point.y) * k;
+	c.command( { kind: "move", destination: fromWorld( x, y, here.height ) } );
+	this.lastFollowAt = now;
+}
+
+/*
+================
+partyMemberAt
+
+Where a party member is by the party roster, which the server keeps
+updating while the member is out of sight. Undefined when the name is
+not in the party or its position is not known.
+================
+*/
+export function partyMemberAt( this: Runtime, name: string ): WorldPoint | undefined {
+	const member = (this.client.gameplay?.social?.members ?? []).find( m =>
+		m.name.toLowerCase() === name.toLowerCase()
+	);
+	if ( !member || !member.region || !Number.isFinite( member.x ) || !Number.isFinite( member.z ) ) {
+		return undefined;
+	}
+	return toWorld( member.region, member.x, member.z );
+}

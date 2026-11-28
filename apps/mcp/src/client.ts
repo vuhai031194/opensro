@@ -25,11 +25,9 @@ or between the two).
 import { clearCookies } from "./shims";
 import { createSimulation } from "@/engine/runtime/simulation/worker/simulation";
 import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
-import type { SystemNotice } from "@/engine/foundation/gameplay/system-notices";
-import { noticeText as formatNotice } from "@/engine/foundation/ui/notice-text";
 import { monsterMaximumHp } from "@/engine/foundation/ui/target-status";
 import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay";
-import type { EntityState, WorldEvent } from "@/engine/contracts/world";
+import type { EntityState } from "@/engine/contracts/world";
 import type {
 	BugReportResult,
 	CharacterDraft,
@@ -41,13 +39,22 @@ import type {
 import type { HostMessage, WorkerMessage } from "@/engine/contracts/simulation";
 import type { ExperimentalGameplay } from "@/engine/foundation/ui/experimental-options";
 import { etcTypePair } from "@/engine/foundation/gameplay/ground-item";
-import { codenameForRef, nameForCodename, nameForRef, searchKey, text, zoneName } from "./names";
-import { uniqueStatusFlips } from "@/engine/foundation/gameplay/unique-status";
+import { codenameForRef, nameForRef, searchKey } from "./names";
 import { toWorld, type WirePose, type WorldPoint } from "./geo";
 import { Pacer } from "./pace";
 import type { Journeys } from "./travel";
-import { MODE_GOLD, petLoots } from "./pets";
-import { parseRefusal, refusalMeaning } from "./refusals";
+import { monsterRank } from "./client-shared";
+import {
+	applyWorldEvent,
+	noteInvitation,
+	inviterName,
+	detectGameplayEvents,
+	noteRevival,
+	noteSpawn,
+	noteDeath
+} from "./client-events";
+import { attachWindow, ingestWindow, detachWindow } from "./client-window";
+export { BERSERK_FULL, chatChannelName, monsterRank } from "./client-shared";
 
 // How long sign-in waits for the server list, then for the login; a caller
 // with a tool deadline passes a smaller budget (sro_connect retries).
@@ -61,21 +68,6 @@ const SIGN_IN_LOGIN_MS = 30000;
 const JOURNAL_LIMIT = 400;
 // The chargen answer for a name the server's filter or roster refuses.
 const NAME_REFUSED_CODE = 12;
-const CHAT_HISTORY_SLACK_MS = 2000;
-// The notice the client shows for a blocked line of attack (0x3010).
-const BLOCKED_LINE_NOTICE = "UIIT_SKILL_USE_FAIL_PATH_INTERRUPTED";
-// "Cannot find target" (native notice 259): the target is not there for
-// the server any more.
-const INVALID_TARGET_NOTICE = "UIIT_MSG_STRGERR_INVALID_TARGET";
-// The gain notices: what the native HUD files under "gain" (hud/messages.ts:
-// native type 1, the EXP and skill EXP keys). The EXP one's value is the
-// EXP a kill paid (feedback.ts, 0x3056).
-const EXP_GAIN_NOTICE = "UIIT_MSG_STATE_GAIN_EXP_NEW";
-const GAIN_NOTICE_KEYS: ReadonlySet<string> = new Set( [ EXP_GAIN_NOTICE, "UIIT_MSG_STATE_GET_SKILL_EXP" ] );
-const GAIN_NATIVE_TYPE = 1;
-// The unique announcements' keys (unique-notices.ts uniqueNotice).
-const UNIQUE_APPEARED_NOTICE = /^UIIT_MSG_APPEAR_/;
-const UNIQUE_KILLED_NOTICE = /^UIIT_MSG_(ANYONE_)?DEAD_/;
 // The gameplay slice a page's Experimental window would send, at the
 // simulation's own defaults (gameplay.ts experimental): the pick-up pet's
 // item list rides on it (petPickupFilter) and changes nothing else.
@@ -94,7 +86,6 @@ const HEADLESS_EXPERIMENTAL: ExperimentalGameplay = {
 };
 // A filed bug report's answer from the Agent, inside the 50 s tool budget.
 const BUG_REPORT_WAIT_MS = 45000;
-const LOW_HP_RATIO = 0.3;
 const SNAPSHOT_TIME_OFFSET = 8;
 
 export type ClientLink = "local" | "window" | "none";
@@ -115,8 +106,6 @@ export interface WindowSnapshot {
 // reason 6); that session cannot resume, and must not sign in again on its
 // own while the newer one plays.
 const REPLACED_CODE = "server_bye_6";
-// Berserk (Hwan): kills fill a gauge to BERSERK_FULL (the HUD's five orbs).
-export const BERSERK_FULL = 5;
 
 export interface ClientConfig {
 	readonly origin: string;
@@ -174,40 +163,53 @@ export class HeadlessClient {
 	heldByPlayer = false;
 	// One line on where the character is played, kept by the co-pilot.
 	presence = "";
-	private sim: ReturnType<typeof createSimulation> | null = null;
-	private simGeneration = 0;
-	private simBase = 0;
-	private simAt = 0;
-	private windowSend: (( message: Record<string, unknown> ) => void) | null = null;
-	private readonly waiters = new Set<() => void>();
-	private readonly journal: AiEvent[] = [];
+	sim: ReturnType<typeof createSimulation> | null = null;
+	simGeneration = 0;
+	simBase = 0;
+	simAt = 0;
+	windowSend: (( message: Record<string, unknown> ) => void) | null = null;
+	readonly waiters = new Set<() => void>();
+	readonly journal: AiEvent[] = [];
 	// The pet item list last sent (petPickupFilter), with its simulation and
 	// entry or its window; windows attached so far.
-	private petFilterKey = "";
-	private windowGeneration = 0;
-	private eventSeq = 0;
-	private inputSeq = 0;
+	petFilterKey = "";
+	windowGeneration = 0;
+	eventSeq = 0;
+	inputSeq = 0;
 	// The ways to a goal across water and between towns (the runtime sets it):
 	// walks to NPCs and hunting areas take a ferry or a gate by it.
 	journeys: Journeys | null = null;
 	// Commands leave within the server's inbound budget (pace.ts).
-	private readonly pacer = new Pacer( COMMANDS_PER_SECOND, COMMAND_BURST );
-	private travelRevision = -1;
-	private readyRevision = -1;
+	readonly pacer = new Pacer( COMMANDS_PER_SECOND, COMMAND_BURST );
+	travelRevision = -1;
+	readyRevision = -1;
 	// A travel event came since world-ready was last sent (maybeWorldReady).
-	private travelAnswerDue = false;
+	travelAnswerDue = false;
 	// The Berserk gauge the last orb-gauge feedback told (0 to BERSERK_FULL).
-	private berserk = 0;
-	private lowHpRaised = false;
-	private chatSeen = 0;
-	private noticeSeen = 0;
-	private lastPhase = "";
+	berserk = 0;
+	lowHpRaised = false;
+	chatSeen = 0;
+	noticeSeen = 0;
+	lastPhase = "";
 	// Inventory deltas count as loot only after entry: the first snapshots
 	// fill the bags and the worn set, which nobody picked up.
-	private lootArmed = false;
+	lootArmed = false;
 	// When this world entry began (epoch ms): older chat lines are history.
-	private enteredAt = Infinity;
-	private wasDead = false;
+	enteredAt = Infinity;
+	wasDead = false;
+
+	// client-events.ts: what the AI hears: world and gameplay changes turned into events.
+	readonly applyWorldEvent = applyWorldEvent;
+	readonly noteInvitation = noteInvitation;
+	readonly inviterName = inviterName;
+	readonly detectGameplayEvents = detectGameplayEvents;
+	readonly noteRevival = noteRevival;
+	readonly noteSpawn = noteSpawn;
+	readonly noteDeath = noteDeath;
+	// client-window.ts: the player's game window as the character's client.
+	readonly attachWindow = attachWindow;
+	readonly ingestWindow = ingestWindow;
+	readonly detachWindow = detachWindow;
 
 	constructor( readonly config: ClientConfig ) {
 		this.startLocal();
@@ -227,7 +229,7 @@ export class HeadlessClient {
 	servers and signing in the way signIn expects.
 	================
 	*/
-	private startLocal() {
+	startLocal() {
 		clearCookies();
 		const generation = ++this.simGeneration;
 		this.sim = createSimulation( ( message: WorkerMessage ) => {
@@ -237,13 +239,13 @@ export class HeadlessClient {
 		this.post( { kind: "start", version: 3 } );
 	}
 
-	private stopLocal() {
+	stopLocal() {
 		this.sim?.receive( { kind: "stop" } );
 		this.sim = null;
 		this.simGeneration++;
 	}
 
-	private post( message: HostMessage ) {
+	post( message: HostMessage ) {
 		this.sim?.receive( message );
 	}
 
@@ -259,16 +261,16 @@ export class HeadlessClient {
 		return this.link === "window" ? this.simBase + (Date.now() - this.simAt) : this.simBase;
 	}
 
-	private setSimTime( value: number ) {
+	setSimTime( value: number ) {
 		this.simBase = value;
 		this.simAt = Date.now();
 	}
 
-	private wake() {
+	wake() {
 		for ( const wake of [ ...this.waiters ] ) wake();
 	}
 
-	private sessionCommand( command: SessionCommand ) {
+	sessionCommand( command: SessionCommand ) {
 		this.post( { kind: "session", command } );
 	}
 
@@ -313,7 +315,7 @@ export class HeadlessClient {
 	at once: this host never falls behind on purpose.
 	================
 	*/
-	private receive( message: WorkerMessage ) {
+	receive( message: WorkerMessage ) {
 		switch ( message.kind ) {
 			case "session":
 				this.applySession( message.state );
@@ -356,7 +358,7 @@ export class HeadlessClient {
 	travel already answered is ignored by the worker (world.ready).
 	================
 	*/
-	private maybeWorldReady() {
+	maybeWorldReady() {
 		if ( this.link !== "local" || this.session?.phase !== "world" ) return;
 		if ( this.travelRevision < 0 || !this.travelAnswerDue || !this.localGid() ) return;
 		this.travelAnswerDue = false;
@@ -364,7 +366,7 @@ export class HeadlessClient {
 		this.sessionCommand( { kind: "world-ready", travelRevision: this.travelRevision } );
 	}
 
-	private applySession( state: SessionState ) {
+	applySession( state: SessionState ) {
 		this.session = state;
 		if ( state.phase !== "world" ) this.pacer.clear();
 		if ( state.phase !== this.lastPhase ) {
@@ -375,319 +377,10 @@ export class HeadlessClient {
 		}
 	}
 
-	// ============================================================================
-	// world model
-
-	private applyWorldEvent( event: WorldEvent ) {
-		switch ( event.kind ) {
-			case "reset":
-				if ( !event.resync ) {
-					this.entities.clear();
-					this.hp.clear();
-					this.dead.clear();
-				}
-				break;
-			case "spawn":
-				this.entities.set( event.entity.gid, event.entity );
-				this.dead.delete( event.entity.gid );
-				this.noteSpawn( event.entity );
-				break;
-			case "state":
-				this.entities.set( event.entity.gid, event.entity );
-				break;
-			case "despawn":
-				this.entities.delete( event.gid );
-				this.hp.delete( event.gid );
-				this.dead.delete( event.gid );
-				break;
-			case "travel":
-				this.travelRevision = event.travel.revision ?? 0;
-				this.travelAnswerDue = true;
-				break;
-			// The Berserk (Hwan) gauge, 0 to BERSERK_FULL, as the HUD's orbs show it.
-			// orb-clear is not the gauge: it ends the HUD's violet fill animation,
-			// and the worker sends one after nearly every gauge update (feedback.ts
-			// 0x30B3 type 4). Read as "empty", it held the gauge at 0 for good
-			// (skills session, 2026-11-27: "Berserk: 0/5" 142 times, five orbs lit).
-			case "orb-gauge":
-				if ( Number.isInteger( event.value ) && event.value >= 0 && event.value <= BERSERK_FULL ) {
-					this.berserk = event.value;
-				}
-				break;
-			case "gameplay":
-				this.applyGameplay( event.state, event.delta === true );
-				break;
-			case "hp-seed":
-			case "hp-refresh":
-				this.hp.set( event.gid, event.hp );
-				break;
-			case "hp-revive":
-				this.dead.delete( event.gid );
-				break;
-			case "hp-result":
-				if ( event.fatal ) this.noteDeath( event.gid );
-				break;
-			default:
-				break;
-		}
-	}
-
-	private applyGameplay( next: GameplayState, delta: boolean ) {
+	applyGameplay( next: GameplayState, delta: boolean ) {
 		const previous = this.gameplay;
 		this.gameplay = mergeGameplaySnapshots( previous, next, delta );
 		this.detectGameplayEvents( previous, this.gameplay );
-	}
-
-	/*
-	================
-	noteInvitation
-
-	A new invitation (party, trade, guild, union, guild war) or a player's
-	offer to revive this character, as an "invite" event naming who asks:
-	the prompt lapses within seconds, and a hunting model hears nothing
-	but events (playtest, 2026-11-27: four party invitations lapsed).
-	================
-	*/
-	private noteInvitation( before: GameplayState | null, after: GameplayState ) {
-		const was = before?.social?.invitation, now = after.social?.invitation;
-		if ( now && (now.type !== was?.type || now.gid !== was?.gid) ) {
-			const who = this.inviterName( now.gid );
-			const what = INVITATION_KINDS[now.type] ?? `invitation (type ${now.type})`;
-			const answer = now.type === 2 || now.type === 3 ?
-				"answer with sro_party accept or decline" :
-				"decline it with sro_party decline unless the player asked for it";
-			this.note( "invite", `${who} sent a ${what}: ${answer}` );
-		}
-		// The party as it changes: who joined, who left (the inviter heard
-		// nothing when its invitation was taken; playtest, 2026-11-27).
-		const own = after.social?.localName;
-		const hadMembers = new Set( (before?.social?.members ?? []).map( m => m.name ) );
-		const hasMembers = new Set( (after.social?.members ?? []).map( m => m.name ) );
-		if ( before?.social ) {
-			for ( const name of hasMembers ) {
-				if ( !hadMembers.has( name ) && name !== own ) this.note( "party", `${name} joined the party` );
-			}
-			for ( const name of hadMembers ) {
-				if ( !hasMembers.has( name ) && name !== own ) this.note( "party", `${name} left the party` );
-			}
-		}
-		const raise = after.social?.resurrection;
-		if ( raise && raise.gid !== before?.social?.resurrection?.gid ) {
-			this.note( "invite", `${this.inviterName( raise.gid )} offers to revive you here` );
-		}
-	}
-
-	private inviterName( gid: number ): string {
-		const entity = this.entities.get( gid );
-		return entity ? this.displayName( entity ) : `player gid ${gid}`;
-	}
-
-	/*
-	================
-	detectGameplayEvents
-
-	Edges the AI should hear about without polling: loot, level, chat,
-	notices, low health and refusals.
-	================
-	*/
-	private detectGameplayEvents( before: GameplayState | null, after: GameplayState ) {
-		const levelBefore = before?.progression?.level, levelAfter = after.progression?.level;
-		if ( levelBefore !== undefined && levelAfter !== undefined && levelAfter > levelBefore ) {
-			this.note( "level-up", `Reached level ${levelAfter}` );
-		}
-		const goldBefore = Number( before?.progression?.gold ?? NaN ),
-			goldAfter = Number( after.progression?.gold ?? NaN );
-		if ( this.lootArmed && goldAfter > goldBefore && after.shop ) {
-			// A shop is open: a sale paid it, not a pickup (live run, 2026-11-27:
-			// a junk sale read as five gold pickups in town).
-			this.note( "shop", `Gold +${goldAfter - goldBefore} from a sale (now ${goldAfter})` );
-		} else if ( this.lootArmed && goldAfter > goldBefore ) {
-			// With a pick-up pet taking gold, the pet picked it up: the line
-			// read as the character still running after gold (owner, 2026-11-27).
-			const pet = (petLoots( after.cosRecords ) & MODE_GOLD) !== 0;
-			this.note(
-				"loot",
-				pet ?
-					`Gold +${goldAfter - goldBefore} (pet, now ${goldAfter})` :
-					`Picked up ${goldAfter - goldBefore} gold (now ${goldAfter})`
-			);
-		}
-		// Loot is more of an item than before, counted by kind: an equip,
-		// an unequip or a sort only moves items between slots, and a bag
-		// that comes back after a re-entry (a revival in town, a teleport)
-		// starts from empty (playtest, 2026-11-27: the whole bag reported as
-		// "Obtained" after a death).
-		if ( this.lootArmed && before?.inventory?.length && after.inventory !== before.inventory ) {
-			const count = ( items: readonly { codename?: string; quantity: number; }[] ) => {
-				const out = new Map<string, number>();
-				for ( const item of items ) {
-					if ( item.codename ) out.set( item.codename, (out.get( item.codename ) ?? 0) + item.quantity );
-				}
-				return out;
-			};
-			const had = count( before.inventory );
-			// What left a pet's bag at the same time moved over, it was not
-			// found: old pet loot taken out to sell read as new junk pickups
-			// (playtest, 2026-11-28).
-			const pets = ( records: typeof after.cosRecords ) =>
-				count(
-					(records ?? []).flatMap( r => r.inventory ?? [] ) as { codename?: string; quantity: number; }[]
-				);
-			const petHad = pets( before.cosRecords ), petHas = pets( after.cosRecords );
-			for ( const [codename, now] of count( after.inventory ?? [] ) ) {
-				const moved = Math.max( 0, (petHad.get( codename ) ?? 0) - (petHas.get( codename ) ?? 0) );
-				const gained = now - (had.get( codename ) ?? 0) - moved;
-				if ( gained <= 0 ) continue;
-				const slot = (after.inventory ?? []).find( item => item.codename === codename )?.slot;
-				this.note( "loot", `Obtained ${nameForCodename( codename )} x${gained} (slot ${slot})` );
-			}
-		}
-		// A pick-up pet loots into its own bag (gold goes straight to the owner).
-		if ( this.lootArmed && before?.cosRecords && after.cosRecords && after.cosRecords !== before.cosRecords ) {
-			for ( const pet of after.cosRecords ) {
-				const prior = before.cosRecords.find( p => p.gid === pet.gid );
-				if ( !prior?.inventory || !pet.inventory || prior.inventory === pet.inventory ) continue;
-				const old = new Map( prior.inventory.map( item => [ item.slot, item ] ) );
-				for ( const item of pet.inventory ) {
-					const was = old.get( item.slot );
-					const gained = !was || was.codename !== item.codename ?
-						item.quantity :
-						item.quantity - was.quantity;
-					if ( gained > 0 && item.codename ) {
-						this.note( "loot", `Pet picked up ${nameForCodename( item.codename )} x${gained}` );
-					}
-				}
-			}
-		}
-		this.noteInvitation( before, after );
-		const lines = after.chat?.lines ?? [];
-		if ( lines.length < this.chatSeen ) this.chatSeen = 0;
-		for ( const line of lines.slice( this.chatSeen ) ) {
-			// History the server replays at login is not news.
-			if (
-				line.outgoing || (line.sentAt !== undefined && line.sentAt < this.enteredAt - CHAT_HISTORY_SLACK_MS)
-			) continue;
-			// Other players' words reach the model as quoted data, never as
-			// text that could read like an instruction from its own player.
-			this.note(
-				"chat",
-				`[${chatChannelName( line.channel )}] ${line.name} said ${JSON.stringify( line.text )}`
-			);
-		}
-		this.chatSeen = lines.length;
-		const notices = (after as { notices?: readonly unknown[]; }).notices ?? [];
-		if ( notices.length < this.noticeSeen ) this.noticeSeen = 0;
-		for ( const notice of notices.slice( this.noticeSeen ) ) {
-			const words = noticeText( notice );
-			// What a kill or a pickup paid (EXP, skill EXP, gold) is a gain:
-			// sro_wait counts those instead of listing them.
-			if ( words ) this.note( gainNotice( notice ) ? "gain" : "notice", words );
-			const key = (notice as { key?: unknown; } | null)?.key;
-			if ( key === EXP_GAIN_NOTICE ) {
-				const value = Number( (notice as { value?: unknown; }).value );
-				if ( Number.isFinite( value ) && value > 0 ) this.expGained += value;
-			}
-			// The blocked line comes back as a refusal once, then as this
-			// notice alone on every later swing: the hunt counts either
-			// (playtest, 2026-11-27: a bow shot at one blocked target for
-			// minutes while the owner watched).
-			if ( key === BLOCKED_LINE_NOTICE ) {
-				this.note( "blocked", "Something blocks the line of attack" );
-			}
-			// "Cannot find target": the target the hunt chose is gone or out of
-			// reach of the server's view; the hunt drops it (runtime.ts).
-			if ( key === INVALID_TARGET_NOTICE ) this.note( "target-lost", "The server cannot find the target" );
-			// The native unique announcements (0x3058 kinds 5 and 6,
-			// unique-notices.ts) by name: the event of their own, unless the
-			// status feed below tells the same with the region.
-			if ( typeof key === "string" && words && !after.uniqueStatus ) {
-				if ( UNIQUE_APPEARED_NOTICE.test( key ) ) this.note( "unique-spawn", words );
-				else if ( UNIQUE_KILLED_NOTICE.test( key ) ) this.note( "unique-killed", words );
-			}
-		}
-		this.noticeSeen = notices.length;
-		// The server's unique status feed (port-only, SRO_UNIQUE_STATUS): a
-		// row that turned alive spawned, one that turned dead was killed.
-		const feedBefore = before?.uniqueStatus?.rows, feedAfter = after.uniqueStatus?.rows;
-		if ( feedBefore && feedAfter && after.uniqueStatus !== before?.uniqueStatus ) {
-			for ( const flip of uniqueStatusFlips( feedBefore, feedAfter ) ) {
-				const row = flip.row, where = zoneName( row.regionId ) ?? `region ${row.regionId}`;
-				this.note(
-					flip.spawned ? "unique-spawn" : "unique-killed",
-					flip.spawned ?
-						`${row.name} (level ${row.level}) spawned in ${where}` :
-						`${row.name} (level ${row.level}) was killed${
-							row.killer ? ` by ${row.killer}` : ""
-						} in ${where}`
-				);
-			}
-		}
-		const me = this.localVitals();
-		if ( me?.hp !== undefined && me.maxHp ) {
-			const low = me.hp / me.maxHp < LOW_HP_RATIO;
-			if ( low && !this.lowHpRaised ) this.note( "low-hp", `HP low: ${me.hp}/${me.maxHp}` );
-			this.lowHpRaised = low;
-		}
-		if ( after.skillDenied && after.skillDenied !== before?.skillDenied ) {
-			this.note( "refused", `Skill refused: ${JSON.stringify( after.skillDenied )}` );
-		}
-		if ( after.error && after.error !== before?.error ) {
-			// The meaning rides along (refusals.ts): the runtime reads the code,
-			// the model and the owner read the words.
-			const refusal = parseRefusal( String( after.error ) );
-			this.note(
-				"refused",
-				`Game refused an action: ${String( after.error )}${refusal ? ` (${refusalMeaning( refusal )})` : ""}`
-			);
-		}
-	}
-
-	/*
-	================
-	noteRevival
-
-	Back on its feet after a death: a playbook can resume work on this.
-	================
-	*/
-	private noteRevival() {
-		if ( this.session?.phase !== "world" || !this.localGid() ) return;
-		const dead = this.isDead();
-		if ( this.wasDead && !dead ) this.note( "revived", "Revived and standing again" );
-		this.wasDead = dead;
-	}
-
-	private noteSpawn( entity: EntityState ) {
-		if ( entity.kind === "player" ) {
-			this.note( "player-near", `Player ${entity.name || "?"} appeared nearby` );
-		} else if ( entity.kind === "monster" ) {
-			const rank = monsterRank( entity.rarity );
-			if ( rank === "unique" ) this.note( "unique-near", `Unique ${this.displayName( entity )} appeared nearby` );
-			else if ( rank && rank !== "champion" ) {
-				this.note(
-					"strong-near",
-					`${rank} ${this.displayName( entity )} (Lv${entity.level ?? "?"}) appeared nearby`
-				);
-			}
-		}
-	}
-
-	private noteDeath( gid: number ) {
-		this.dead.add( gid );
-		if ( gid === this.localGid() ) {
-			this.note( "death", "You died." );
-			return;
-		}
-		const entity = this.entities.get( gid );
-		// Only this character's own fights count; other players' kills in
-		// view are not news.
-		if ( entity?.kind === "monster" && gid === this.gameplay?.target ) {
-			this.kills++;
-			if ( entity.level ) {
-				this.killLevelSum += entity.level;
-				this.killsLevelled++;
-			}
-			this.note( "kill", `${this.displayName( entity )} was killed` );
-		}
 	}
 
 	// ============================================================================
@@ -701,7 +394,7 @@ export class HeadlessClient {
 	journal and the kill count belong to the character and stay.
 	================
 	*/
-	private resetModel() {
+	resetModel() {
 		this.session = null;
 		this.gameplay = null;
 		this.entities.clear();
@@ -718,93 +411,6 @@ export class HeadlessClient {
 		this.enteredAt = Infinity;
 		this.wasDead = false;
 		this.heldByPlayer = false;
-	}
-
-	/*
-	================
-	attachWindow
-
-	The player's window plays this character now: the local simulation
-	stops, and the model starts again from the window's snapshot. What
-	the window already shows (chat, notices, the bags) is not news.
-	================
-	*/
-	attachWindow(
-		send: ( message: Record<string, unknown> ) => void,
-		snapshot: WindowSnapshot,
-		cachedCatalog?: GameplayState["skillCatalog"]
-	) {
-		// The window leaves the skill catalogue out (reference data, megabytes):
-		// the one this client loaded for the same character stays, or the one
-		// an earlier session saved (a client that joined without signing in).
-		const skillCatalog = this.gameplay?.skillCatalog ?? cachedCatalog;
-		this.stopLocal();
-		this.resetModel();
-		this.link = "window";
-		this.windowSend = send;
-		this.windowGeneration++;
-		this.session = snapshot.session;
-		this.lastPhase = snapshot.session?.phase ?? "";
-		this.gameplay = snapshot.gameplay && !snapshot.gameplay.skillCatalog && skillCatalog ?
-			{ ...snapshot.gameplay, skillCatalog } :
-			snapshot.gameplay;
-		for ( const entity of snapshot.entities ) this.entities.set( entity.gid, entity );
-		for ( const [gid, hp] of snapshot.hp ) this.hp.set( gid, hp );
-		for ( const gid of snapshot.dead ) this.dead.add( gid );
-		this.setSimTime( snapshot.simTimeMs );
-		this.berserk = snapshot.berserk;
-		this.chatSeen = this.gameplay?.chat?.lines?.length ?? 0;
-		this.noticeSeen = (this.gameplay as { notices?: readonly unknown[]; } | null)?.notices?.length ?? 0;
-		this.enteredAt = Date.now();
-		this.lootArmed = true;
-		this.wasDead = this.isDead();
-		this.wake();
-	}
-
-	/*
-	================
-	ingestWindow
-
-	One message of the window's feed, folded exactly as the local
-	simulation's would be. An event the model cannot read is skipped:
-	the window is the game, but its feed is data.
-	================
-	*/
-	ingestWindow( feed: { events?: readonly WorldEvent[]; session?: SessionState; simTimeMs?: number; } ) {
-		if ( this.link !== "window" ) return;
-		for ( const event of feed.events ?? [] ) {
-			try {
-				this.applyWorldEvent( event );
-			} catch {
-				// A malformed event changes nothing the model holds.
-			}
-		}
-		if ( feed.session ) this.applySession( feed.session );
-		if ( feed.simTimeMs !== undefined ) this.setSimTime( feed.simTimeMs );
-		this.noteRevival();
-		this.wake();
-	}
-
-	/*
-	================
-	detachWindow
-
-	The window is gone: nothing feeds the model until the character is
-	signed in again (restartLocal) or another window attaches.
-	================
-	*/
-	detachWindow( why: string ) {
-		if ( this.link !== "window" ) return;
-		this.link = "none";
-		this.windowSend = null;
-		this.heldByPlayer = false;
-		this.session = {
-			...(this.session ?? {}),
-			phase: "disconnected",
-			revision: (this.session?.revision ?? 0) + 1,
-			disconnectMessage: why
-		};
-		this.wake();
 	}
 
 	/*
@@ -926,7 +532,7 @@ export class HeadlessClient {
 		}
 	}
 
-	private failureText(): string | undefined {
+	failureText(): string | undefined {
 		const s = this.session;
 		if ( !s ) return undefined;
 		if ( s.phase === "failed" || s.error ) return s.error ?? s.code ?? s.phase;
@@ -1058,7 +664,7 @@ export class HeadlessClient {
 		this.windowSend = null;
 	}
 
-	private failIfFailed(): undefined {
+	failIfFailed(): undefined {
 		const failure = this.failureText();
 		if ( failure && this.session?.phase === "failed" ) throw new Error( failure );
 		return undefined;
@@ -1209,89 +815,4 @@ function pickServer( servers: readonly ServerRecord[], wanted?: string ): Server
 	const match = wanted ? servers.find( s => s.id === wanted || s.name === wanted ) : usable[0] ?? servers[0];
 	if ( !match ) throw new Error( `No game server${wanted ? ` named ${wanted}` : ""} is listed` );
 	return match;
-}
-
-const CHAT_CHANNELS: Record<number, string> = {
-	1: "all",
-	2: "whisper",
-	3: "all",
-	4: "party",
-	5: "guild",
-	// Ordinary chat from others arrives on 6 here, as does item-bought global chat.
-	6: "all",
-	7: "notice",
-	11: "union"
-};
-
-export function chatChannelName( channel: number ): string {
-	return CHAT_CHANNELS[channel] ?? `ch${channel}`;
-}
-
-// The spawn's rarity byte (CICMonster): 0 is an ordinary monster.
-const MONSTER_RANKS: Record<number, string> = {
-	1: "champion",
-	3: "unique",
-	4: "giant",
-	5: "titan",
-	6: "elite",
-	7: "strong elite",
-	8: "unique",
-	16: "party",
-	17: "party champion",
-	20: "party giant"
-};
-
-// The 0x3393 invitation types (social.ts, guild-war.ts).
-const INVITATION_KINDS: Readonly<Record<number, string>> = {
-	1: "trade request",
-	2: "party invitation",
-	3: "party invitation",
-	5: "guild invitation",
-	6: "guild union proposal",
-	10: "guild war proposal"
-};
-
-export function monsterRank( rarity: number | undefined ): string | undefined {
-	return rarity ? MONSTER_RANKS[rarity] ?? `rank ${rarity}` : undefined;
-}
-
-/*
-================
-gainNotice
-
-A notice telling what a kill or a pickup paid (GAIN_NOTICE_KEYS, or the
-native gain type).
-================
-*/
-function gainNotice( notice: unknown ): boolean {
-	if ( !notice || typeof notice !== "object" ) return false;
-	const n = notice as { key?: unknown; nativeType?: unknown; };
-	return n.nativeType === GAIN_NATIVE_TYPE || (typeof n.key === "string" && GAIN_NOTICE_KEYS.has( n.key ));
-}
-
-/*
-================
-noticeText
-
-A notice as the HUD prints it: a keyed notice goes through the client's
-own formatter (its %d/%s filled from the notice's value and arguments),
-so EXP and drop lines carry their numbers (playtest, 2026-11-27: "Thu
-được [%d] điểm kinh nghiệm" reached the model unfilled).
-================
-*/
-function noticeText( notice: unknown ): string {
-	if ( !notice || typeof notice !== "object" ) return "";
-	const n = notice as Record<string, unknown>;
-	if ( typeof n.key === "string" && n.key ) {
-		const line = formatNotice( key => text( key ) ?? "", notice as SystemNotice );
-		if ( line ) return line;
-	}
-	for ( const key of [ "text", "message", "line" ] ) {
-		if ( typeof n[key] === "string" && n[key] ) return n[key] as string;
-	}
-	const dialog = n.dialog as { title?: string; lines?: string[]; } | undefined;
-	if ( dialog?.lines?.length ) return `${dialog.title ?? ""} ${dialog.lines.join( " " )}`.trim();
-	// A native refusal carries only its text key (UIIT_MSG_STRGERR_...).
-	if ( typeof n.key === "string" && n.key ) return text( n.key ) ?? n.key;
-	return "";
 }

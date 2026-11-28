@@ -11,6 +11,8 @@ No game server needed.
 
 ===========================================================================
 */
+import type { WorldEvent } from "@/engine/contracts/world";
+import { applyWorldEvent } from "../src/client-events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
@@ -663,8 +665,7 @@ test("A headless session another login replaced waits instead of signing in agai
 test("The Berserk gauge is what orb-gauge says; the HUD's orb-clear after it leaves it", () => {
 	// No simulation is started: only the world-event fold is driven.
 	const c = Object.create( HeadlessClient.prototype ) as HeadlessClient;
-	const apply = ( event: object ) =>
-		(c as unknown as { applyWorldEvent( event: object ): void; }).applyWorldEvent( event );
+	const apply = ( event: object ) => applyWorldEvent.call( c, event as WorldEvent );
 	apply( { kind: "orb-gauge", value: 3 } );
 	apply( { kind: "orb-clear" } );
 	assert.equal( c.berserkGauge(), 3 );

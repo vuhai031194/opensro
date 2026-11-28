@@ -1,0 +1,136 @@
+/*
+===========================================================================
+
+runtime-shared.ts - what the runtime's modules have in common
+
+Constants, types and small functions that more than one of the runtime's
+modules (runtime.ts and runtime-*.ts) read.
+
+===========================================================================
+*/
+import { type WorldPoint } from "./geo";
+import { AMMO_CODENAMES } from "./loot";
+import type { HuntPlan, Goal } from "./runtime";
+
+export const TICK_MS = 300;
+export const PICKUP_TRIES = 2;
+export const TRIP_TIMEOUT_MS = 240000;
+export const LEAVE_TOWN_DEFAULT = { npc: "Herbalist", item: "hp-potion", quantity: 20 } as const;
+// A trip buys about this many minutes of potions at the measured burn.
+export const SUPPLY_TRIP_MINUTES = 10;
+export const SUPPLY_TRIP_MAX = 100;
+export const SUPPLY_TRIP_ROUNDS = 3;
+// Weapons that shoot (their kind, TID4): what they load, and how to buy
+// more. The secondary socket holds the stack (equiproster.go gives a new
+// bow 250 starter arrows there); arrows bought or looted land in the bag
+// and are not loaded on their own (playtest, 2026-11-27: a bow hunt fired
+// 30 refused shots with 340 arrows in the bag).
+// The Item Mall sells a 10,000-arrow quiver (and the same for bolts) for 8
+// silk, the same ammunition kind (TID 3/3/4/1 and 3/3/4/2): loaded like
+// arrows, and bought in the field instead of a walk (owner, 2026-11-27).
+export const AMMUNITION: Readonly<
+	Record<number, { readonly codename: RegExp; readonly item: string; readonly mall: string; }>
+> = {
+	6: { codename: AMMO_CODENAMES[6], item: "arrow", mall: "ITEM_MALL_QUIVER" },
+	12: { codename: AMMO_CODENAMES[12], item: "bolt", mall: "ITEM_MALL_BOLT" }
+};
+export const AMMO_SLOT = 7;
+// Automatic supply trips (rules, reflexes) keep this share of the gold for
+// teleports and repairs; an explicit sro_shop_buy spends as asked.
+export const SUPPLY_KEEP_GOLD = 0.25;
+// The task that walks a hunt to its area (startHunt).
+export const WALK_TASK = "walk to the hunting area";
+
+export interface HuntState {
+	readonly plan: HuntPlan;
+	readonly startedAt: number;
+	readonly killsAtStart: number;
+	readonly expAtStart: number;
+	// HP potions when the hunt began: a trip that could buy no more than
+	// this (a thin purse) is not walked again until some are used.
+	readonly potionsAtStart: number;
+	// Resting for HP with no potions and no gold (supplyTick), and the HP
+	// when the rest began: a drop means something attacks.
+	resting: boolean;
+	restHp: number;
+	target: number;
+	targetSince: number;
+	lastAttackAt: number;
+	lastCastAt: number;
+	lastBuffAt: number;
+	readonly skipped: Set<number>;
+	// Attackers already told ("Attacked by X"), once each.
+	readonly defending: Set<number>;
+	readonly pickupTries: Map<number, number>;
+	picking: number;
+	pickingSince: number;
+	lootUntil: number;
+	idleSince: number;
+	patrolIndex: number;
+	patrolling: boolean;
+	patrolBest: number;
+	patrolBestAt: number;
+	// A fight on the way (startDefence): the plan it hands back to once
+	// nothing is left to fight. Such a hunt is never saved as the plan,
+	// never patrolled and never widened.
+	readonly returnTo: HuntPlan | null;
+	// The search radius now (widenTick): the plan's, or wider while the
+	// area is thin. The window being measured, its time with no target,
+	// the last tick, and the last change of reach.
+	reach: number;
+	windowAt: number;
+	windowIdleMs: number;
+	lastTickAt: number;
+	reachAt: number;
+	// Told once that even the widest search finds too little (thinArea).
+	thinTold: boolean;
+	// The farm-spot sample under way (spotTick): the counters at its start.
+	spotFrom: FarmCounters;
+	// Patrol frozen (patrolFrozen): where the character last stood still
+	// from, since when, and the last patrol tick.
+	patrolAt: WorldPoint | null;
+	patrolStillSince: number;
+	patrolSeenAt: number;
+}
+
+// The client's running counts a farm-spot sample is the difference of.
+export interface FarmCounters {
+	readonly at: number;
+	readonly kills: number;
+	readonly exp: number;
+	readonly levelSum: number;
+	readonly levelKills: number;
+}
+
+// One farm-spot sample's part of the area rate (noteAreaRate).
+export interface AreaSample {
+	readonly minutes: number;
+	readonly exp: number;
+}
+
+/*
+================
+workingPlan
+
+The plan a hunt works for: a fight on the way's own plan is only the
+moment's, the one it hands back to is what a hold, an errand or a death
+comes back to.
+================
+*/
+export function workingPlan( h: HuntState ): HuntPlan {
+	return h.returnTo ?? h.plan;
+}
+
+// ============================================================================
+// helpers
+
+export function describeGoal( goal: Goal ): string {
+	if ( goal.kind === "level" ) return `reach level ${goal.target}`;
+	if ( goal.kind === "kills" ) return `kill ${goal.target} monsters`;
+	return `earn ${goal.target} gold`;
+}
+
+export function formatDuration( seconds: number ): string {
+	const m = Math.floor( seconds / 60 ), s = seconds % 60;
+	return m ? `${m} min ${s} s` : `${s} s`;
+}
