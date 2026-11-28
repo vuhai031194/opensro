@@ -748,6 +748,81 @@ test("fresh admission on reconnect; WELCOME cannot reuse an old bootstrap barrie
 	assert.deepEqual( mints, [ "transport", "enterworld", "transport", "enterworld" ] );
 	world.dispose();
 });
+test("a re-entry holding the constants digest keeps the published skill table", async t => {
+	const sockets = socketHarness( t ), requirement = { ID: 0, Level: 0 };
+	const skill = {
+		id: 7,
+		group: 1,
+		level: 1,
+		token: false,
+		status: false,
+		effectRider: false,
+		ui: {
+			name: "Speed",
+			spCost: 0,
+			trainable: false,
+			targetRequired: false,
+			cooldownMs: 0,
+			masteries: [ requirement, requirement ],
+			prerequisites: [ requirement, requirement, requirement ]
+		}
+	};
+	let loads = 0;
+	const world = createWorldSession(
+		async () => "ticket",
+		async () => {
+			loads++;
+			return { refSkillSnapshot: [ skill ], refItemSnapshot: [], refObjSnapshot: fixture.refObjSnapshot };
+		},
+		ignoreIncident
+	);
+	// A held answer names the digest, omits the object rows and carries the
+	// character's active buff.
+	const answer = held => {
+		const value = {
+			...bootstrap,
+			refObjSnapshot: held ? null : [],
+			refItemSnapshot: [],
+			sessionConstants: "d1",
+			localPlayerEntry: { ...bootstrap.localPlayerEntry, spawnSkills: held ? [ { id: 7, status: 2 } ] : [] }
+		};
+		const blob = Buffer.from( JSON.stringify( { v: 2, bootstrap: value, references: {} } ) );
+		const p = Buffer.alloc( 9 + blob.length );
+		p[0] = 1;
+		p.writeUInt32LE( blob.length, 5 );
+		blob.copy( p, 9 );
+		return p;
+	};
+	const admit = async ( socket, held, resumed ) => {
+		socket.onopen();
+		socket.receive( 2, welcome( resumed ) );
+		world.step( 2 );
+		await settle();
+		world.step( 3 );
+		socket.receive( 7, answer( held ) );
+		world.step( 4 );
+		await settle();
+		world.step( 5 );
+		for ( const row of rows ) socket.receive( row.opcode, row.payload );
+		world.step( 6 );
+		let pending;
+		while ( (pending = world.take()) ) world.ack( pending.sequence );
+		world.step( 7 );
+		assert.equal( world.status().error, undefined );
+		assert.equal( world.status().phase, "world" );
+	};
+	world.enter( "fixture", "shard", "http://localhost:9000" );
+	await settle();
+	world.step( 1 );
+	await admit( sockets[0], false, false );
+	world.disconnect();
+	world.reconnect();
+	await settle();
+	world.step( 8 );
+	await admit( sockets[1], true, true );
+	assert.equal( loads, 1, "the held answer loads no references" );
+	world.dispose();
+});
 /*
 ================
 partyFrames

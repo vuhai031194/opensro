@@ -137,6 +137,13 @@ test("From the field no trip for an unpaid stage or a stage still counting", () 
 	assert.deepEqual( questPlan( { ...w, records: [ counting ] }, false ).visit, [] );
 });
 
+test("An unpaid quest never moves the hunt", () => {
+	const q = quest( 8, { exp: 0, gold: 0 } );
+	const w = world( { cat: new QuestCatalog( [ q ] ), records: [ record( 8, 1 ) ] } );
+	assert.equal( questPlan( w, false ).area, undefined );
+	assert.equal( questPlan( { ...w, cat: new QuestCatalog( [ quest( 8, {} ) ] ) }, false ).area?.quest, "Q8" );
+});
+
 test("A collect quest filled by any monster is hunted, not visited", () => {
 	const q = quest( 7, {
 		objectives: [ { kind: 1, collect: "H", collectCount: 10, drop: { item: "H", any: true, chance: 5 } } ]

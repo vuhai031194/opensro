@@ -34,6 +34,17 @@ export function noteRecall( c: HeadlessClient, point: WorldPoint ) {
 	recalls.set( c, { point, at: Date.now() } );
 }
 
+// The recall point, kept in the playbook: the server keeps it too, but a
+// reconnect starts a new client that knew of none and walked eight minutes
+// back to the farm (playtest, 2026-11-28).
+export function lastRecall( c: HeadlessClient ): WorldPoint | undefined {
+	return recalls.get( c )?.point;
+}
+
+export function restoreRecall( c: HeadlessClient, point: WorldPoint ) {
+	if ( !recalls.has( c ) ) recalls.set( c, { point, at: 0 } );
+}
+
 // The premium package's reverse returns left today.
 export function premiumReverses( c: HeadlessClient ): number {
 	return (c.gameplay?.countJobs ?? [])
@@ -85,7 +96,5 @@ export async function reverseToSpot(
 		ARRIVE_WAIT_MS
 	);
 	const at = c.localPosition()?.point;
-	const arrived = !c.isDead() && !refused() && !!at && distance( at, goal ) < WORTH_FROM;
-	if ( arrived ) recalls.delete( c );
-	return arrived;
+	return !c.isDead() && !refused() && !!at && distance( at, goal ) < WORTH_FROM;
 }

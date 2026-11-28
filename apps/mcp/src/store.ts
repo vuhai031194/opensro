@@ -41,6 +41,8 @@ export interface Playbook {
 	spots?: FarmSpot[];
 	// Where it last stood in town: walks to hunting areas are measured from there.
 	home?: { readonly x: number; readonly y: number; };
+	// Where the last return scroll was read (reverse.ts).
+	recall?: { readonly x: number; readonly y: number; };
 }
 
 export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window" | "quests";

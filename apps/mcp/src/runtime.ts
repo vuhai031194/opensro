@@ -40,15 +40,17 @@ import {
 	repairAll,
 	restock,
 	walkOrigin,
+	wornLow,
 	BAG_FIRST_SLOT
 } from "./actions";
 import { areaLevel, betterArea, Walks } from "./areas";
+import { crossToward, Journeys, traveller, viaText } from "./travel";
 import { fmtPoint } from "./context";
 import { loadAtlas } from "./tools-guide";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { BERSERK_FULL, type HeadlessClient, type TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
-import { premiumReverses, REVERSE_SCROLL, reverseToSpot } from "./reverse";
+import { lastRecall, premiumReverses, restoreRecall, REVERSE_SCROLL, reverseToSpot } from "./reverse";
 import { autoQuests, QuestDuty, questHunt } from "./quest-duty";
 import type { QuestCatalog } from "./quests";
 import { openStorage } from "./storage";
@@ -167,6 +169,14 @@ const BERSERK_RANKS: ReadonlySet<string> = new Set( [
 ] );
 const DEFEND_LEVELS = 99;
 const HIT_RECENT_MS = 2500;
+// On a walk, attackers this many levels or more under the character are
+// walked through while HP stays above WALK_FIGHT_HP of the maximum.
+const WALK_IGNORE_BELOW = 4;
+const WALK_FIGHT_HP = 0.7;
+// Gear is repaired in town at this share of durability left, and from the
+// field at this one.
+const TOWN_REPAIR_SHARE = 0.5;
+const FIELD_REPAIR_SHARE = 0.12;
 // Leaving for a hunt with fewer HP potions than this, the character
 // first buys some at the Herbalist: a player stocks up before leaving
 // town, not after walking out (the playbook's restock rule, when it has
@@ -660,6 +670,8 @@ export class Runtime {
 	private questCheckAt = 0;
 	private questing = false;
 	private readonly walks: Walks;
+	// Walks with the ferries and gates on the way (travel.ts).
+	private readonly journeys: Journeys;
 	// Where the character last stood in town (areas are walked to from there).
 	home: WorldPoint | undefined;
 	// The area check (areaTick): when next, a search under way, the last move.
@@ -781,9 +793,11 @@ export class Runtime {
 		this.client = deps.client;
 		this.eventCursor = deps.client.lastEventSeq();
 		this.walks = deps.walks ?? new Walks( deps.nav );
+		this.journeys = new Journeys( this.walks );
+		deps.client.journeys = this.journeys;
 		this.questDuty = new QuestDuty(
 			deps.client,
-			{ walk: deps.nav, reach: this.walks },
+			{ walk: deps.nav, reach: this.journeys.lengthFor( () => traveller( deps.client ) ) },
 			deps.store,
 			deps.character
 		);
@@ -863,6 +877,7 @@ export class Runtime {
 		if ( saved.hunt ) this.lastPlan = { ...saved.hunt, center: { ...saved.hunt.center, dungeon: false } };
 		if ( Array.isArray( saved.spots ) ) this.spots = saved.spots;
 		if ( saved.home ) this.home = { x: saved.home.x, y: saved.home.y, dungeon: false };
+		if ( saved.recall ) restoreRecall( this.client, { x: saved.recall.x, y: saved.recall.y, dungeon: false } );
 	}
 
 	save() {
@@ -882,12 +897,14 @@ export class Runtime {
 				...(this.lastPlan.stay ? { stay: true } : {})
 			} :
 			undefined;
+		const recall = lastRecall( this.client );
 		this.deps.store?.savePlaybook( this.deps.character, {
 			rules: this.rules,
 			hunt,
 			potion: this.potion,
 			spots: this.spots,
-			...(this.home ? { home: { x: Math.round( this.home.x ), y: Math.round( this.home.y ) } } : {})
+			...(this.home ? { home: { x: Math.round( this.home.x ), y: Math.round( this.home.y ) } } : {}),
+			...(recall ? { recall: { x: Math.round( recall.x ), y: Math.round( recall.y ) } } : {})
 		} );
 	}
 
@@ -974,9 +991,14 @@ export class Runtime {
 						}
 					}
 					if ( this.taskAborted ) return "cancelled";
+					// Worn gear is repaired before the way out, not after it breaks.
+					await this.repairBeforeLeaving();
+					if ( this.taskAborted ) return "cancelled";
 					// The quests' NPCs first, while still in town.
 					plan = await this.townQuests( plan );
 					if ( this.taskAborted ) return "cancelled";
+					// Back to a farm the last recall left: by reverse return.
+					if ( inTown( this.client ) ) await reverseToSpot( this.client, plan.center, 0 );
 					const r = await this.walkToArea( plan );
 					if ( this.taskAborted ) return "cancelled";
 					if ( r.attacked ) {
@@ -1289,17 +1311,30 @@ export class Runtime {
 		};
 		let best = Infinity;
 		await this.speedUp( plan.center );
+		// Over the river or in another town: the ferry or gate first.
+		const crossing = await crossToward(
+			c,
+			this.deps.nav,
+			plan.center,
+			TRIP_TIMEOUT_MS,
+			() => this.taskAborted || this.walkThreat()
+		);
+		const where = () => c.localPosition()?.point ?? plan.center;
+		if ( !this.taskAborted && !c.isDead() && this.walkThreat() ) {
+			return { reached: false, attacked: true, at: where() };
+		}
+		if ( crossing ) return { reached: false, attacked: false, at: where(), note: crossing };
 		for ( let walk = 0;; walk++ ) {
 			const r = await walkTo(
 				c,
 				this.deps.nav,
 				plan.center,
 				TRIP_TIMEOUT_MS,
-				() => this.taskAborted || inside() || this.underAttack()
+				() => this.taskAborted || inside() || this.walkThreat()
 			);
 			const left = distance( r.at, plan.center );
 			if ( left <= plan.radius + APPROACH_SLACK ) return { reached: true, attacked: false, at: r.at };
-			if ( !this.taskAborted && !c.isDead() && this.underAttack() ) {
+			if ( !this.taskAborted && !c.isDead() && this.walkThreat() ) {
 				return { reached: false, attacked: true, at: r.at };
 			}
 			if (
@@ -1327,6 +1362,25 @@ export class Runtime {
 			this.client.tracked().some( e =>
 				e.kind === "monster" && e.hp !== 0 && distance( e.pos, here ) <= DEFEND_RADIUS
 			);
+	}
+
+	/*
+	================
+	walkThreat
+
+	Whether an attack stops a walk to the hunting area: always with HP under
+	WALK_FIGHT_HP, else only for an attacker less than WALK_IGNORE_BELOW
+	levels under the character. Stopping for every weak monster made a short
+	walk take minutes (playtest, 2026-11-28).
+	================
+	*/
+	private walkThreat(): boolean {
+		if ( !this.underAttack() ) return false;
+		const c = this.client, me = c.localVitals(), level = c.gameplay?.progression?.level;
+		if ( !level || !me?.maxHp || (me.hp ?? me.maxHp) / me.maxHp < WALK_FIGHT_HP ) return true;
+		const striking = this.attackers();
+		if ( !striking.size ) return true;
+		return c.tracked().some( e => striking.has( e.gid ) && (e.level ?? level) > level - WALK_IGNORE_BELOW );
 	}
 
 	/*
@@ -3216,6 +3270,7 @@ export class Runtime {
 			this.buildTick( now );
 			this.outfitTick( now );
 			this.speedTick( now );
+			if ( this.wearTick( now ) ) return;
 			if ( this.bagTick( h, now ) ) return;
 			this.questTick( h, now );
 			this.areaTick( h, now, level ?? 1 );
@@ -3423,12 +3478,13 @@ export class Runtime {
 			if ( this.deps.quests && await this.questDuty.holds( this.deps.quests, h.plan.center ) ) return;
 			const origin = walkOrigin( this.client, this.home );
 			if ( !origin ) return;
+			const walks = this.journeys.lengthFor( () => traveller( this.client ) );
 			const found = await betterArea( atlas, {
 				level,
 				origin,
 				current: h.plan.center,
 				supply: placePoints( "Herbalist" )
-			}, this.walks );
+			}, walks );
 			// The search takes a while: the hunt it was for may be gone.
 			if ( this.hunt !== h || this.task || this.held() ) return;
 			const why = thin ?? `Monsters here average level ${Math.round( mean! )}, you are level ${level}`;
@@ -3436,20 +3492,23 @@ export class Runtime {
 			if ( !found ) {
 				this.client.note(
 					"hunt",
-					`${why}: no better area a walk reaches, so the hunt stays here (areas across a river or in another town need the ferry or a gate: sro_teleport)`
+					`${why}: no better area within reach (ferries and gates included), so the hunt stays here`
 				);
 				return;
 			}
 			const { area, walk } = found;
 			// From the field the way there may only lead through town.
 			const here = this.client.localPosition()?.point;
-			const direct = here && !inTown( this.client ) ? await this.walks.length( here, area.center ) : undefined;
+			const direct = here && !inTown( this.client ) ? await walks.length( here, area.center ) : undefined;
+			const way = await this.journeys.plan( origin, area.center, traveller( this.client ) );
 			if ( this.hunt !== h || this.task || this.held() ) return;
 			this.client.note(
 				"hunt",
 				`${why}: moving the hunt to ${
 					fmtPoint( area.center )
-				}, monsters Lv ${area.minLevel}-${area.maxLevel}, a walk of ${Math.round( walk )} units from town`
+				}, monsters Lv ${area.minLevel}-${area.maxLevel}, a walk of ${Math.round( walk )} units${
+					way?.via ? ` by ${viaText( way.via )}` : ""
+				}`
 			);
 			const plan = { ...workingPlan( h ), center: area.center, radius: area.radius };
 			if ( direct === null || (direct !== undefined && direct > walk * DETOUR_WORTH_RECALL) ) {
@@ -4022,6 +4081,33 @@ export class Runtime {
 		if ( !h?.target ) return;
 		h.skipped.add( h.target );
 		h.target = 0;
+	}
+
+	/*
+	================
+	repairBeforeLeaving / wearTick
+
+	Gear worn to TOWN_REPAIR_SHARE is repaired while the hunt is still in
+	town; worn to FIELD_REPAIR_SHARE out hunting, a repair trip goes before
+	it breaks. A weapon broke five minutes into a hunt that left town
+	without a look at it (playtest, 2026-11-28).
+	================
+	*/
+	private async repairBeforeLeaving() {
+		const c = this.client;
+		if ( !inTown( c ) || !wornLow( c, TOWN_REPAIR_SHARE ) ) return;
+		try {
+			c.note( "task", await this.repairErrand( "Blacksmith" ) );
+		} catch ( error ) {
+			c.note( "task", `Leaving without repairs: ${error instanceof Error ? error.message : String( error )}` );
+		}
+	}
+
+	private wearTick( now: number ): boolean {
+		if ( now - this.repairAskedAt < REPAIR_GAP_MS || !wornLow( this.client, FIELD_REPAIR_SHARE ) ) return false;
+		this.repairAskedAt = now;
+		this.client.note( "hunt", "Gear is nearly broken: going to the Blacksmith before it breaks" );
+		return this.runTask( "repair worn gear", () => this.repairErrand( "Blacksmith" ) );
 	}
 
 	/*

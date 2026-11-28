@@ -235,9 +235,11 @@ function talking( facts: QuestFacts, q: QuestDef, r: QuestRecord ): boolean {
 	return (!hunting( q ) || !!q.staged) && !!r.targetIds[0] && !facts.counting( r );
 }
 
-// A quest that may move the hunt to its monsters, and keeps it there.
+// A quest that may move the hunt to its monsters, and keeps it there. One
+// that pays nothing never does: the tutorial's kill stage took a level-21
+// hunt back across the river to level-1 monsters (playtest, 2026-11-28).
 function movesHunt( q: QuestDef ): boolean {
-	return hunting( q ) && !champions( q ) && !rareDrop( q );
+	return pays( q ) && hunting( q ) && !champions( q ) && !rareDrop( q );
 }
 
 /*
@@ -456,7 +458,7 @@ export class QuestDuty {
 	constructor(
 		private readonly client: HeadlessClient,
 		// The walks' route service, and the walk lengths the reach checks ask.
-		private readonly routes: { readonly walk: NavQuery | null; readonly reach: Walks; },
+		private readonly routes: { readonly walk: NavQuery | null; readonly reach: Pick<Walks, "length">; },
 		private readonly store: Store | null,
 		private readonly character: string
 	) {}

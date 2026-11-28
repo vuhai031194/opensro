@@ -43,11 +43,17 @@ import { etcTypePair } from "@/engine/foundation/gameplay/ground-item";
 import { codenameForRef, nameForCodename, nameForRef, searchKey, text, zoneName } from "./names";
 import { uniqueStatusFlips } from "@/engine/foundation/gameplay/unique-status";
 import { toWorld, type WirePose, type WorldPoint } from "./geo";
+import { Pacer } from "./pace";
+import type { Journeys } from "./travel";
 import { MODE_GOLD, petLoots } from "./pets";
 import { parseRefusal, refusalMeaning } from "./refusals";
 
 // How long sign-in waits for the server list, then for the login; a caller
 // with a tool deadline passes a smaller budget (sro_connect retries).
+// Under the server's 25 frames a second and burst of 75 (pace.ts), with room
+// for the frames the client sends on its own.
+const COMMANDS_PER_SECOND = 15;
+const COMMAND_BURST = 30;
 const SIGN_IN_LIST_MS = 20000;
 const SIGN_IN_LOGIN_MS = 30000;
 
@@ -180,6 +186,11 @@ export class HeadlessClient {
 	private windowGeneration = 0;
 	private eventSeq = 0;
 	private inputSeq = 0;
+	// The ways to a goal across water and between towns (the runtime sets it):
+	// walks to NPCs and hunting areas take a ferry or a gate by it.
+	journeys: Journeys | null = null;
+	// Commands leave within the server's inbound budget (pace.ts).
+	private readonly pacer = new Pacer( COMMANDS_PER_SECOND, COMMAND_BURST );
 	private travelRevision = -1;
 	private readyRevision = -1;
 	// A travel event came since world-ready was last sent (maybeWorldReady).
@@ -354,6 +365,7 @@ export class HeadlessClient {
 
 	private applySession( state: SessionState ) {
 		this.session = state;
+		if ( state.phase !== "world" ) this.pacer.clear();
 		if ( state.phase !== this.lastPhase ) {
 			if ( [ "disconnected", "reconnecting", "failed" ].includes( state.phase ) ) {
 				this.note( "connection", `Connection ${state.phase}${state.error ? `: ${state.error}` : ""}` );
@@ -513,8 +525,17 @@ export class HeadlessClient {
 				return out;
 			};
 			const had = count( before.inventory );
+			// What left a pet's bag at the same time moved over, it was not
+			// found: old pet loot taken out to sell read as new junk pickups
+			// (playtest, 2026-11-28).
+			const pets = ( records: typeof after.cosRecords ) =>
+				count(
+					(records ?? []).flatMap( r => r.inventory ?? [] ) as { codename?: string; quantity: number; }[]
+				);
+			const petHad = pets( before.cosRecords ), petHas = pets( after.cosRecords );
 			for ( const [codename, now] of count( after.inventory ?? [] ) ) {
-				const gained = now - (had.get( codename ) ?? 0);
+				const moved = Math.max( 0, (petHad.get( codename ) ?? 0) - (petHas.get( codename ) ?? 0) );
+				const gained = now - (had.get( codename ) ?? 0) - moved;
 				if ( gained <= 0 ) continue;
 				const slot = (after.inventory ?? []).find( item => item.codename === codename )?.slot;
 				this.note( "loot", `Obtained ${nameForCodename( codename )} x${gained} (slot ${slot})` );
@@ -1061,12 +1082,12 @@ export class HeadlessClient {
 			);
 		}
 		if ( this.session?.phase !== "world" ) throw new Error( "Not in the world. Call sro_connect first." );
-		const inputSeq = ++this.inputSeq;
-		if ( this.link === "window" ) {
-			this.windowSend?.( { t: "command", command } );
-			return inputSeq;
-		}
-		this.sessionCommand( { kind: "gameplay", command, inputSeq } );
+		const inputSeq = ++this.inputSeq, link = this.link;
+		this.pacer.run( () => {
+			if ( this.session?.phase !== "world" || this.link !== link ) return;
+			if ( link === "window" ) this.windowSend?.( { t: "command", command } );
+			else this.sessionCommand( { kind: "gameplay", command, inputSeq } );
+		} );
 		return inputSeq;
 	}
 

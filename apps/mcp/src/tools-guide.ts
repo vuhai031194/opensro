@@ -13,6 +13,7 @@ facts about this shard rather than from memories of other versions.
 import { z } from "zod";
 import { placePoints, walkOrigin } from "./actions";
 import { reachableAreas, walkScore } from "./areas";
+import { Journeys, traveller, viaText } from "./travel";
 import { MODE_GOLD, PICKUP_BAND, pickupOn } from "./pets";
 import type { HeadlessClient } from "./client";
 import { fail, fmtPoint, guard, ok, requireWorld, type Ctx } from "./context";
@@ -175,9 +176,14 @@ async function huntGuide(
 	}
 	const open = ( area: HuntArea ) => 1 - WALL_PENALTY * (walls.get( area ) ?? 0);
 	const sorted = [ ...ranked ].sort( ( x, y ) => y.score * open( y ) - x.score * open( x ) );
-	// Only areas a walk reaches are offered, ranked by that walk.
-	const reach = a.check_routes && ctx.walks ?
-		await reachableAreas( sorted, origin, ctx.walks, { want: a.limit, budgetMs: GUIDE_ROUTE_MS } ) :
+	// Only areas a walk reaches (a ferry or gate on the way) are offered,
+	// ranked by that walk.
+	const journeys = ctx.walks ? new Journeys( ctx.walks ) : undefined;
+	const reach = a.check_routes && journeys ?
+		await reachableAreas( sorted, origin, journeys.lengthFor( () => traveller( c ) ), {
+			want: a.limit,
+			budgetMs: GUIDE_ROUTE_MS
+		} ) :
 		undefined;
 	const walkOf = new Map( (reach?.reached ?? []).map( r => [ r.area, r.walk ] ) );
 	const walked = ( area: HuntArea ) => {
@@ -191,7 +197,7 @@ async function huntGuide(
 		] :
 		sorted).slice( 0, a.limit );
 	const unreached = reach?.unreached.length ?
-		`Left out, no walk reaches them (another bank or town: a ferry or teleport): ${
+		`Left out, out of reach even by ferry or gate: ${
 			reach.unreached.map( x => fmtPoint( x.center ) ).join( ", " )
 		}.` :
 		"";
@@ -222,8 +228,10 @@ async function huntGuide(
 		const walk = walkOf.get( area );
 		const seconds = Math.round( (walk ?? area.distance) / WALK_SPEED );
 		const time = `about ${seconds < 90 ? `${seconds} s` : `${Math.round( seconds / 60 )} min`}`;
+		const journey = walk !== undefined ? await journeys?.plan( origin, area.center, traveller( c ) ) : undefined;
+		const by = journey?.via ? ` by ${viaText( journey.via )}` : "";
 		const way = walk !== undefined ?
-			`a walk of ${Math.round( walk )} units from ${fmtPoint( origin )}, ${time}` :
+			`a walk of ${Math.round( walk )} units from ${fmtPoint( origin )}${by}, ${time}` :
 			`${time} on foot in a straight line${reach ? "; walk not checked yet, ask again" : ""}`;
 		lines.push(
 			`${i + 1}. ${zone ? `${zone} ` : ""}${

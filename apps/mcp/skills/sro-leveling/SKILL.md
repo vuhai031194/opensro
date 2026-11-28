@@ -20,8 +20,9 @@ benchmark: tools/live/grind.mjs
    it names (`sro_hunt_start targets=[...]` there): the kills pay twice. Otherwise:
 1. Monsters from level - 2 to level + 2 are the window; slightly above your level pays more EXP a kill,
    and EXP falls off fast below it. `sro_guide topic=hunt` ranks areas from the shard's spawn atlas for
-   exactly this window, and offers only areas a walk reaches, ranked by that walk (it leaves out the ones
-   across a river or in another town and names them). Take the first area unless `sro_notes` says it is
+   exactly this window, and offers only areas within reach, ranked by the walk there: an area across the
+   river or in another town says which ferry or gate it goes by (the hunt takes it itself; its fee is
+   paid in gold). It names the areas out of reach. Take the first area unless `sro_notes` says it is
    bad. The guide also weighs the walk to the nearest Herbalist (printed per area): every supply trip
    pays it.
 2. The status line "Farm spots for level L: ..." lists where this character earned the most EXP a minute

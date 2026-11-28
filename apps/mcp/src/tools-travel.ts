@@ -13,21 +13,17 @@ then wait for the world to come back at the destination.
 */
 import { z } from "zod";
 import type { InventoryItem } from "@/engine/contracts/gameplay";
-import { BAG_FIRST_SLOT, closeNpc, goToNpc } from "./actions";
+import { BAG_FIRST_SLOT } from "./actions";
 import type { HeadlessClient } from "./client";
-import { lastNotice, openStorage, storage, storageMove, type StorageView } from "./storage";
+import { openStorage, storage, storageMove, type StorageView } from "./storage";
 import { fail, fmtPoint, guard, ok, requireAlive, requireWorld, type Ctx } from "./context";
 import { distance } from "./geo";
-import { itemSearch, nameForCodename, namesLoaded, text } from "./names";
-import { walkTo } from "./nav";
+import { itemSearch, nameForCodename, namesLoaded } from "./names";
+import { pointName, takeLink } from "./travel";
 import { linksFrom, loadTeleports, type TeleportData, type TeleportLink, type TeleportPoint } from "./teleports";
 
 const NEAR_SOURCES = 400;
-const GATE_REACH = 40;
 const WALK_BUDGET_MS = 30000;
-const TRAVEL_START_MS = 10000;
-const TRAVEL_DONE_MS = 25000;
-const CAPABILITY_TELEPORT = 0x80;
 
 function itemName( i: InventoryItem ): string {
 	return i.codename ? nameForCodename( i.codename ) : i.name ?? `item ${i.refObjId}`;
@@ -43,10 +39,6 @@ function storageText( s: StorageView ): string {
 
 // ============================================================================
 // teleports
-
-function pointName( p: TeleportPoint ): string {
-	return text( p.zoneSymbol ) ?? p.codename;
-}
 
 function linkText( data: TeleportData, l: TeleportLink ): string {
 	const target = data.points.get( l.target )!;
@@ -195,62 +187,14 @@ export function registerTravelTools( ctx: Ctx ) {
 			if ( Number( c.gameplay?.progression?.gold ?? 0 ) < l.fee ) {
 				return fail( `Not enough gold for ${linkText( data, l )}.` );
 			}
-			closeNpc( c );
-			const here = c.localPosition()?.point;
-			if ( here && distance( here, s.point.arrival ) > GATE_REACH ) {
-				const walked = await walkTo( c, ctx.nav, s.point.arrival, WALK_BUDGET_MS );
-				if ( !walked.arrived && distance( walked.at, s.point.arrival ) > GATE_REACH ) {
-					return ok(
-						`Walking to ${pointName( s.point )}: stopped at ${
-							fmtPoint( walked.at )
-						}; call again to continue.`
-					);
-				}
-			}
-			const gate = c.tracked().find( e => e.raw.refObjId === s.point.ref );
-			if ( !gate ) return fail( `${pointName( s.point )} is not in sight from here.` );
-			c.command( { kind: "select", gid: gate.gid } );
-			await c.sleepUntil(
-				() =>
-					c.gameplay?.target === gate.gid && !c.gameplay?.targetPending &&
-					c.gameplay?.targetCapabilities !== undefined,
-				5000
-			);
-			if ( !((c.gameplay?.targetCapabilities ?? 0) & CAPABILITY_TELEPORT) ) {
-				return fail(
-					`${
-						pointName( s.point )
-					} offers no teleport on this shard right now (the server holds no live link for it).`
-				);
-			}
-			const travel = c.travelState().revision, notices = c.gameplay?.notices?.length ?? 0;
-			c.command( {
-				kind: "travel-gate",
-				gid: gate.gid,
-				type: 2,
-				target: l.target,
-				...(l.minLevel ? { minLevel: l.minLevel } : {})
-			} );
-			const started = await c.sleepUntil(
-				() => c.travelState().revision !== travel || (c.gameplay?.notices?.length ?? 0) > notices,
-				TRAVEL_START_MS
-			);
-			if ( c.travelState().revision === travel ) {
-				const why = lastNotice( c, notices );
-				return fail(
-					`The teleport was refused${
-						why ? `: ${why}` : started ? "" : " (no answer: the link may not be live)"
-					}.`
-				);
-			}
 			const target = data.points.get( l.target )!;
-			const arrived = await c.sleepUntil( () => {
-				const at = c.localPosition()?.point;
-				return c.inWorld() && c.travelState().settled && !!at && distance( at, target.arrival ) < 60;
-			}, TRAVEL_DONE_MS );
-			return arrived ?
-				ok( `Arrived at ${pointName( target )} ${fmtPoint( c.localPosition()!.point )}.` ) :
-				ok( `Travelling to ${pointName( target )}; sro_wait until the world is back.` );
+			const taken = await takeLink( c, ctx.nav, { link: l, from: s.point, to: target }, WALK_BUDGET_MS );
+			if ( taken.arrived ) {
+				return ok( `Arrived at ${pointName( target )} ${fmtPoint( c.localPosition()!.point )}.` );
+			}
+			if ( taken.walking ) return ok( `On the way: ${taken.why}; call again to continue.` );
+			if ( c.travelState().settled ) return fail( `${taken.why}.` );
+			return ok( `Travelling to ${pointName( target )}; sro_wait until the world is back.` );
 		} )
 	);
 }

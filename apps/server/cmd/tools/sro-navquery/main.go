@@ -293,6 +293,17 @@ func homingRoute(authority *movement.WaterValidator, from, to pose) ([]pose, mon
 
 /*
 ================
+outdoor
+
+The open world, by the plane owner (simulation.PlaneKindOf).
+================
+*/
+func outdoor(region uint16) bool {
+	return simulation.PlaneKindOf(region) == simulation.PlaneOutdoor
+}
+
+/*
+================
 viaRoute
 
 A long outdoor walk in two halves through a spot at its middle. Nil when
@@ -300,7 +311,7 @@ the walk is short or too long, indoors, or no spot joins both halves.
 ================
 */
 func viaRoute(authority *movement.WaterValidator, from, to pose) ([]pose, int) {
-	if worldgeom.IsDungeonRegion(from.Region) || worldgeom.IsDungeonRegion(to.Region) {
+	if !outdoor(from.Region) || !outdoor(to.Region) {
 		return nil, 0
 	}
 	if length := legUnits(from, to); length < viaMinUnits || length > viaMaxUnits {
@@ -432,7 +443,7 @@ is, so the result is never worse than the route itself.
 */
 func smoothRoute(authority *movement.WaterValidator, from pose, points []pose) []pose {
 	// Dungeon walks keep the planner's own points.
-	if worldgeom.IsDungeonRegion(from.Region) {
+	if !outdoor(from.Region) {
 		return points
 	}
 	var legs []pose

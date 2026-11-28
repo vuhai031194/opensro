@@ -20,6 +20,12 @@ benchmark: tools/live/wave1.mjs
 | Back to the field after a town errand | a Reverse Return Scroll (17 silk) to where the return scroll was read, instead of walking back (sro-mall) |
 | A long walk anyway (over about 400 units) | a speed scroll first: the runtime uses or buys one (+100%, 60 min) |
 
+## The hunt crosses by itself
+
+Walks of the hunt, of its errands and to NPCs take a ferry or a town gate on the way when the goal lies
+across it ("Going by China East Ferry to Western China East Ferry (500 gold)"). Do not take it by hand
+first: only wait. `sro_teleport` is for trips the player names.
+
 ## Teleports
 
 1. `sro_teleport` lists the teleport points near you and where each goes, with fee and level band.

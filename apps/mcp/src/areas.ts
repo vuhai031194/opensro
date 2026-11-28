@@ -23,11 +23,12 @@ const ORIGIN_CELL = 200;
 // Spawn points this far past a hunt's radius are still its monsters.
 const LEVEL_MARGIN = 20;
 // A hunt moving itself (betterArea): monsters at most this far above the
-// character, a walk at most this long (7 minutes), an area at least this
+// character, a walk at most this long (12 minutes, a ferry on the way: a
+// reverse return brings it back from town afterwards), an area at least this
 // far from the one it leaves; the first MOVE_CHOICES reached of
 // MOVE_CANDIDATES are compared, asked for at most MOVE_BUDGET_MS.
 const MOVE_ABOVE = 1;
-const MOVE_MAX_WALK = 2000;
+const MOVE_MAX_WALK = 3500;
 const MOVE_FAR_ENOUGH = 150;
 const MOVE_CANDIDATES = 12;
 const MOVE_CHOICES = 3;
@@ -114,7 +115,7 @@ export interface ReachedArea {
 }
 
 export interface Reach {
-	// Areas a walk reaches, nearest first.
+	// Areas a walk reaches (a ferry or gate on the way counted), nearest first.
 	readonly reached: readonly ReachedArea[];
 	readonly unreached: readonly HuntArea[];
 	// Left when enough were found or the time ran out.

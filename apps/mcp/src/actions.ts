@@ -15,6 +15,7 @@ import { noteRecall } from "./reverse";
 import type { HeadlessClient, TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { closeNpc, type NavQuery, walkTo } from "./nav";
+import { crossToward } from "./travel";
 import {
 	codenameForRef,
 	itemSearch,
@@ -56,6 +57,9 @@ const INVENTORY_IDLE_MS = 4000;
 // Selecting an NPC: tries, and the wait for each answer.
 const SELECT_ATTEMPTS = 2;
 const SELECT_WAIT_MS = 4000;
+// The client's own limit on an unanswered selection (targeting.ts
+// REPLY_LIMIT_MS).
+const SELECT_PENDING_MS = 95000;
 // Other spots to try the selection from: around the NPC at this radius.
 const SELECT_SIDES = [ 0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2 ];
 const SELECT_SIDE_RADIUS = 4;
@@ -290,6 +294,11 @@ export async function goToNpc(
 		// its four-minute deadline, with no stall to report (playtest,
 		// 2026-11-27). And stop once the NPC is in sight and near: the
 		// approach below takes over from there.
+		// An NPC across the river or in another town: its ferry or gate first.
+		const crossing = await crossToward( c, nav, place.at, timeoutMs, abort );
+		if ( c.isDead() ) throw new Error( DIED_ON_THE_WAY );
+		if ( abort?.() ) throw new Error( "cancelled" );
+		if ( crossing ) throw new Error( `Could not get to ${place.name}: ${crossing}.` );
 		const from = c.localPosition()?.point;
 		const goal = from ? shortOf( from, place.at, NPC_REACH ) : place.at;
 		const near = () => {
@@ -335,6 +344,14 @@ export async function goToNpc(
 	// moment later is answered (playtest, 2026-11-27): ask twice.
 	const select = async () => {
 		for ( let attempt = 0; attempt < SELECT_ATTEMPTS; attempt++ ) {
+			// While a selection waits for its answer the client swallows the
+			// next: a lost one held it up to 90 s, spent walking from side to
+			// side (playtest, 2026-11-28: a repair stood three minutes).
+			if ( c.gameplay?.targetPending ) {
+				c.note( "task", `Waiting for the game to give up an unanswered selection before ${npc.name}` );
+				await c.sleepUntil( () => !c.gameplay?.targetPending || !!abort?.(), SELECT_PENDING_MS );
+				if ( abort?.() ) throw new Error( "cancelled" );
+			}
 			c.command( { kind: "select", gid } );
 			const answered = await c.sleepUntil(
 				() =>
@@ -390,6 +407,20 @@ Within TOWN_RADIUS of a Blacksmith: the whole of a walled town.
 export function inTown( c: HeadlessClient ): boolean {
 	const here = c.localPosition()?.point, smith = nearestPlace( c, "Blacksmith" );
 	return !!here && !!smith && distance( here, smith.at ) <= TOWN_RADIUS;
+}
+
+/*
+================
+wornLow
+
+Whether worn gear has share of its durability or less left.
+================
+*/
+export function wornLow( c: HeadlessClient, share: number ): boolean {
+	return (c.gameplay?.inventory ?? []).some( i => {
+		const most = i.tooltip?.fields?.maxDurability ?? 0;
+		return i.slot < BAG_FIRST_SLOT && most > 0 && i.durability !== undefined && i.durability <= most * share;
+	} );
 }
 
 /*
@@ -456,7 +487,7 @@ End the attack loop and let the swing under way finish: a short step,
 then wait until none of the character's own casts is open.
 ================
 */
-async function standDown( c: HeadlessClient ) {
+export async function standDown( c: HeadlessClient ) {
 	const here = c.localPosition(), me = c.localGid();
 	if ( !here ) return;
 	const fighting = () => (c.gameplay?.casts ?? []).some( k => k.caster === me && !k.cancelledAtMs );

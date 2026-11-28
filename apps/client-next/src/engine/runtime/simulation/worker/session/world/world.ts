@@ -269,6 +269,15 @@ onNetworkFailure
 	// stated on the next EnterWorld so the answer can omit the constant
 	// sections. Cleared when a fresh character entry begins.
 	let heldConstants = "";
+	// The published tables that digest travels with, all but the object rows
+	// the entities keep. A held re-entry loads no references, so these stand
+	// in: without them it had an empty skill table, and an active buff ended
+	// the session ("Missing entry skill reference authority").
+	let heldTables: {
+		digest: string;
+		tables: { refSkillSnapshot: unknown[]; refItemSnapshot: unknown[]; };
+		huntingGuide?: import("@/engine/contracts/hunting-guide").HuntingGuideSource;
+	} | undefined;
 	let references: { kind: "idle"; } | { kind: "loading"; } | {
 		kind: "ready";
 		bootstrap: unknown;
@@ -605,10 +614,20 @@ receive
 				if (
 					typeof answerBootstrap.sessionConstants === "string" && answerBootstrap.sessionConstants !== "" &&
 					answerBootstrap.sessionConstants === previousHeldConstants &&
+					heldTables?.digest === previousHeldConstants &&
 					(answerBootstrap.refObjSnapshot === null || answerBootstrap.refObjSnapshot === undefined)
 				) {
-					huntingGuide = undefined;
-					core.bootstrap( wrapper.bootstrap, resumedTransport, now );
+					const own = answerBootstrap as { refItemSnapshot?: unknown[]; };
+					huntingGuide = heldTables.huntingGuide;
+					core.bootstrap(
+						{
+							...answerBootstrap,
+							...heldTables.tables,
+							refItemSnapshot: [ ...heldTables.tables.refItemSnapshot, ...(own.refItemSnapshot ?? []) ]
+						},
+						resumedTransport,
+						now
+					);
 					boundThisTransport = true;
 					hasWorld = true;
 					ready = false;
@@ -624,6 +643,11 @@ receive
 						// The published item and object rows and the login's own rows are
 						// disjoint (the server skips published ids); the catalogs reject a repeat.
 						const { huntingGuide: guide, ...tables } = refs;
+						const digest = (bootstrap as { sessionConstants?: unknown; }).sessionConstants;
+						if ( typeof digest === "string" && digest ) {
+							const { refObjSnapshot: _objects, ...kept } = tables;
+							heldTables = { digest, tables: kept, huntingGuide: guide };
+						}
 						const own = bootstrap as { refItemSnapshot?: unknown[]; refObjSnapshot?: unknown[]; };
 						references = {
 							kind: "ready",

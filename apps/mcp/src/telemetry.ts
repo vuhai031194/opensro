@@ -130,7 +130,11 @@ export class Telemetry {
 				body,
 				signal: AbortSignal.timeout( SEND_TIMEOUT_MS )
 			} ).then(
-				r => console.error( `[sro-mcp] telemetry: session of ${record.minutes} min sent (${r.status})` ),
+				r => console.error(
+					r.status === 404 ?
+						`[sro-mcp] telemetry: ${this.origin} takes none (no /ai pages, as the local dev server); not sent` :
+						`[sro-mcp] telemetry: session of ${record.minutes} min sent (${r.status})`
+				),
 				e => console.error( `[sro-mcp] telemetry: not sent (${e instanceof Error ? e.message : e})` )
 			)
 		);

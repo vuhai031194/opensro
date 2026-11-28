@@ -88,5 +88,5 @@ test("A better area is the reachable one with the best walk, not the one left", 
 	assert.equal( Math.round( behind!.area.center.x ), Math.round( AT( 8050, 0 ).x ) );
 	assert.equal( behind!.walk, 820 );
 	assert.equal( await betterArea( ATLAS, q, { length: async () => null } ), undefined );
-	assert.equal( await betterArea( ATLAS, q, { length: async () => 2600 } ), undefined, "too long a walk" );
+	assert.equal( await betterArea( ATLAS, q, { length: async () => 3600 } ), undefined, "too long a walk" );
 });
