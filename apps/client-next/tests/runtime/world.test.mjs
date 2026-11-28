@@ -823,6 +823,55 @@ test("a re-entry holding the constants digest keeps the published skill table", 
 	assert.equal( loads, 1, "the held answer loads no references" );
 	world.dispose();
 });
+// Port-only (SRO_CHARACTER_KEYS): the watched session ends (0x0024), which
+// clears this world's tables. A digest kept across that made the server omit
+// them from the next answer, and an avatar magic option then had no definition.
+test("an entry after the watched session ends states no held constants", async t => {
+	const sockets = socketHarness( t );
+	const world = createWorldSession(
+		async () => "ticket",
+		async () => ({ refSkillSnapshot: [], refItemSnapshot: [], refObjSnapshot: fixture.refObjSnapshot }),
+		ignoreIncident
+	);
+	const value = { ...bootstrap, refObjSnapshot: [], refItemSnapshot: [], sessionConstants: "held-digest" };
+	const blob = Buffer.from( JSON.stringify( { v: 2, bootstrap: value, references: {} } ) );
+	const answer = Buffer.alloc( 9 + blob.length );
+	answer[0] = 1;
+	answer.writeUInt32LE( blob.length, 5 );
+	blob.copy( answer, 9 );
+	const open = async socket => {
+		socket.onopen();
+		socket.receive( 2, welcome( false ) );
+		world.step( 2 );
+		await settle();
+		world.step( 3 );
+	};
+	world.enter( "fixture", "shard", "http://localhost:9000" );
+	await settle();
+	world.step( 1 );
+	await open( sockets[0] );
+	sockets[0].receive( 7, answer );
+	world.step( 4 );
+	await settle();
+	world.step( 5 );
+	for ( const row of rows ) sockets[0].receive( row.opcode, row.payload );
+	world.step( 6 );
+	let pending;
+	while ( (pending = world.take()) ) world.ack( pending.sequence );
+	world.step( 7 );
+	assert.equal( world.status().phase, "world" );
+	sockets[0].receive( 0x0024, new Uint8Array() );
+	world.step( 8 );
+	await settle();
+	world.step( 9 );
+	const next = sockets[1];
+	assert.ok( next, "the end of the watched session opens a new transport" );
+	await open( next );
+	const stated = next.sent.some( frame => Buffer.from( frame ).includes( "held-digest" ) );
+	assert.ok( next.sent.length >= 2, "the new transport asked to enter" );
+	assert.equal( stated, false );
+	world.dispose();
+});
 /*
 ================
 partyFrames

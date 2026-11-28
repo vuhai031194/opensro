@@ -590,6 +590,9 @@ False when the session starts over and the rest of the batch is the old one's.
 		// The watched session is gone: a fresh admission decides again
 		// whether this client plays or follows.
 		core.clear( true );
+		// The cleared world holds no tables any more, so the next entry must
+		// not state their digest (#4421): the answer would omit them.
+		heldConstants = "";
 		hasWorld = false;
 		resume = undefined;
 		entryAttempt = true;
