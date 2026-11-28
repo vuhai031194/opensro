@@ -887,6 +887,7 @@ import {
 	isGachaVoucher
 } from "@/engine/foundation/ui/gacha-window";
 import { createGachaHud } from "./hud/gacha-hud";
+import { drawGachaPool, GACHA_POOL_PANEL_HEIGHT, gachaFilterControl } from "./hud/gacha-pool-panel";
 import {
 	quickSlotCommand,
 	quickSlotItemSlot,
@@ -5092,7 +5093,12 @@ export function createUi( ports: UiPorts ) {
 			// 642550: a prize slot click while no roll is in flight.
 			gachaHud.select( Number( id.slice( 12 ) ), gachaHud.frame( gachaInput() ).busy );
 		} else if ( id.startsWith( "gacha-bag-page:" ) ) gachaHud.setBag( Number( id.slice( 15 ) ) );
-		else if ( id === "gacha-play" ) {
+		else if ( id.startsWith( "gacha-filter:" ) ) {
+			const step = gachaFilterControl( id );
+			if ( step && gachaHud.repage( gachaHud.frame( gachaInput() ).busy ) ) {
+				sendGameplay( { kind: "gacha-filter", ...step } );
+			}
+		} else if ( id === "gacha-play" ) {
 			const roll = gachaHud.play( gachaInput() );
 			if ( roll ) sendGameplay( { kind: "gacha-roll", ...roll } );
 		} else if ( id === "process-next" ) processPage++;
@@ -21716,9 +21722,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 					if ( !root || !page || !game ) return;
 					const admission = beginWindow(),
 						firstControl = controls.length,
+						pool = game.gacha?.pool,
+						below = pool ? GACHA_POOL_PANEL_HEIGHT : 0,
 						[px, py] = windowOrigin( "Magic Pang", [
 							Math.max( 0, (w - root.rect[2]) / 2 ),
-							Math.max( 0, (h - root.rect[3]) / 2 ),
+							Math.max( 0, (h - root.rect[3] - below) / 2 ),
 							root.rect[2],
 							root.rect[3]
 						] ),
@@ -21784,8 +21792,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								!frame.playEnabled
 							);
 						} else if ( node.type === "CIFSlotWithHelp" ) {
-							const entry = gachaPrizeEntry( node.id ), prize = prizes.find( row => row.entry === entry );
-							if ( !prize || entry === null ) continue;
+							// The rows fill the slots in order: entries 1..12 natively, a
+							// long list's page otherwise (gacha-pool-panel.ts).
+							const slot = gachaPrizeEntry( node.id ),
+								prize = slot === null ? undefined : prizes[slot - 1];
+							if ( !prize ) continue;
+							const entry = prize.entry;
 							const icon = iconPath( prize.icon );
 							if ( icon ) image( r, icon );
 							itemCount( { quantity: prize.quantity }, r );
@@ -21801,7 +21813,8 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 							}
 							controls.push( {
 								id: "gacha-prize:" + entry,
-								label: localization.text( prize.nameSymbol, "" ) + " x" + prize.quantity,
+								label: localization.text( prize.nameSymbol, prize.item?.name ?? "" ) + " x" +
+									prize.quantity,
 								rect: r,
 								kind: "button",
 								disabled: frame.busy,
@@ -21810,15 +21823,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 						} else {
 							authoredChrome( node, px, py );
 							if ( node.name === "GDR_GHACHA_GRADATION" ) {
+								const won = prizes.find( row => row.refObjId === frame.reward?.refObjId );
 								const line = frame.result === "win" ?
 									hudCopy( "UIIT_MSG_GACHA_WIN" ).replace(
 										"%s",
-										() =>
-											localization.text(
-												prizes.find( row => row.refObjId === frame.reward?.refObjId )
-													?.nameSymbol,
-												""
-											)
+										() => localization.text( won?.nameSymbol, won?.item?.name ?? "" )
 									).replace( "%d", () => String( frame.reward?.quantity ?? 0 ) ) :
 									frame.result === "lose" ?
 									hudCopy( "UIIT_MSG_GACHA_LOSE" ) :
@@ -21828,6 +21837,22 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								authoredText( { ...node, hAlign: 2 }, px, py, String( game.progression?.gold ?? "0" ) );
 							}
 						}
+					}
+					const spinner = page.GDR_GHACHA_SPIN_PAGE;
+					if ( pool && spinner ) {
+						drawGachaPool( drawFrame, {
+							button: ( frame, spec ) => frameDraw.button( frame, spec ),
+							rect: ( frame, spec ) => frameDraw.rect( frame, spec ),
+							image: ( frame, spec ) => frameDraw.image( frame, spec )
+						}, {
+							pool,
+							rows: prizes,
+							busy: frame.busy,
+							x: px,
+							y: py,
+							height: root.rect[3],
+							spinner: authoredRect( spinner, px, py )
+						} );
 					}
 					// The Inventory section's bag, with the main bag's page tabs (above its frame).
 					const bagFrame = page.GDR_INVENTORY_FRAME;

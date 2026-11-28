@@ -8,7 +8,14 @@ acknowledgements are validated before the Magic Pang service is selected.
 
 ===========================================================================
 */
-import { gachaPrizes, isGachaTicket } from "@/engine/foundation/gameplay/gacha-catalog";
+import {
+	GACHA_FIRST_FILTER,
+	gachaFilterStep,
+	gachaPoolPage,
+	gachaPrizes,
+	isGachaTicket
+} from "@/engine/foundation/gameplay/gacha-catalog";
+import type { GachaFilterAxis, GachaPoolPrize } from "@/engine/foundation/gameplay/gacha-catalog";
 import { GACHA_FUNCTION, GACHA_ROLL_MS } from "@/engine/foundation/ui/gacha-window";
 import { npcInteractionMask } from "@/engine/foundation/gameplay/npc-dialogue";
 import type { GachaState } from "@/engine/contracts/item-process";
@@ -41,7 +48,39 @@ export function createGacha() {
 		result: null,
 		error: null
 	};
+	// Port-only: the published prize list; empty keeps the native twelve.
+	let pool: readonly GachaPoolPrize[] = [];
 	return {
+		/*
+		================
+		publish
+
+		Installs the session's prize list and opens it on its first page.
+		================
+		*/
+		publish( prizes: readonly GachaPoolPrize[] ) {
+			pool = prizes;
+			state = { ...state, pool: pool.length ? gachaPoolPage( pool, GACHA_FIRST_FILTER ) : undefined };
+		},
+		/*
+		================
+		filter
+
+		An arrow of the window's filter panel. A roll in flight keeps its page,
+		and a shown result goes with the slots it named.
+		================
+		*/
+		filter( axis: GachaFilterAxis, step: 1 | -1 ) {
+			if ( !state.pool || state.phase === "rolling" || state.phase === "waiting" ) return false;
+			state = {
+				...state,
+				pool: gachaPoolPage( pool, gachaFilterStep( state.pool, axis, step ) ),
+				phase: state.phase === "result" ? "idle" : state.phase,
+				result: null,
+				reward: undefined
+			};
+			return true;
+		},
 		/*
 		================
 		open
@@ -112,7 +151,8 @@ export function createGacha() {
 			const flags = item?.typeFlags ?? 0;
 			if (
 				!state.visible || ![ "idle", "result" ].includes( state.phase ) ||
-				!gachaPrizes().some( prize => prize.entry === entry ) || !item || slot < FIRST_BAG_SLOT ||
+				!(state.pool?.rows ?? gachaPrizes()).some( prize => prize.entry === entry ) || !item ||
+				slot < FIRST_BAG_SLOT ||
 				slot > MAX_SLOT || item.slot !== slot || item.quantity <= 0 ||
 				!isGachaTicket( flags )
 			) throw Error( "Magic Pang roll unavailable" );
@@ -191,6 +231,7 @@ export function createGacha() {
 		================
 		*/
 		reset() {
+			pool = [];
 			state = {
 				visible: false,
 				phase: "closed",

@@ -24,7 +24,8 @@ TestUniqueOnlyGoodsLeaveTheMall
 The pop ticket withholds the card, the Devil's Spirit lucky drops
 withhold every Spirit (both sexes and colours) and Sabakun's Jewel and
 leave the extension gear listed;
-with both off the mall keeps every good.
+with both off the mall keeps every good. SRO_MALL_POP_CARD keeps the
+card listed beside the pop ticket.
 ================
 */
 func TestUniqueOnlyGoodsLeaveTheMall(t *testing.T) {
@@ -43,18 +44,21 @@ func TestUniqueOnlyGoodsLeaveTheMall(t *testing.T) {
 	}
 	cases := []struct {
 		popTicket bool
+		mallCard  bool
 		nasrun    bool
 		want      []string
 	}{
-		{true, false, []string{"SPIRIT_M", "SPIRIT_W_BLUE", "JEWEL", "EXTENSION", "POTION"}},
-		{false, true, []string{"CARD", "EXTENSION", "POTION"}},
-		{true, true, []string{"EXTENSION", "POTION"}},
-		{false, false, []string{"CARD", "SPIRIT_M", "SPIRIT_W_BLUE", "JEWEL", "EXTENSION", "POTION"}},
+		{true, false, false, []string{"SPIRIT_M", "SPIRIT_W_BLUE", "JEWEL", "EXTENSION", "POTION"}},
+		{false, false, true, []string{"CARD", "EXTENSION", "POTION"}},
+		{true, false, true, []string{"EXTENSION", "POTION"}},
+		{false, false, false, []string{"CARD", "SPIRIT_M", "SPIRIT_W_BLUE", "JEWEL", "EXTENSION", "POTION"}},
+		{true, true, false, []string{"CARD", "SPIRIT_M", "SPIRIT_W_BLUE", "JEWEL", "EXTENSION", "POTION"}},
+		{true, true, true, []string{"CARD", "EXTENSION", "POTION"}},
 	}
 	for _, tc := range cases {
 		rt, _ := newTestRuntime(testCharacter(), gmItemSource{items})
 		rt.NasrunTokens = tc.nasrun
-		rt.UniqueRules = progression.UniqueRules{PopTicket: tc.popTicket}
+		rt.UniqueRules = progression.UniqueRules{PopTicket: tc.popTicket, MallCard: tc.mallCard}
 		mall := &commerce.MallCatalog{Offers: []commerce.MallPackage{
 			{Code: "CARD", ItemIDs: []uint32{900}},
 			{Code: "SPIRIT_M", ItemIDs: []uint32{51676}},
@@ -66,11 +70,11 @@ func TestUniqueOnlyGoodsLeaveTheMall(t *testing.T) {
 		rt.withholdUniqueOnlyGoods(mall)
 		got := codes(mall)
 		if len(got) != len(tc.want) {
-			t.Fatalf("pop ticket %t, nasrun %t: kept %v, want %v", tc.popTicket, tc.nasrun, got, tc.want)
+			t.Fatalf("pop ticket %t, mall card %t, nasrun %t: kept %v, want %v", tc.popTicket, tc.mallCard, tc.nasrun, got, tc.want)
 		}
 		for _, code := range tc.want {
 			if !got[code] {
-				t.Fatalf("pop ticket %t, nasrun %t: %s withheld; kept %v", tc.popTicket, tc.nasrun, code, got)
+				t.Fatalf("pop ticket %t, mall card %t, nasrun %t: %s withheld; kept %v", tc.popTicket, tc.mallCard, tc.nasrun, code, got)
 			}
 		}
 	}

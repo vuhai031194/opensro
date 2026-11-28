@@ -48,10 +48,13 @@ type Catalog struct {
 	uiSetIDByNpc        map[uint32]uint8
 	alternateSetIDByNpc map[uint32]uint8
 	rewardCodenames     []string
-	wastePools          map[uint8][]wasteBand
-	Card                ItemTemplate
-	WinCard             ItemTemplate
-	LoseCard            ItemTemplate
+	// windowList is the published prize list of a window longer than the
+	// native twelve (vsro_seals.go); nil keeps the client's own list.
+	windowList []enterworld.GachaPrizeReference
+	wastePools map[uint8][]wasteBand
+	Card       ItemTemplate
+	WinCard    ItemTemplate
+	LoseCard   ItemTemplate
 }
 
 // HasNpc reports whether the exact NPC RefObjID is present in the shipped
@@ -363,12 +366,6 @@ prepareWastePool, so the float-exact lane sees only new input weights.
 ================
 */
 func (c *Catalog) ApplyPoolV2(items enterworld.ItemRefSource) error {
-	source, ok := items.(interface {
-		ItemRefByID(uint32) (*enterworld.ItemRef, bool)
-	})
-	if !ok {
-		return fmt.Errorf("gacha: pool v2 itemdata source requires ID lookup")
-	}
 	for _, swap := range poolV2WinRewards {
 		prize, found := c.prizesByEntry[swap.entryID]
 		if !found || prize.SetID != 1 {
@@ -404,11 +401,29 @@ func (c *Catalog) ApplyPoolV2(items enterworld.ItemRefSource) error {
 		ChancePer10000: poolV2HwanChancePer10000,
 		Quantity:       1,
 	}
+	return c.rebuildDerived(items)
+}
+
+/*
+================
+rebuildDerived
+
+Recomputes what follows from the prize rows after a pool swap: the reward
+codename closure and the waste bands.
+================
+*/
+func (c *Catalog) rebuildDerived(items enterworld.ItemRefSource) error {
+	source, ok := items.(interface {
+		ItemRefByID(uint32) (*enterworld.ItemRef, bool)
+	})
+	if !ok {
+		return fmt.Errorf("gacha: pool swap itemdata source requires ID lookup")
+	}
 	names := make(map[string]bool)
 	for _, prize := range c.prizesByEntry {
 		ref, found := source.ItemRefByID(prize.RewardRefObjID)
 		if !found || ref == nil || ref.Codename == "" {
-			return fmt.Errorf("gacha: pool v2 entry %d reward %d is missing", prize.EntryID, prize.RewardRefObjID)
+			return fmt.Errorf("gacha: swapped entry %d reward %d is missing", prize.EntryID, prize.RewardRefObjID)
 		}
 		names[ref.Codename] = true
 	}
@@ -427,7 +442,7 @@ func (c *Catalog) ApplyPoolV2(items enterworld.ItemRefSource) error {
 		sort.Slice(pool, func(i, j int) bool { return pool[i].EntryID < pool[j].EntryID })
 		bands, err := prepareWastePool(pool)
 		if err != nil {
-			return fmt.Errorf("gacha: pool v2 waste set %d: %w", set, err)
+			return fmt.Errorf("gacha: swapped waste set %d: %w", set, err)
 		}
 		c.wastePools[set] = bands
 	}

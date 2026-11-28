@@ -63,7 +63,7 @@ import {
 import { createAlchemy, stoneDesignatedAttribute } from "./alchemy/alchemy";
 import { REPAIR_ONE_SLOT, REPAIR_RESPONSE_OPCODE, repairRequest } from "@/engine/foundation/gameplay/repair";
 import { createGacha } from "./gacha/gacha";
-import { gachaPrizes } from "@/engine/foundation/gameplay/gacha-catalog";
+import { decodeGachaPrizes, gachaPrizes } from "@/engine/foundation/gameplay/gacha-catalog";
 import { isGachaVoucher } from "@/engine/foundation/ui/gacha-window";
 import type { SystemNotice } from "@/engine/foundation/gameplay/system-notices";
 import { createMagicOptionGrant } from "./magic-option/magic-option";
@@ -386,7 +386,10 @@ present
 			gachaRows.nameCount === names.size &&
 			gachaRows.tooltipCount === tooltipRefs.size
 		) return gachaRows.rows;
-		const rows = gachaPrizes( refs ).map( prize => ({
+		// A published page carries no name symbols: its rows are named by their
+		// reference item (sealed armor's symbol is not "SN_" + codename).
+		const offered = gacha.state().pool?.rows.map( row => ({ ...row, nameSymbol: "" }) ) ?? gachaPrizes( refs );
+		const rows = offered.map( prize => ({
 			entry: prize.entry,
 			refObjId: prize.refObjId,
 			quantity: prize.quantity,
@@ -935,6 +938,7 @@ bootstrap
 			alchemy.quickFuse( (value as { quickFuse?: unknown; } | null)?.quickFuse === true );
 			companionRentals.reset();
 			gacha.reset();
+			gacha.publish( decodeGachaPrizes( (value as { gachaPrizes?: unknown; } | null)?.gachaPrizes ) );
 			exchange = emptyExchange();
 			// Keep naming identity and the log sequence when an empty phase is not
 			// published to the UI.
@@ -1213,6 +1217,10 @@ exchangeCommand
 			}
 			if ( command.kind === "gacha-close" ) {
 				gacha.close();
+				return null;
+			}
+			if ( command.kind === "gacha-filter" ) {
+				if ( gacha.filter( command.axis, command.step ) ) gachaRows = null;
 				return null;
 			}
 			if ( command.kind === "magic-option-close" ) {

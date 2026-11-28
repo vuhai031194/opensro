@@ -126,7 +126,8 @@ or rolls come from uniques only, so the mall stops selling every package
 that holds one. While SRO_UNIQUE_POP_TICKET adds a Magic Pop card to each
 unique kill the card leaves the mall; while the Devil's Spirit lucky drops
 run (NasrunTokens, nasrun_drops.go) their two prizes leave it: every
-Spirit, both sexes and colours, and Sabakun's Jewel. The token shop keeps
+Spirit, both sexes and colours, and Sabakun's Jewel. SRO_MALL_POP_CARD
+(owner, 2026-11-28) keeps the card on sale beside the unique ticket. The token shop keeps
 selling Spirits: its tokens are unique rewards too. Both off, the mall is
 the one the built tree carries. The wiring sets
 UniqueRules before the mall loads (wiring_gameplay.go).
@@ -138,7 +139,7 @@ func (rt *Runtime) withholdUniqueOnlyGoods(catalog *commerce.MallCatalog) {
 		return
 	}
 	var card uint32
-	if rt.UniqueRules.PopTicket {
+	if rt.UniqueRules.PopTicket && !rt.UniqueRules.MallCard {
 		if ref, ok := refs.ItemRefByCodename(gacha.CardCodename); ok && ref != nil {
 			card = ref.RefObjID
 		}

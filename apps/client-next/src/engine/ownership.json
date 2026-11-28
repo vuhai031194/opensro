@@ -66,6 +66,7 @@
     "src/engine/runtime/ui/hud/server-event-hud.ts": "src/engine/runtime/ui/ui.ts",
     "src/engine/runtime/ui/hud/exchange-hud.ts": "src/engine/runtime/ui/ui.ts",
     "src/engine/runtime/ui/hud/gacha-hud.ts": "src/engine/runtime/ui/ui.ts",
+    "src/engine/runtime/ui/hud/gacha-pool-panel.ts": "src/engine/runtime/ui/ui.ts",
     "src/engine/runtime/ui/hud/stall-hud.ts": "src/engine/runtime/ui/ui.ts",
     "src/engine/runtime/ui/hud/stall-network-categories.ts": "src/engine/runtime/ui/ui.ts",
     "src/engine/runtime/ui/hud/grant-power-hud.ts": "src/engine/runtime/ui/ui.ts",

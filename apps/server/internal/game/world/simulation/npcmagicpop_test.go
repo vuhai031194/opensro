@@ -68,6 +68,33 @@ func TestAppendMagicPopMachinesSkipsMissingReference(t *testing.T) {
 
 /*
 ================
+TestAppendMagicPopMachinesKeepsOnePerPlacedTown
+
+LOCAL VSRO PATCH (vsro-local): a town npcpos already serves gets no copy;
+the other NPC of that town and the other towns are still appended.
+================
+*/
+func TestAppendMagicPopMachinesKeepsOnePerPlacedTown(t *testing.T) {
+	refs := map[uint32]npcWorldRef{9251: {
+		refObjID: 9251, tidWord: 0x0146, codename: magicPopMachineCodename, scale: 1,
+	}, 9252: {
+		refObjID: 9252, tidWord: 0x0146, codename: magicPopOperatorCodename, scale: 1,
+	}}
+	authored := []NpcDef{{Codename: magicPopMachineCodename, Spawn: magicPopPlacements[0]}}
+	roster := appendMagicPopMachines(authored, refs, worldNpcLookups{})
+	want := len(authored) + len(magicPopPlacements) - 1 + len(magicPopOperatorPlacements)
+	if len(roster) != want {
+		t.Fatalf("roster holds %d NPCs, want %d", len(roster), want)
+	}
+	for _, npc := range roster[len(authored):] {
+		if npc.Codename == magicPopMachineCodename && npc.Spawn.RegionID == magicPopPlacements[0].RegionID {
+			t.Fatal("a second machine joined a town that already has one")
+		}
+	}
+}
+
+/*
+================
 TestShippedWorldHasMagicPopMachines
 
 The published roster carries the machines beside the npcpos rows: unique

@@ -34,6 +34,10 @@ ticket rules default ON; the new equipment-level and seal rules are opt-in:
     rare roll. Appended after admission and the drop cap, so neither can
     take a guaranteed seal. Default OFF.
 
+LOCAL VSRO PATCH (owner, 2026-11-28): SRO_MALL_POP_CARD (default OFF)
+keeps the card on sale in the Item Mall while the ticket rule runs, so a
+card comes both from a unique kill and from the mall.
+
 Any switch at "off" restores the exact native rule for its half; all
 four off is byte-native. The zero value of UniqueRules is native, so a
 Runtime that never wires the env behaves as the original server.
@@ -52,6 +56,10 @@ const EnvUniqueGapExempt = "SRO_UNIQUE_GAP_EXEMPT"
 
 // EnvUniquePopTicket guarantees one Magic Pop ticket per unique kill.
 const EnvUniquePopTicket = "SRO_UNIQUE_POP_TICKET"
+
+// EnvMallPopCard keeps the Magic Pop card on sale in the Item Mall while
+// SRO_UNIQUE_POP_TICKET also guarantees it from uniques.
+const EnvMallPopCard = "SRO_MALL_POP_CARD"
 
 // EnvUniqueMaxLevelLoot rolls unique equipment at the shard's highest level.
 const EnvUniqueMaxLevelLoot = "SRO_UNIQUE_MAX_LEVEL_LOOT"
@@ -76,6 +84,10 @@ type UniqueRules struct {
 	// SealDrops guarantees one Seal of Star per unique kill plus the
 	// Moon draw (action/prepareUniqueSeals). Off is native.
 	SealDrops bool
+	// MallCard leaves the Magic Pop card in the mall beside PopTicket
+	// (action/withholdUniqueOnlyGoods). Off withholds it while the ticket
+	// rule runs.
+	MallCard bool
 }
 
 /*
@@ -93,6 +105,7 @@ func UniqueRulesFromEnv() UniqueRules {
 		PopTicket:    uniqueRuleOn(os.Getenv(EnvUniquePopTicket), true),
 		MaxLevelLoot: uniqueRuleOn(os.Getenv(EnvUniqueMaxLevelLoot), false),
 		SealDrops:    uniqueRuleOn(os.Getenv(EnvUniqueSealDrops), false),
+		MallCard:     uniqueRuleOn(os.Getenv(EnvMallPopCard), false),
 	}
 }
 

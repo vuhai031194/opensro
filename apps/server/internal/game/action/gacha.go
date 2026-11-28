@@ -37,6 +37,37 @@ const gachaRollDenominator uint32 = 10000
 // gachaitemset.txt pool byte-for-byte.
 const EnvGachaPoolV2 = "SRO_GACHA_POOL_V2"
 
+// EnvGachaAllSeals puts every sealed gear row of the VSRO base's visible
+// set into Magic Pop, with its SET and HONOR variants (owner, 2026-11-28;
+// port-only, not native). Unset is off: the window keeps its twelve prizes.
+// Needs SRO_VSRO_BASE=1.
+const EnvGachaAllSeals = "SRO_GACHA_ALL_SEALS"
+
+/*
+================
+GachaAllSealsFromEnv
+================
+*/
+func GachaAllSealsFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvGachaAllSeals))) {
+	case "on", "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+/*
+================
+GachaWindowReferences
+
+The prize list the browser references publish, empty while the window keeps
+its twelve built-in prizes.
+================
+*/
+func (rt *Runtime) GachaWindowReferences() []enterworld.GachaPrizeReference {
+	return rt.GachaCatalog.WindowList()
+}
+
 /*
 ================
 GachaPoolV2FromEnv
@@ -137,7 +168,27 @@ func (rt *Runtime) ConfigureGacha(textdataDir string) error {
 		return err
 	}
 	rt.GachaPoolV2 = GachaPoolV2FromEnv()
-	if rt.GachaPoolV2 {
+	// LOCAL VSRO PATCH (vsro-local, SRO_VSRO_BASE=1): the VSRO visible set is
+	// not the window's twelve rows, and pool v2 expects the v1.150 table, so
+	// the window pool replaces both (item/gacha/vsro_pool.go).
+	if os.Getenv("SRO_VSRO_BASE") == "1" {
+		if GachaAllSealsFromEnv() {
+			skipped, err := catalog.ApplyVSROSealPool(rt.deps.ItemReferences())
+			if err != nil {
+				return err
+			}
+			if skipped > 0 {
+				log.Warnf("vsro-local: gacha seal pool skipped %d unreadable sealed rows", skipped)
+			}
+			log.Infof("vsro-local: gacha seal pool active (%s, %d prizes, VSRO waste set)",
+				EnvGachaAllSeals, len(catalog.WindowList()))
+		} else {
+			if err := catalog.ApplyVSROWindowPool(rt.deps.ItemReferences()); err != nil {
+				return err
+			}
+			log.Infof("vsro-local: gacha window pool active (12 prizes, VSRO waste set)")
+		}
+	} else if rt.GachaPoolV2 {
 		if err := catalog.ApplyPoolV2(rt.deps.ItemReferences()); err != nil {
 			return err
 		}

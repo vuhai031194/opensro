@@ -404,6 +404,8 @@ func newGameWorldApplication(
 		HuntingGuide:        gameplay.deps.MonsterState,
 		// Empty unless SRO_REVERSE_RETURN_MAP is on (port-only, not native).
 		ReverseMapPoints: gameplay.items.ReverseReturnMapPoints(),
+		// Empty unless SRO_GACHA_ALL_SEALS is on (port-only, not native).
+		GachaPrizes: gameplay.items.GachaWindowReferences(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("browser references: %w", err)

@@ -85,6 +85,9 @@ type BrowserReferenceSources struct {
 	// ReverseMapPoints is the reverse return scroll's map table: empty
 	// unless the port-only SRO_REVERSE_RETURN_MAP option is on.
 	ReverseMapPoints []ReverseMapPoint
+	// GachaPrizes is the Magic Pop window's prize list: empty unless the
+	// port-only SRO_GACHA_ALL_SEALS option is on.
+	GachaPrizes []GachaPrizeReference
 }
 
 // maxReverseMapNameBytes bounds a published point name.
@@ -106,6 +109,24 @@ type ReverseMapPoint struct {
 	X        float64 `json:"x"`
 	Y        float64 `json:"y"`
 	Z        float64 `json:"z"`
+}
+
+/*
+================
+GachaPrizeReference
+
+One Magic Pop prize of a window longer than the native twelve (port-only,
+not native). A roll names only the entry; the group, degree and seal are
+what the window's three lists filter by (item/gacha/vsro_seals.go).
+================
+*/
+type GachaPrizeReference struct {
+	Entry    uint32 `json:"entry"`
+	RefObjID uint32 `json:"refObjId"`
+	Quantity uint32 `json:"quantity"`
+	Group    uint8  `json:"group"`
+	Degree   uint8  `json:"degree"`
+	Seal     uint8  `json:"seal"`
 }
 
 /*
@@ -166,6 +187,15 @@ func NewBrowserReferences(sources BrowserReferenceSources) (*BrowserReferences, 
 			return nil, fmt.Errorf("invalid reverse map point %d", point.ID)
 		}
 	}
+	if len(sources.GachaPrizes) > maxPublicReferenceRows {
+		return nil, fmt.Errorf("invalid public gacha prize size: %d", len(sources.GachaPrizes))
+	}
+	for _, prize := range sources.GachaPrizes {
+		// A prize without its item row would draw an empty, unnamed slot.
+		if prize.Entry == 0 || prize.Quantity == 0 || !itemIDs[prize.RefObjID] {
+			return nil, fmt.Errorf("invalid gacha prize entry %d reward %d", prize.Entry, prize.RefObjID)
+		}
+	}
 	data, err := json.Marshal(struct {
 		ReferencesVersion     int                    `json:"referencesVersion"`
 		SkillLifecycleVersion int                    `json:"skillLifecycleVersion"`
@@ -174,7 +204,9 @@ func NewBrowserReferences(sources BrowserReferenceSources) (*BrowserReferences, 
 		RefObjSnapshot        []RefObjRow            `json:"refObjSnapshot"`
 		ItemCommandReferences []ItemCommandReference `json:"itemCommandReferences,omitempty"`
 		ReverseMapPoints      []ReverseMapPoint      `json:"reverseMapPoints,omitempty"`
-	}{releaseprotocol.ReferencesContract, 1, rows, itemRows, objectRows, commandRows, sources.ReverseMapPoints})
+		GachaPrizes           []GachaPrizeReference  `json:"gachaPrizes,omitempty"`
+	}{releaseprotocol.ReferencesContract, 1, rows, itemRows, objectRows, commandRows, sources.ReverseMapPoints,
+		sources.GachaPrizes})
 	if err != nil {
 		return nil, err
 	}

@@ -246,6 +246,20 @@ export function createGachaHud() {
 		},
 		/*
 		================
+		repage
+
+		Port-only: another page of a long prize list (gacha-pool-panel.ts) names
+		other prizes, so the choice and the result line go.
+		================
+		*/
+		repage( busy: boolean ) {
+			if ( busy ) return false;
+			entry = 0;
+			override = null;
+			return true;
+		},
+		/*
+		================
 		select
 
 		642550: a click on a prize slot while not busy.

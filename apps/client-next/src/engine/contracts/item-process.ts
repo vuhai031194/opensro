@@ -26,6 +26,11 @@ export type ItemProcessCommand =
 	| { readonly kind: "gacha-exchange"; readonly gid: number; }
 	| { readonly kind: "gacha-close"; }
 	| { readonly kind: "gacha-roll"; readonly entry: number; readonly slot: number; }
+	| {
+		readonly kind: "gacha-filter";
+		readonly axis: import("@/engine/foundation/gameplay/gacha-catalog").GachaFilterAxis;
+		readonly step: 1 | -1;
+	}
 	| { readonly kind: "magic-option-open"; readonly gid: number; }
 	| { readonly kind: "magic-option-close"; }
 	| { readonly kind: "magic-option-take"; readonly slot: number; }
@@ -123,6 +128,9 @@ export interface GachaState {
 	readonly reward?: { readonly refObjId: number; readonly quantity: number; };
 	readonly error: number | null;
 	readonly prizes?: readonly GachaPrizeRow[];
+	// Port-only: the filtered page of a published prize list, whose rows the
+	// prizes above draw; absent for the native twelve.
+	readonly pool?: import("@/engine/foundation/gameplay/gacha-catalog").GachaPoolPage;
 }
 
 /*

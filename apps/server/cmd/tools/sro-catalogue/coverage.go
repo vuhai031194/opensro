@@ -211,6 +211,8 @@ var catalogueExempt = map[string]string{
 	"SRO_TEAM_DEATH_REVIVE":                    "where a battle death revives at runtime; no catalogue file carries it",
 	"SRO_FLAGWAR_START_UTC":                    "the Capture the Flag schedule; the catalogue's event list carries no Capture the Flag row",
 	"SRO_FLAGWAR_MIN_PLAYERS":                  "the Capture the Flag team minimum; the catalogue's event list carries no Capture the Flag row",
+	"SRO_MALL_POP_CARD":                        "whether the Item Mall lists the Magic Pop card; the catalogue publishes no mall listing",
+	"SRO_GACHA_ALL_SEALS":                      "which prizes Magic Pop offers on a VSRO base; the catalogue publishes no gacha table",
 	"SRO_MALL_EXTRA_GOODS":                     "the Item Mall's listing; the catalogue publishes no mall listing, and items.json publishes the goods either way",
 	"SRO_MALL_CATEGORIES":                      "the Item Mall's categories and listing; the catalogue publishes no mall listing, and items.json publishes the goods either way",
 	"SRO_ALCHEMY_NO_ASSIMILATION":              "what a successful stone rerolls at runtime; alchemy.json publishes the rates, not the outcome rule",

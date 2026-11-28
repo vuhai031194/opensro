@@ -130,6 +130,10 @@ appendMagicPopMachines
 Appends one machine and one operator per placement. A reference table without
 a row (a partial data set) appends nothing for it rather than inventing a
 model-less NPC.
+
+LOCAL VSRO PATCH (vsro-local): VSRO npcpos.txt places both NPCs itself, so a
+town whose roster already holds one gets no second copy. v1.150 npcpos places
+neither, so nothing is skipped there.
 ================
 */
 func appendMagicPopMachines(roster []NpcDef, refs map[uint32]npcWorldRef, lookups worldNpcLookups) []NpcDef {
@@ -139,14 +143,26 @@ func appendMagicPopMachines(roster []NpcDef, refs map[uint32]npcWorldRef, lookup
 			byCodename[ref.codename] = ref
 		}
 	}
+	type townNpc struct {
+		codename string
+		regionID uint16
+	}
+	placed := map[townNpc]bool{}
+	for _, row := range roster {
+		placed[townNpc{row.Codename, row.Spawn.RegionID}] = true
+	}
 	if machine, found := byCodename[magicPopMachineCodename]; found {
 		for index, spawn := range magicPopPlacements {
-			roster = append(roster, newWorldNpc(machine, magicPopGIDBase+uint32(index), spawn, lookups))
+			if !placed[townNpc{machine.codename, spawn.RegionID}] {
+				roster = append(roster, newWorldNpc(machine, magicPopGIDBase+uint32(index), spawn, lookups))
+			}
 		}
 	}
 	if operator, found := byCodename[magicPopOperatorCodename]; found {
 		for index, spawn := range magicPopOperatorPlacements {
-			roster = append(roster, newWorldNpc(operator, magicPopOperatorGIDBase+uint32(index), spawn, lookups))
+			if !placed[townNpc{operator.codename, spawn.RegionID}] {
+				roster = append(roster, newWorldNpc(operator, magicPopOperatorGIDBase+uint32(index), spawn, lookups))
+			}
 		}
 	}
 	return roster
