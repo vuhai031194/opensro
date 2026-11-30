@@ -19,6 +19,7 @@ import type { HeadlessClient } from "../src/client";
 import { fromWorld } from "../src/geo";
 import { type HuntPlan } from "../src/runtime";
 import { TICK_MS, PLAN, scriptedCharacter } from "./reflex-fixture";
+import { leaveDeadGround } from "../src/runtime-field";
 
 test("A death while hunting revives in town and goes back to the hunt", () => {
 	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
@@ -252,6 +253,27 @@ test("A party member's position comes from the party roster, in sight or not", (
 	assert.equal( runtime.partyMemberAt( "Nobody" ), undefined );
 });
 
+test("A follower whose leader is out of sight asks the way there by ferries and gates", async () => {
+	// Playtest, 2026-11-30: a follower walked 2,600 units through monsters after a leader gone to Jangan by gate.
+	const { client, runtime } = scriptedCharacter();
+	const wire = fromWorld( 6433, 1097, 0 );
+	(client.gameplay as Record<string, unknown>).social = {
+		members: [ { id: 1, name: "AI_SwdStr", level: 40, region: wire.regionId, x: wire.x, y: 0, z: wire.z } ]
+	};
+	const asked: { x: number; y: number; }[] = [];
+	(client as unknown as Record<string, unknown>).journeys = {
+		plan: async ( _: unknown, goal: { x: number; y: number; } ) => {
+			asked.push( goal );
+			return undefined;
+		}
+	};
+	runtime.followTick( { name: "AI_SwdStr", distance: 5 } );
+	assert.match( runtime.task?.name ?? "", /walk toward AI_SwdStr/ );
+	await new Promise( resolve => setImmediate( resolve ) );
+	assert.ok( asked.length && Math.abs( asked[0]!.x - 6433 ) < 1, "the journey planner was asked" );
+	runtime.cancelTask( "test over" );
+});
+
 test("A hunt goes for potions while a minute and a half of them is left, between fights", () => {
 	const setUp = () => {
 		const { client, runtime, notes } = scriptedCharacter();
@@ -477,18 +499,68 @@ test("Hit on the way to a hunt, the character fights back, then walks on", () =>
 	assert.match( runtime.task?.name ?? "", /walk to the hunting area/ );
 });
 
+test("On a walk, a weaker monster that keeps striking, or HP falling fast, is fought", () => {
+	// sro-94, 2026-11-30: a level-84 archer walked back to its field for 95 s under the hits of monsters under its
+	// level, drank potions at 44% and 47% HP and died: only HP under 40% or a stronger monster stopped a walk.
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const { client, runtime } = scriptedCharacter();
+		(client.gameplay as Record<string, unknown>).progression = { level: 84 };
+		let hp = 2600, striking = [ 7 ];
+		const c = client as unknown as Record<string, unknown>;
+		c.localVitals = () => ({ hp, maxHp: 5587 });
+		c.tracked = () => [
+			{ gid: 7, kind: "monster", level: 80, hp: 100, pos: { x: 6545, y: 1512, dungeon: false }, raw: {} }
+		];
+		(runtime as unknown as Record<string, unknown>).attackers = () => new Set( striking );
+		const inner = runtime as unknown as { hitAt: number; walkThreat(): boolean; };
+		const struck = () => {
+			inner.hitAt = Date.now();
+			return inner.walkThreat();
+		};
+		assert.equal( struck(), false, "a weaker monster's first hits are walked through" );
+		mock.timers.tick( 3000 );
+		assert.equal( struck(), false );
+		mock.timers.tick( 3500 );
+		assert.equal( struck(), true, "still striking 6 s on: it follows the walk" );
+		// It stopped striking a while: struck again, it starts over.
+		striking = [];
+		inner.walkThreat();
+		mock.timers.tick( 5000 );
+		striking = [ 7 ];
+		hp = 4000;
+		assert.equal( struck(), false );
+		mock.timers.tick( 1000 );
+		hp = 3000;
+		assert.equal( struck(), true, "a quarter of the HP gone in a second: no walking on" );
+	} finally {
+		mock.timers.reset();
+	}
+});
+
 test("Struck three times about one spot on the way, the hunt leaves that way for another area", () => {
 	// Playtest, 2026-11-30: six fights in two minutes at one ferry dock, then a death there.
-	const { runtime, notes } = scriptedCharacter();
+	const { client, runtime, notes } = scriptedCharacter();
+	(client.gameplay as Record<string, unknown>).progression = { level: 39 };
+	let attacker = 28;
+	(client as unknown as Record<string, unknown>).tracked = () => [
+		{ gid: 7, kind: "monster", level: attacker, hp: 100, pos: { x: 6545, y: 1510, dungeon: false }, raw: {} }
+	];
+	(runtime as unknown as Record<string, unknown>).attackers = () => new Set( [ 7 ] );
 	const inner = runtime as unknown as { startDefence( plan: HuntPlan ): void; dangers: unknown[]; };
 	const far = { ...PLAN, center: { x: 7000, y: 1500, dungeon: false } };
+	// Playtest, 2026-11-30: level 27-30 monsters "held the way" of a level-39 blade, each time a return scroll.
+	for ( let i = 0; i < 3; i++ ) inner.startDefence( far );
+	assert.ok( !notes.some( n => /monsters hold the way/.test( n.words ) ), "11 levels under at full HP: no pack" );
+	attacker = 36;
 	inner.startDefence( far );
 	inner.startDefence( far );
 	assert.ok( !notes.some( n => /monsters hold the way/.test( n.words ) ), "two fights are no pack yet" );
 	inner.startDefence( far );
 	assert.ok( notes.some( n => /Attacked 3 times around \(6540, 1510\) .*monsters hold the way/.test( n.words ) ) );
 	assert.equal( runtime.task?.name, "away from monsters on the way" );
-	assert.equal( inner.dangers.length, 1 );
+	// Packs roam: the spot only makes the fields by it risky (areaCaution).
+	assert.equal( inner.dangers.length, 0, "a pack is no place fled from" );
 	runtime.cancelTask( "test over" );
 });
 
@@ -765,8 +837,120 @@ test("A second death in a free hunt revives in town and moves to an easier area"
 		assert.equal( moves[0]![1], true, "it must leave the area that killed twice" );
 		assert.ok( notes.some( n => /then hunting an easier area/.test( n.words ) ) );
 		assert.ok( !notes.some( n => /staying there/.test( n.words ) ) );
+		// Playtest, 2026-11-30: a third death that stayed in town left a level-51 hybrid idle.
+		runtime.startHunt( PLAN, false );
+		mock.timers.tick( 60000 );
+		dieAndRevive();
+		assert.equal( moves.length, 2, "a third death moves on too" );
+		assert.ok( !notes.some( n => /staying there/.test( n.words ) ), "nor does it stay in town" );
 		runtime.stop();
 	} finally {
 		mock.timers.reset();
 	}
+});
+
+test("Targets that took no damage leave a field only when it no longer pays", () => {
+	// Playtest, 2026-11-30: a hybrid left a field giving 720,000 EXP a minute after three blocked targets.
+	const { runtime, notes } = scriptedCharacter();
+	runtime.startHunt( PLAN, false );
+	const inner = runtime as unknown as {
+		hunt: Parameters<typeof leaveDeadGround>[1];
+		areaRate: { x: number; y: number; samples: { minutes: number; exp: number; }[]; best: number; };
+		leaveStuckArea(): Promise<void>;
+	};
+	let left = 0;
+	inner.leaveStuckArea = async () => void left++;
+	const sample = ( exp: number ) => Array.from( { length: 5 }, () => ({ minutes: 1, exp }) );
+	inner.areaRate = { x: PLAN.center.x, y: PLAN.center.y, samples: sample( 720_000 ), best: 800_000 };
+	const here = { x: PLAN.center.x + 10, y: PLAN.center.y, dungeon: false };
+	for ( let i = 0; i < 3; i++ ) leaveDeadGround( runtime, inner.hunt, here, 1_000 + i );
+	assert.equal( left, 0 );
+	assert.ok( notes.some( n => /pays 720000 EXP a minute: those are skipped and the hunt stays/.test( n.words ) ) );
+	inner.areaRate = { ...inner.areaRate, samples: sample( 100_000 ) };
+	for ( let i = 0; i < 3; i++ ) leaveDeadGround( runtime, inner.hunt, here, 2_000 + i );
+	assert.equal( left, 1, "fallen to an eighth of its best: left" );
+	runtime.stop();
+});
+
+test("No damage scroll is read while its effect still shows on the character", () => {
+	// Playtest, 2026-11-30: a scroll read with "+20% damage" still up was refused (Inventory rejected: 5).
+	const { client, runtime, notes } = scriptedCharacter();
+	const used: number[] = [];
+	const inner = runtime as unknown as Record<string, unknown>;
+	inner.bagItem = () => ({ slot: 20, codename: "ITEM_MALL_DAMAGE_INC_20P_SCROLL" });
+	inner.useItem = ( slot: number ) => used.push( slot ) > 0;
+	const gameplay = client.gameplay as Record<string, unknown>;
+	gameplay.skillCatalog = [ { id: 3109, name: "SKILL_MALL_DAMAGE_INC_20P_SCROLL_01" } ];
+	gameplay.buffSlots = [ { state: "active", effect: { skill: 3109 } } ];
+	const giant = { rank: "giant", name: "Tiger Woman" } as Parameters<typeof runtime.damageScroll>[0];
+	runtime.damageScroll( giant );
+	assert.equal( used.length, 0, "the effect from before is still on" );
+	gameplay.buffSlots = [];
+	runtime.damageScroll( giant );
+	assert.deepEqual( used, [ 20 ] );
+	assert.ok( notes.some( n => /\+20% damage against giant Tiger Woman/.test( n.words ) ) );
+});
+
+test("A character no one set hunting starts on its own after three idle minutes; one told to stop does not", () => {
+	// Telemetry, 2026-11-30: players' AIs stood idle 38 of 42 minutes, the model having ended its turn.
+	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
+	const wait = ( ms: number ) => {
+		for ( let waited = 0; waited < ms; waited += TICK_MS ) mock.timers.tick( TICK_MS );
+	};
+	try {
+		const { runtime, notes } = scriptedCharacter();
+		const moves: unknown[][] = [];
+		(runtime as unknown as Record<string, unknown>).moveOn = async ( ...args: unknown[] ) =>
+			void moves.push( args );
+		runtime.start();
+		wait( 2 * 60000 );
+		assert.equal( moves.length, 0, "two minutes: still waiting for the model" );
+		wait( 90000 );
+		assert.equal( moves.length, 1 );
+		assert.equal( moves[0]![1], true, "to another area, not where it stands" );
+		assert.ok( notes.some( n => /hunting the best area for the level on its own/.test( n.words ) ) );
+		runtime.stop();
+		const told = scriptedCharacter();
+		const toldMoves: unknown[][] = [];
+		(told.runtime as unknown as Record<string, unknown>).moveOn = async ( ...args: unknown[] ) =>
+			void toldMoves.push( args );
+		told.runtime.stopHunt( "asked to stop" );
+		told.runtime.start();
+		wait( 10 * 60000 );
+		assert.equal( toldMoves.length, 0, "a stop asked for is kept" );
+		told.runtime.stop();
+		// Playtest, 2026-11-30: the idle restart walked a character off the meeting with its partner.
+		const meeting = scriptedCharacter();
+		const meetingMoves: unknown[][] = [];
+		(meeting.runtime as unknown as Record<string, unknown>).moveOn = async ( ...args: unknown[] ) =>
+			void meetingMoves.push( args );
+		(meeting.client as unknown as { partners: Set<string>; }).partners = new Set( [ "ai_swdforce" ] );
+		meeting.runtime.start();
+		wait( 9 * 60000 );
+		assert.equal( meetingMoves.length, 0, "an allowed partner not in the party yet: waiting" );
+		wait( 2 * 60000 );
+		assert.equal( meetingMoves.length, 1, "ten idle minutes: the partner may have left the game" );
+		meeting.runtime.stop();
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+test("A free hunt whose walk back fails goes on to another area instead of waiting for the model", async () => {
+	// Owner, 2026-11-30: idle is a fault; "Could not get back to the hunting area" left characters standing.
+	const { runtime, notes } = scriptedCharacter();
+	const inner = runtime as unknown as Record<string, unknown>;
+	const moves: unknown[][] = [];
+	inner.moveOn = async ( ...args: unknown[] ) => void moves.push( args );
+	inner.walkToArea = async () => ({ reached: false, attacked: false, at: { x: 10, y: 20, dungeon: false } });
+	assert.ok( runtime.runTask( "an errand", async () => "done", false, PLAN ) );
+	for ( let i = 0; i < 200 && runtime.task; i++ ) await new Promise( resolve => setImmediate( resolve ) );
+	assert.equal( runtime.task, null );
+	assert.equal( moves.length, 1 );
+	assert.ok(
+		notes.some( n =>
+			/Could not get back to the hunting area: stopped at \(10, 20\): another area next/.test( n.words )
+		)
+	);
+	assert.ok( !notes.some( n => n.kind === "hunt-stopped" && /Could not get back/.test( n.words ) ) );
 });

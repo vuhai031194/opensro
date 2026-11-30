@@ -11,7 +11,7 @@ import os from "node:os";
 import { mkdtempSync } from "node:fs";
 import assert from "node:assert/strict";
 import { walkOrigin } from "../src/actions";
-import { areaLevel, betterArea, reachableAreas, Walks } from "../src/areas";
+import { areaLevel, betterArea, reachableAreas, speciesAround, Walks } from "../src/areas";
 import { outgrownWalk } from "../src/runtime-field";
 import { toWorld } from "../src/geo";
 import { type AtlasEntry, huntAreas } from "../src/guide";
@@ -172,6 +172,19 @@ test("areas by a fled place or of a species fled twice are passed over while oth
 	assert.ok( only, "no other area: the shunned ones still count" );
 });
 
+test("fields by trouble count again, at a lower score, rather than leave no field at all", async () => {
+	// Playtest, 2026-11-30: shared trouble spots shut every field near Donwhang and a level-40 blade waited in town.
+	const q = { level: 20, origin: HOME, current: AT( -2950, 0 ), supply: [] };
+	const walks = { length: async () => 500 };
+	const both = [ AT( 3050, 0 ), AT( 8050, 0 ) ];
+	const found = await betterArea( ATLAS, { ...q, avoid: both }, walks );
+	assert.ok( found, "every field shut: the best of them still" );
+	// A risky field loses to a clear one, though it scores higher by itself.
+	const clear = await betterArea( ATLAS, { ...q }, walks );
+	const risky = await betterArea( ATLAS, { ...q, risky: [ clear!.area.center ] }, walks );
+	assert.notEqual( Math.round( risky!.area.center.x ), Math.round( clear!.area.center.x ) );
+});
+
 test("A field a little outgrown is left only for a near one; far under, for a far one", () => {
 	assert.equal( outgrownWalk( 1 ), 400 );
 	assert.equal( outgrownWalk( 3 ), 400 );
@@ -190,4 +203,9 @@ test("Area walks start from the last town only while it is near; far off, from w
 	const field = at( 2840, 357 );
 	assert.deepEqual( walkOrigin( field, { x: 6436, y: 1034, dungeon: false } ), { x: 2840, y: 357, dungeon: false } );
 	assert.deepEqual( walkOrigin( field, { x: 2600, y: 500, dungeon: false } ), { x: 2600, y: 500, dungeon: false } );
+});
+
+test("The species a hunt at a centre covers come from the atlas", () => {
+	assert.deepEqual( [ ...speciesAround( ATLAS, AT( 3050, 0 ), 30 ) ], [ 1 ] );
+	assert.equal( speciesAround( ATLAS, AT( 100000, 0 ), 30 ).size, 0 );
 });

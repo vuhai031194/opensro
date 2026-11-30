@@ -9,7 +9,8 @@ needed.
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stayOutgrown, stillPays } from "../src/runtime-field";
+import { stillPays } from "../src/runtime-field";
+import { stayOutgrown } from "../src/runtime-stay";
 import { unreachedWait } from "../src/quest-duty";
 
 test("A stay hunt is spoken of only when its monsters are far under the character", () => {

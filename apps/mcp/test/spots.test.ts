@@ -100,3 +100,22 @@ test("Spots rank by EXP a minute; a death costs ten minutes; low monsters drop a
 		"(500, 0) radius 60: 900 EXP/min, 3.0 kills/min, monsters Lv 19 over the last 10 min at level 18"
 	);
 });
+
+test("A spot not farmed for two hours is no longer offered", () => {
+	// Playtest, 2026-11-30: a spot listed at 669,000 EXP a minute gave no kill in 2.5 minutes.
+	const now = Date.parse( "2026-11-30T18:00:00Z" );
+	const spot = ( seenAt: string ) => ({
+		x: 0,
+		y: 0,
+		radius: 60,
+		level: 18,
+		minutes: 20,
+		kills: 200,
+		deaths: 0,
+		exp: 90000,
+		seenAt
+	});
+	const fresh = spot( "2026-11-30T17:00:00Z" ), stale = spot( "2026-11-30T15:00:00Z" );
+	assert.deepEqual( spotsFor( [ fresh, stale ], 18, now ), [ fresh ] );
+	assert.equal( spotsFor( [ stale ], 18 ).length, 1, "no clock given: every spot" );
+});

@@ -9,8 +9,8 @@ runtime's state stays in one place.
 
 ===========================================================================
 */
-import { inTown, potionBagCount, potionCount, potionSlot, restock, BAG_FIRST_SLOT, POTION_BAG } from "./actions";
-import { zombied, pillTrip } from "./runtime-cure";
+import { inTown, potionBagCount, potionCount, restock, BAG_FIRST_SLOT, POTION_BAG } from "./actions";
+import { pillTrip } from "./runtime-cure";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { type TrackedEntity } from "./client";
 import { distance } from "./geo";
@@ -30,11 +30,10 @@ import {
 	SUPPLY_KEEP_GOLD
 } from "./runtime-shared";
 import { curePillCount } from "./runtime-cure";
-import { PLAIN_WINDOW } from "./farm";
+import { scrollRunning } from "./runtime-scrolls";
 import type { HuntState } from "./runtime-shared";
 import type { Runtime } from "./runtime";
 
-const POTION_GAP_MS = 1500;
 // Leaving for a hunt with fewer HP potions than this, the character
 // first buys some at the Herbalist: a player stocks up before leaving
 // town, not after walking out (the playbook's restock rule, when it has
@@ -68,7 +67,7 @@ const SUPPLY_TRIP_MIN_BATCH = 10;
 // a death (playtest, 2026-11-27: a level-3 nuker died that way).
 const BROKE_HUNT_MAX_BURN = 2;
 const SUPPLY_LEAVE_NOW_PCT = 50;
-const BURN_WINDOW_MS = 120000;
+export const BURN_WINDOW_MS = 120000;
 // Burning more than this many potions a minute: the area is too hard.
 const HEAVY_BURN_PER_MIN = 8;
 // What one of each supply costs, for "can the purse buy even one": the
@@ -342,19 +341,19 @@ export function supplyTick( this: Runtime, h: HuntState, now: number ): boolean 
 	if ( burn < HEAVY_BURN_PER_MIN / 2 ) this.warnedHeavyBurn = false;
 	if ( burn > HEAVY_BURN_PER_MIN && !this.warnedHeavyBurn ) {
 		this.warnedHeavyBurn = true;
-		// Farming above the level at this price: narrow the window and move.
-		const level = this.client.gameplay?.progression?.level;
-		if (
-			level && this.farmWindowNow( level ).above > PLAIN_WINDOW.above && !h.plan.stay && !h.plan.targets.length
-		) {
+		// At this price any free hunt narrows its window and moves: advice
+		// alone left a level-43 blade on the field where a giant had killed
+		// it, to die there again (playtest, 2026-11-30).
+		const moves = !h.plan.stay && !h.plan.targets.length;
+		if ( moves ) {
 			this.scares.push( now );
 			void this.leaveStuckArea( h );
 		}
 		this.client.note(
 			"hunt",
-			`This area costs about ${
-				Math.round( burn )
-			} HP potions a minute: an easier area would pay better (sro_guide topic=hunt)`
+			`This area costs about ${Math.round( burn )} HP potions a minute: ${
+				moves ? "moving to an easier area" : "an easier area would pay better (sro_guide topic=hunt)"
+			}`
 		);
 	}
 	// Bags come from the mall with no walk, so MP and a bigger size are not
@@ -847,15 +846,17 @@ export async function ensureStock( this: Runtime ) {
 damageScroll
 
 In a fight with a giant, unique, party monster or titan: read a 20%
-damage scroll the bag holds, unless one still runs (30 minutes).
+damage scroll the bag holds, unless one still runs (30 minutes): by its
+clock, or by the effect on the character, which outlasts a restart.
 ================
 */
 export function damageScroll( this: Runtime, target: TrackedEntity ) {
 	const c = this.client, now = Date.now();
 	// One damage scroll at a time, whichever tick read it: a second one was
-	// refused "cannot be used together" (play, 2026-11-29).
+	// refused "cannot be used together" (play, 2026-11-29), and one read
+	// while the effect showed was refused (playtest, 2026-11-30).
 	const running = Math.max( this.damageUntil, this.scrollUntil.get( "damage" ) ?? 0 );
-	if ( !target.rank || !DAMAGE_RANKS.has( target.rank ) || now < running ) return;
+	if ( !target.rank || !DAMAGE_RANKS.has( target.rank ) || now < running || scrollRunning( this, "damage" ) ) return;
 	const scroll = this.bagItem( DAMAGE_SCROLL );
 	if ( !scroll || !this.useItem( scroll.slot ) ) return;
 	this.damageUntil = now + DAMAGE_SCROLL_MS;
@@ -929,66 +930,4 @@ export function reloadTick( this: Runtime, now: number ): boolean {
 		`out of ${ammo.item}s: restock`,
 		() => this.restockTrip( "Blacksmith", ammo.item, AMMO_BUY )
 	);
-}
-
-// ============================================================================
-// potions
-
-/*
-================
-drinkPotions
-
-A potion whose item cooldown is still running is not pressed: the
-client would refuse it and the press would only cost a tick. A zombie
-drinks nothing that restores HP.
-================
-*/
-export function drinkPotions( this: Runtime ) {
-	const rule = this.potion, me = this.client.localVitals();
-	if ( !rule.enabled || !me?.maxHp ) return;
-	const now = Date.now();
-	const hpPct = ((me.hp ?? me.maxHp) / me.maxHp) * 100;
-	// A zombie's HP potion is damage: seven drunk in three seconds killed one
-	// (play, 2026-11-29). The pill goes first (cureTick), the potion after.
-	const zombie = zombied( this.client );
-	if ( !zombie && hpPct < rule.hpBelow && now - this.lastHpPotionAt > POTION_GAP_MS ) {
-		const slot = potionSlot( this.client, "hp", false, s => this.coolingItem( s ) );
-		if ( slot !== undefined ) {
-			if ( !this.coolingItem( slot ) ) {
-				this.useItem( slot, false );
-				this.lastHpPotionAt = now;
-				this.hpDrinks = [ ...this.hpDrinks.filter( t => now - t < BURN_WINDOW_MS ), now ];
-				// One line a potion: five vanished in three fights with no
-				// trace of where they went (playtest, 2026-11-27).
-				const item = this.client.gameplay?.inventory?.find( i => i.slot === slot );
-				this.client.note(
-					"potion",
-					`Drank ${nameForCodename( item?.codename )} at ${Math.round( hpPct )}% HP (${
-						Math.max( 0, potionCount( this.client, "hp" ) - 1 )
-					} HP potions left)`
-				);
-			}
-			this.warnedNoHpPotion = false;
-		} else if ( !this.warnedNoHpPotion ) {
-			this.client.note( "no-potion", "HP is low and there are no HP potions in the bag" );
-			this.warnedNoHpPotion = true;
-		}
-	}
-	if ( me.maxMp ) {
-		const mpPct = ((me.mp ?? me.maxMp) / me.maxMp) * 100;
-		if ( mpPct < rule.mpBelow && now - this.lastMpPotionAt > POTION_GAP_MS ) {
-			const slot = potionSlot( this.client, "mp", zombie, s => this.coolingItem( s ) );
-			if ( slot !== undefined && !this.coolingItem( slot ) ) {
-				this.useItem( slot, false );
-				this.lastMpPotionAt = now;
-			}
-		}
-	}
-}
-
-export function coolingItem( this: Runtime, slot: number ): boolean {
-	const g = this.client.gameplay, item = g?.inventory?.find( i => i.slot === slot );
-	if ( !item ) return false;
-	const now = this.client.simTimeMs;
-	return (g?.itemCooldowns ?? []).some( cd => cd.refObjId === item.refObjId && cd.startedAtMs + cd.durationMs > now );
 }

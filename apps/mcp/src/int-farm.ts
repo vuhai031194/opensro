@@ -4,11 +4,13 @@
 int-farm.ts - the monsters a full-INT build farms: one cast each
 
 Owner, 2026-11-30: a full-INT character farms monsters at or below its
-level, never above, chosen so that a normal monster dies to one cast: the
-most kills a minute. The ceiling starts at the character's own level. When
-too many normal monsters near it take a second cast, it goes STEP levels
-down; it comes one level back up after LEVELS_PER_STEP_BACK level-ups, as
-skills and gear grow.
+level, never above, for the most EXP a minute, preferring monsters about
+1-5 levels under (SWEET_UNDER). One cast a kill is no hard target: at this
+gear it came only about 8 levels under, where a kill pays 0.25 of the EXP
+or less. The ceiling starts at the character's own level. When too many
+normal monsters near it take a second cast, it goes STEP levels down, at
+most STEP_MOST; it comes one level back up after LEVELS_PER_STEP_BACK
+level-ups, as skills and gear grow.
 
 ===========================================================================
 */
@@ -19,8 +21,11 @@ import type { FarmWindow } from "./farm";
 // 0.4 and 9 under 0.1 (sro_facts exp.level-gap), and one cast instead of
 // two is at most twice the kills. A level-38 character went down to 27
 // (playtest, 2026-11-30).
-export const INT_SPAN = 4;
+export const INT_SPAN = 5;
 const BELOW_MOST = 6;
+// The level gap the area search likes best: 3 under still pays the full
+// EXP a kill (sro_facts exp.level-gap), and the monsters die quicker.
+const SWEET_UNDER = 3;
 // Kills near the ceiling judged at once, and the share of them one cast
 // must have killed.
 const SAMPLE = 12;
@@ -29,8 +34,14 @@ const ONE_SHOT_SHARE = 0.7;
 // ones die to one cast and say nothing about it.
 const NEAR_CEILING = 2;
 const STEP = 2;
-const STEP_MOST = BELOW_MOST;
+// Measured, the ceiling 2 under paid 7-9% of the level a minute, the field
+// 8 under 0.6-1.8% (INT runs, 2026-11-30).
+const STEP_MOST = 2;
 const LEVELS_PER_STEP_BACK = 3;
+// A field paying under this share of the level a minute is left for one
+// with stronger monsters (lowPay): at levels 42-49, fields 0-5 under paid
+// 3.5-13%, one 8 under 0.6-1.8% (INT runs, 2026-11-30).
+const LOW_PAY_PCT = 3;
 
 // A normal monster killed: its level and the casts that hit it.
 export interface KillHits {
@@ -56,7 +67,7 @@ export function intWindow( step: number ): FarmWindow {
 	return {
 		below: Math.max( step, Math.min( step + INT_SPAN, BELOW_MOST ) ),
 		above: 0 - step,
-		sweet: 0 - step,
+		sweet: Math.min( 0 - step, -SWEET_UNDER ),
 		capped: true
 	};
 }
@@ -98,4 +109,18 @@ export function judgeKills(
 	return `Only ${once} of ${near.length} normal monsters near Lv ${ceiling} died to one cast: farming monsters up to Lv ${
 		level - farm.step
 	} for faster kills`;
+}
+
+/*
+================
+lowPay
+
+Why a field is left when its measured EXP a minute is under LOW_PAY_PCT of
+the EXP the level needs; undefined while it pays more or is not measured.
+================
+*/
+export function lowPay( perMinute: number | undefined, need: number | undefined ): string | undefined {
+	if ( perMinute === undefined || !need ) return undefined;
+	const pct = perMinute / need * 100;
+	return pct < LOW_PAY_PCT ? `EXP here is only ${pct.toFixed( 1 )}% of the level a minute` : undefined;
 }

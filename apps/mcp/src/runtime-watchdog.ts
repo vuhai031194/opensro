@@ -17,7 +17,9 @@ wish; the model's own walk is given longer.
 */
 import { placePoints, walkOrigin } from "./actions";
 import { betterArea } from "./areas";
-import { distance } from "./geo";
+import { fightsGiants } from "./builds";
+import { distance, type WorldPoint } from "./geo";
+import { savedBuild } from "./growth";
 import { type HuntState, WALK_TASK } from "./runtime-shared";
 import type { HuntPlan, Runtime } from "./runtime";
 import { loadAtlas } from "./tools-guide";
@@ -27,6 +29,13 @@ import { traveller } from "./travel";
 // and after the model walked the character somewhere itself.
 const IDLE_ACT_MS = 60000;
 const WALKED_ACT_MS = 5 * 60000;
+// A character in the world with no hunt ever started, or none stopped on
+// purpose, hunts on its own after this long (autoStart).
+const AUTO_START_MS = 3 * 60000;
+// sro_hunt_start's defaults, for a hunt the runtime starts itself.
+const AUTO_RADIUS = 80;
+const AUTO_LOOT_RADIUS = 25;
+const AUTO_LEVELS_ABOVE = 3;
 // After an escape the next area is chosen at once: the saved one is where the
 // strong attacker waits.
 const ESCAPED_ACT_MS = 5000;
@@ -43,7 +52,8 @@ const HUNT_STALL_MS = 4 * 60000;
 // that jittered a few units for four minutes read as moving (play,
 // 2026-11-29).
 const ROAM = 30;
-// A death sends the character to monsters this many levels easier.
+// A death sends the character to monsters this many levels easier, for
+// each death in the window after the first (runtime-reflex.ts).
 const EASIER_LEVELS = 2;
 // Stops somebody asked for: the hunt is no longer wanted.
 const REST_REASONS = /^(asked to stop|time limit|reached level|rule )/;
@@ -124,7 +134,10 @@ export function watchdogTick( this: Runtime, now: number ): boolean {
 		w.gain = gain;
 		w.gainAt = now;
 	}
-	if ( !w.wanted || w.moving || this.recovery || this.follow || this.held() ) return false;
+	if ( autoStart( this, now ) ) return true;
+	if ( !w.wanted || w.moving || this.recovery || this.follow || this.held() || waitingForPartner( this, now ) ) {
+		return false;
+	}
 	// A shop open with no errand: somebody is trading, for a while. A shop
 	// left flagged open after a sale silenced the watch through a walk that
 	// paced a corner for 17 minutes (play, 2026-11-29).
@@ -191,6 +204,69 @@ export function stalledHunt( this: Runtime, h: HuntState, now: number ): boolean
 
 /*
 ================
+autoStart
+
+A character in the world that no one set hunting, nor stopped on purpose,
+starts after AUTO_START_MS idle: the best area for its level a walk
+reaches (moveOn). Players' own AIs stood idle 38 of 42 minutes, the model
+having ended its turn (telemetry, 2026-11-30); the owner wants every
+character to train on with no model at all.
+================
+*/
+function autoStart( rt: Runtime, now: number ): boolean {
+	const w = rt.watch, c = rt.client, here = c.localPosition()?.point;
+	if (
+		w.wanted || REST_REASONS.test( w.reason ) || rt.hunting() || rt.task || w.moving || rt.recovery || rt.follow ||
+		rt.held() || waitingForPartner( rt, now ) || !here || !c.inWorld() || c.isDead() ||
+		now - w.since < AUTO_START_MS
+	) return false;
+	w.since = now;
+	w.wanted = true;
+	w.reason = "started on its own";
+	c.note(
+		"hunt",
+		`Idle for ${
+			AUTO_START_MS / 60000
+		} minutes with no plan: hunting the best area for the level on its own (sro_hunt_stop to rest)`
+	);
+	void rt.moveOn( rt.lastPlan ?? autoPlan( rt, here ), true );
+	return true;
+}
+
+// A partner allowed (sro_party allow) is not in the party yet: the model
+// set the meeting, and the idle restart walked one off it (playtest,
+// 2026-11-30). Waited for PARTNER_WAIT_MS of idle at most: a partner may
+// have left the game.
+const PARTNER_WAIT_MS = 10 * 60000;
+
+function waitingForPartner( rt: Runtime, now: number ): boolean {
+	const c = rt.client, members = c.gameplay?.social?.members ?? [];
+	return now - rt.watch.since < PARTNER_WAIT_MS &&
+		[ ...(c.partners ?? []) ].some( name => !members.some( m => m.name?.toLowerCase() === name ) );
+}
+
+// The plan sro_hunt_start makes with no arguments, centred at here.
+function autoPlan( rt: Runtime, here: WorldPoint ): HuntPlan {
+	return {
+		targets: [],
+		avoid: [],
+		radius: AUTO_RADIUS,
+		center: here,
+		skills: [],
+		buffs: [],
+		loot: true,
+		lootRadius: AUTO_LOOT_RADIUS,
+		maxLevelAbove: AUTO_LEVELS_ABOVE,
+		ranks: fightsGiants( savedBuild( rt.deps.store, rt.deps.character ) ) ?
+			[ "champion", "giant", "party giant" ] :
+			[ "champion" ],
+		avoidContested: true,
+		stay: false
+	};
+}
+
+/*
+================
 moveOn
 
 Start the hunt again somewhere else a walk reaches, easier after a death;
@@ -207,7 +283,11 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false ):
 		if ( level && origin && !plan.stay && !plan.targets.length ) {
 			this.stuckCentres.push( plan.center );
 			const found = await betterArea( await loadAtlas( this.client ), {
-				level: Math.max( 1, level - (DIED_REASON.test( w.reason ) ? EASIER_LEVELS : 0) ),
+				level: Math.max(
+					1,
+					level -
+						(DIED_REASON.test( w.reason ) ? EASIER_LEVELS * Math.max( 1, this.deathTimes.length - 1 ) : 0)
+				),
 				origin,
 				current: plan.center,
 				supply: placePoints( "Herbalist" ),

@@ -145,6 +145,8 @@ export interface NavAnswer {
 	// clip: whether a straight click from `from` reaches `to`, and where it stops.
 	readonly clear?: boolean;
 	readonly rest?: NavPose;
+	// How long the helper worked on it (ms).
+	readonly ms?: number;
 }
 
 // ============================================================================
@@ -154,8 +156,10 @@ export interface NavAnswer {
 ================
 NavQuery
 
-One long-lived helper process; requests are answered in order, matched
-by id. Given idleMs, the process is let go after that long without a
+One long-lived helper process; requests are answered as each ends,
+matched by id, with route searches run a few at once. Every answer's time
+goes to the trace, the helper's own and the wait here, so the owner can
+see where walks lose time (2026-11-30). Given idleMs, the process is let go after that long without a
 question and started again at the next: each holds 60 to 90 MB, and several
 players on one machine ran it out of memory (2026-11-30).
 ================
@@ -213,16 +217,22 @@ export class NavQuery {
 	ask( request: Record<string, unknown> ): Promise<NavAnswer> {
 		clearTimeout( this.idle );
 		const proc = this.start();
-		const id = ++this.nextId;
+		const id = ++this.nextId, asked = Date.now();
 		return new Promise( resolve => {
 			const timer = setTimeout( () => {
 				this.pending.delete( id );
 				this.rest();
+				trace( `ask ${request.op} #${id} timed out after ${QUERY_TIMEOUT_MS} ms` );
 				resolve( { id, ok: false, error: "route query timed out" } );
 			}, QUERY_TIMEOUT_MS );
 			this.pending.set( id, answer => {
 				clearTimeout( timer );
 				this.rest();
+				trace(
+					`ask ${request.op} #${id} -> ${answer.status ?? (answer.ok ? "ok" : answer.error ?? "no")} in ${
+						answer.ms ?? "?"
+					} ms (${Date.now() - asked} ms with the wait)`
+				);
 				resolve( answer );
 			} );
 			proc.stdin.write( `${JSON.stringify( { ...request, id } )}\n` );

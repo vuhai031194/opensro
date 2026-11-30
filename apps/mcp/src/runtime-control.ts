@@ -13,7 +13,7 @@ opponent that is striking the character they are cast to hold it off.
 */
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import type { SkillMetadata } from "@/engine/foundation/gameplay/skill-catalog";
-import { potionSlot } from "./actions";
+import { potionCount, potionSlot } from "./actions";
 import type { TrackedEntity } from "./client";
 import { skillGearFits } from "./gear";
 import { savedBuild } from "./growth";
@@ -54,13 +54,34 @@ export const SUPPORT_LINE = /_(SELFHEAL|HEAL|CURE|CUREAREA|RESURRECTION)_/;
 // (playtest, 2026-11-30).
 const SELF_HEAL_LINE = /_SELFHEAL_/;
 const SELF_HEAL_PCT = 60;
-// A full-INT character takes no new target under REST_FROM_PCT HP: it rests
-// to REST_TO_PCT first (the potions drink meanwhile), REST_MOST_MS at most,
-// and fights back whatever strikes it.
+// A full-INT character, and a hybrid from REST_HYBRID_LEVEL, takes no new
+// target under REST_FROM_PCT HP: it rests to REST_TO_PCT first (the
+// potions drink meanwhile), REST_MOST_MS at most, and fights back whatever
+// strikes it. Every build rests so before a hunt's first kill under
+// REST_START_PCT: a level-51 hybrid started a hunt at 65% and died to its
+// first monster in 43 seconds (playtest, 2026-11-30).
 const REST_FROM_PCT = 50;
+const REST_START_PCT = 70;
+const REST_HYBRID_LEVEL = 50;
 const REST_TO_PCT = 75;
 const REST_MOST_MS = 60000;
 const restingSince = new WeakMap<Runtime, number>();
+// While resting with at least this many HP potions held, they are drunk up
+// to REST_TO_PCT (restingLine): a rest waited 45 s on regeneration with
+// 3,000 potions in the bag (playtest, 2026-11-30).
+const REST_DRINK_HELD = 50;
+
+/*
+================
+restingLine
+
+The HP line potions are drunk to while the character rests between
+targets; 0 when it does not rest or holds few potions.
+================
+*/
+export function restingLine( rt: Runtime ): number {
+	return restingSince.has( rt ) && potionCount( rt.client, "hp" ) >= REST_DRINK_HELD ? REST_TO_PCT : 0;
+}
 
 /*
 ================
@@ -75,11 +96,13 @@ export function restBeforeNext( rt: Runtime, h: HuntState, now: number ): boolea
 	const me = rt.client.localVitals();
 	const pct = me?.maxHp ? ((me.hp ?? me.maxHp) / me.maxHp) * 100 : 100;
 	const since = restingSince.get( rt );
-	const resting = since !== undefined ? pct < REST_TO_PCT && now - since < REST_MOST_MS : pct < REST_FROM_PCT;
-	if (
-		!resting || h.target || rt.underAttack() ||
-		savedBuild( rt.deps.store, rt.deps.character )?.stats !== "int"
-	) {
+	const stats = savedBuild( rt.deps.store, rt.deps.character )?.stats;
+	const level = rt.client.gameplay?.progression?.level ?? 0;
+	const fresh = rt.client.kills === h.killsAtStart;
+	const careful = stats === "int" || stats === "hybrid" && level >= REST_HYBRID_LEVEL;
+	const from = fresh ? REST_START_PCT : careful ? REST_FROM_PCT : 0;
+	const resting = since !== undefined ? pct < REST_TO_PCT && now - since < REST_MOST_MS : pct < from;
+	if ( !resting || h.target || rt.underAttack() ) {
 		restingSince.delete( rt );
 		return false;
 	}

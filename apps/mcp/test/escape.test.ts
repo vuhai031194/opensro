@@ -178,6 +178,21 @@ test("clear of it, the character rests and fights it again with HP back", () => 
 	assert.equal( f.commands.at( -1 )!.kind, "attack" );
 });
 
+test("a giant that brought HP under 35% is left for good, not fought again with HP back", () => {
+	// sro-94, 2026-11-30: one potion took a level-82 archer from 5% to "HP back", into the stunning giant that killed it.
+	const f = fixture( [ NOVA ] );
+	f.vitals.hp = 600;
+	f.rt.escapeFrom( f.giant, 60 );
+	f.tick( NOW );
+	assert.equal( f.h.kite!.leaving, true );
+	assert.ok( f.h.skipped.has( f.giant.gid ) );
+	f.gameplay.casts = [];
+	f.state.at = { x: 5970, y: 1500 };
+	f.vitals.hp = 2900;
+	f.tick( NOW + 5000 );
+	assert.notEqual( f.h.target, f.giant.gid, "not fought again" );
+});
+
 test("a monster that keeps winning is left behind", () => {
 	const f = fixture( [ NOVA ] );
 	for ( let round = 0; round < 3; round++ ) {

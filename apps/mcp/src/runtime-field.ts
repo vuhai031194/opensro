@@ -10,9 +10,10 @@ runtime's state stays in one place.
 ===========================================================================
 */
 import { savedBuild } from "./growth";
-import { INT_SPAN, type IntFarm, intWindow, judgeKills, newIntFarm } from "./int-farm";
-import { inTown, placePoints, recallToTown, walkOrigin } from "./actions";
-import { areaLevel, betterArea } from "./areas";
+import { experienceToLevel } from "./names";
+import { INT_SPAN, type IntFarm, intWindow, judgeKills, lowPay, newIntFarm } from "./int-farm";
+import { holdsReturnScroll, inTown, placePoints, recallToTown, walkOrigin } from "./actions";
+import { areaLevel, betterArea, speciesAround } from "./areas";
 import type { HeadlessClient } from "./client";
 import { farmWindow, type FarmWindow, PLAIN_WINDOW } from "./farm";
 import { traveller, viaText } from "./travel";
@@ -22,7 +23,7 @@ import { distance, fromWorld, type WorldPoint } from "./geo";
 import { autoQuests, questHunt, questMayMove } from "./quest-duty";
 import { walkTo } from "./nav";
 import { recordSpot, SPOT_MONSTERS_BELOW, spotRate, spotsFor, spotText } from "./spots";
-import { noteTrouble, seatHunt } from "./runtime-escape";
+import { deadlySpecies, noteTrouble, seatHunt } from "./runtime-escape";
 import { TICK_MS, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
 import type { HuntPlan } from "./runtime";
 import type { HuntState, FarmCounters, AreaSample } from "./runtime-shared";
@@ -88,11 +89,6 @@ const NO_DAMAGE_LEAVE = 3;
 const NO_DAMAGE_WINDOW_MS = 5 * 60000;
 const NO_DAMAGE_SPAN = 150;
 const noDamage = new WeakMap<Runtime, { readonly where: WorldPoint; readonly at: number; }[]>();
-// A hunt told to stay is spoken of from this many levels over its monsters,
-// and a resumed one lets go of stay only from STAY_DROPPED_BEHIND: a player's
-// own stay at a paying field is kept through the first of those levels.
-const STAY_OUTGROWN = 6;
-const STAY_DROPPED_BEHIND = 10;
 // An outgrown field is kept while it still pays PAYS_SHARE of the best rate
 // known and its monsters are under FAR_OUTGROWN levels below.
 const PAYS_SHARE = 0.9;
@@ -118,6 +114,8 @@ const OUTGROWN_WALK_STEP = 300;
 // Monsters this many levels under pay 0.4 of the EXP a kill or less
 // (sro_facts exp.level-gap): any way out is worth it.
 const DEEP_UNDER = 7;
+// A patrol frozen again this near where it froze before is trapped there.
+const TRAPPED_NEAR = 20;
 
 /*
 ================
@@ -161,15 +159,13 @@ function judgeIntFarm( rt: Runtime, level: number ) {
 areaOutgrown / farmWindowNow
 
 Whether an area's monsters are too weak: SPOT_MONSTERS_BELOW levels under
-the character, or, with the Sun set, not above it at all.
+the character, or, with the Sun set, not above it at all. Capped (full
+INT): more than INT_SPAN under the character, the owner's 1-5 (2026-11-30).
 ================
 */
 export function areaOutgrown( level: number, mean: number, window: FarmWindow ): boolean {
 	// Capped: left too, when its monsters average above the ceiling.
-	if ( window.capped ) {
-		const ceiling = level + window.above;
-		return mean > ceiling + 0.5 || ceiling - mean >= INT_SPAN;
-	}
+	if ( window.capped ) return mean > level + window.above + 0.5 || level - mean > INT_SPAN + 0.5;
 	return window.above > PLAIN_WINDOW.above ? mean < level + 1 : level - mean >= SPOT_MONSTERS_BELOW;
 }
 
@@ -183,6 +179,15 @@ export function farmWindowNow( this: Runtime, level: number ): FarmWindow {
 function sampleRate( samples: readonly AreaSample[] ): number {
 	const minutes = samples.reduce( ( sum, s ) => sum + s.minutes, 0 );
 	return minutes > 0 ? samples.reduce( ( sum, s ) => sum + s.exp, 0 ) / minutes : 0;
+}
+
+// The EXP a minute measured at center over RATE_SAMPLES samples; undefined
+// before that many.
+function measuredRate( rt: Runtime, center: WorldPoint ): number | undefined {
+	const r = rt.areaRate;
+	return !r || r.samples.length < RATE_SAMPLES || Math.hypot( r.x - center.x, r.y - center.y ) > SAME_AREA ?
+		undefined :
+		sampleRate( r.samples );
 }
 
 /*
@@ -376,7 +381,7 @@ export function thinArea( this: Runtime, h: HuntState, level: number ): boolean 
 	const here = h.plan.center;
 	const spot = h.plan.stay ?
 		undefined :
-		spotsFor( this.spots, level ).find( p =>
+		spotsFor( this.spots, level, Date.now() ).find( p =>
 			// Not back to a spot it fled or could not leave.
 			this.stuckCentres.every( s => Math.hypot( p.x - s.x, p.y - s.y ) > SPOT_FAR_ENOUGH ) &&
 			Math.hypot( p.x - here.x, p.y - here.y ) > SPOT_FAR_ENOUGH &&
@@ -447,13 +452,9 @@ export function noteAreaRate( this: Runtime, center: WorldPoint, minutes: number
 }
 
 export function fadedArea( this: Runtime, center: WorldPoint ): string | undefined {
-	const r = this.areaRate;
-	if ( !r || r.samples.length < RATE_SAMPLES || Math.hypot( r.x - center.x, r.y - center.y ) > SAME_AREA ) {
-		return undefined;
-	}
-	const rate = sampleRate( r.samples );
-	return rate < r.best * FADED_SHARE ?
-		`EXP here fell to ${Math.round( rate )} a minute from ${Math.round( r.best )}` :
+	const rate = measuredRate( this, center ), best = this.areaRate?.best ?? 0;
+	return rate !== undefined && rate < best * FADED_SHARE ?
+		`EXP here fell to ${Math.round( rate )} a minute from ${Math.round( best )}` :
 		undefined;
 }
 
@@ -481,85 +482,12 @@ spots recorded within PAYS_LEVEL_BAND levels. Unmeasured: no.
 ================
 */
 export function paysStill( this: Runtime, center: WorldPoint, level: number, below: number ): boolean {
-	const r = this.areaRate;
-	if ( !r || r.samples.length < RATE_SAMPLES || Math.hypot( r.x - center.x, r.y - center.y ) > SAME_AREA ) {
-		return false;
-	}
+	const rate = measuredRate( this, center );
+	if ( rate === undefined ) return false;
 	const others = this.spots.filter( p =>
 		Math.abs( p.level - level ) <= PAYS_LEVEL_BAND && Math.hypot( p.x - center.x, p.y - center.y ) > SPOT_FAR_ENOUGH
 	).map( spotRate );
-	return stillPays( below, sampleRate( r.samples ), Math.max( r.best, ...others ) );
-}
-
-/*
-================
-stayOutgrown
-
-What to say of a hunt told to stay whose monsters are far under the
-character, or undefined. The choice stands; it is only said aloud: a saved
-plan with stay held a level-14 archer on level-1 monsters for 18 minutes,
-each resume bringing it back (playtest, 2026-11-30).
-================
-*/
-export function stayOutgrown( level: number, mean: number ): string | undefined {
-	if ( level - mean < STAY_OUTGROWN ) return undefined;
-	return `This hunt is told to stay, but its monsters average level ${
-		Math.round( mean )
-	} and you are level ${level}: little EXP here. Start another with sro_hunt_start (center from sro_guide topic=hunt), without stay and without resume`;
-}
-
-/*
-================
-resumedPlan
-
-A saved plan as resume takes it up: its stay is dropped when its monsters
-are far under the character by now (stayOutgrown), since the choice was
-made at another level, or by the quests that once moved such a plan. The
-note says so; undefined when the plan is taken as saved.
-================
-*/
-export async function resumedPlan(
-	c: HeadlessClient,
-	plan: HuntPlan,
-	level: number
-): Promise<{ plan: HuntPlan; note?: string; }> {
-	if ( !plan.stay || plan.targets.length ) return { plan };
-	try {
-		const mean = areaLevel( await loadAtlas( c ), plan.center, plan.radius );
-		if ( mean === undefined || level - mean < STAY_DROPPED_BEHIND ) return { plan };
-		return {
-			plan: { ...plan, stay: false },
-			note: `Its monsters average level ${
-				Math.round( mean )
-			} and you are level ${level}, so stay is dropped: the hunt moves itself to a better area`
-		};
-	} catch {
-		// No atlas: nothing to judge by.
-		return { plan };
-	}
-}
-
-/*
-================
-warnStay
-
-stayOutgrown's alert, once for each area and level band.
-================
-*/
-export async function warnStay( this: Runtime, h: HuntState, level: number ) {
-	const key = `${Math.round( h.plan.center.x )},${Math.round( h.plan.center.y )}:${
-		Math.floor( level / STAY_OUTGROWN )
-	}`;
-	if ( this.stayWarned === key ) return;
-	try {
-		const mean = areaLevel( await loadAtlas( this.client ), h.plan.center, h.reach );
-		const words = mean === undefined ? undefined : stayOutgrown( level, mean );
-		if ( !words || this.hunt !== h || this.stayWarned === key ) return;
-		this.stayWarned = key;
-		this.client.note( "alert", words );
-	} catch ( error ) {
-		this.client.note( "hunt", `Area check: ${error instanceof Error ? error.message : String( error )}` );
-	}
+	return stillPays( below, rate, Math.max( this.areaRate?.best ?? 0, ...others ) );
 }
 
 /*
@@ -590,10 +518,24 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		const atlas = await loadAtlas( this.client );
 		const mean = areaLevel( atlas, h.plan.center, h.reach );
 		const window = this.farmWindowNow( level );
-		if ( !thin && (mean === undefined || !areaOutgrown( level, mean, window )) ) return;
+		// A field of a ranked species that killed a character lately is left
+		// however far: a blade died to one giant species on one field twice in
+		// ten minutes (playtest, 2026-11-30).
+		const deadly = deadlySpecies( this );
+		if ( !thin && [ ...speciesAround( atlas, h.plan.center, h.reach ) ].some( s => deadly.has( s ) ) ) {
+			thin = "A monster of this field killed a character lately";
+		}
+		// A full-INT field measured to pay too little is left for stronger monsters.
+		const int = savedBuild( this.deps.store, this.deps.character )?.stats === "int";
+		const low = thin || mean === undefined || !int ?
+			undefined :
+			lowPay( measuredRate( this, h.plan.center ), experienceToLevel( level ) );
+		if ( !thin && !low && (mean === undefined || !areaOutgrown( level, mean, window )) ) return;
 		// An area above a capped ceiling is left however well it pays.
 		const tooHigh = !!window.capped && mean !== undefined && mean > level + window.above;
-		if ( !thin && !tooHigh && mean !== undefined && this.paysStill( h.plan.center, level, level - mean ) ) return;
+		if ( !thin && !low && !tooHigh && mean !== undefined && this.paysStill( h.plan.center, level, level - mean ) ) {
+			return;
+		}
 		if ( this.deps.quests && await this.questDuty.holds( this.deps.quests, h.plan.center ) ) {
 			// Told it was looking for another area, the model heard nothing
 			// more (playtest, 2026-11-29).
@@ -609,7 +551,7 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		// level 37, at a quarter of the EXP, as nothing was within 1,800 units
 		// (playtest, 2026-11-30).
 		const deep = mean !== undefined && level - mean >= DEEP_UNDER;
-		const maxWalk = thin || tooHigh || deep || mean === undefined ?
+		const maxWalk = thin || low || tooHigh || deep || mean === undefined ?
 			undefined :
 			outgrownWalk( level + (window.capped ? window.above : 0) - mean );
 		const found = await betterArea( atlas, {
@@ -627,12 +569,16 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		}, walks );
 		// The search takes a while: the hunt it was for may be gone.
 		if ( this.hunt !== h || this.task || this.held() ) return;
-		const why = thin ??
+		const why = thin ?? low ??
 			`Monsters here average level ${Math.round( mean! )}, you are level ${level}${
 				window.capped ? ` and farm up to ${level + window.above}` : ""
 			}`;
 		this.areaMovedAt = Date.now();
 		this.areaMovedLevel = level;
+		// A field left as thin (or measured poor, or deadly) stays out of the
+		// next picks: one emptied within 5 min was chosen again (playtest,
+		// 2026-11-30).
+		if ( thin || low ) this.stuckCentres.push( h.plan.center );
 		if ( !found ) {
 			this.client.note(
 				"hunt",
@@ -794,9 +740,32 @@ export function patrolFrozen( this: Runtime, h: HuntState, here: WorldPoint, now
 	const seconds = Math.round( (now - h.patrolStillSince) / 1000 );
 	const again = this.frozenAt && distance( this.frozenAt.centre, centre ) < 1 &&
 		now - this.frozenAt.at < PATROL_REFREEZE_MS;
+	// Frozen again on the very spot, whatever the centre: moving the centre
+	// frees nothing. A level-45 character stood in one pocket through two
+	// moved centres (playtest, 2026-11-30): a return scroll gets it out.
+	const trapped = !!this.frozenAt && !!this.stuckAt && distance( this.stuckAt, here ) <= TRAPPED_NEAR &&
+		now - this.frozenAt.at < PATROL_REFREEZE_MS && !plan.stay && !plan.targets.length;
 	this.frozenAt = { centre, at: now };
 	// A walk that sticks here too means the spot cannot be left (trappedAt).
 	this.stuckAt = here;
+	if ( trapped && holdsReturnScroll( c ) && !this.task ) {
+		c.note( "stuck", `Patrol stuck at ${where} again: trapped there, out by return scroll and on to another area` );
+		noteTrouble( this, here, "stuck" );
+		noteTrouble( this, centre, "stuck" );
+		this.watch.wanted = true;
+		this.watch.reason = "trapped in the area";
+		this.runTask(
+			"out of a trap by return scroll",
+			async () => {
+				const back = await recallToTown( c );
+				// Its search ends after this errand does, and starts the hunt then.
+				void this.moveOn( plan, true );
+				return back ? "back in town; another area next" : "the scroll did not take; another area next";
+			},
+			false
+		);
+		return true;
+	}
 	if ( again ) {
 		c.note( "stuck", `Patrol stuck again at ${where} for ${seconds} s` );
 		void this.leaveStuckArea( h );
@@ -877,7 +846,9 @@ NO_DAMAGE_LEAVE give-ups without damage about one place within
 NO_DAMAGE_WINDOW_MS: the ground there blocks shots without saying so, and
 the hunt leaves it for the session. One walled field cost an archer fifteen
 minutes and caught another the next round (playtest, 2026-11-30). A pinned
-hunt is left where it was put.
+hunt is left where it was put, and a field measured still paying keeps the
+hunt: the give-ups already skip those targets, and a hybrid left a field
+giving 720,000 EXP a minute this way (playtest, same day).
 ================
 */
 export function leaveDeadGround( rt: Runtime, h: HuntState, here: WorldPoint, now: number ) {
@@ -888,6 +859,16 @@ export function leaveDeadGround( rt: Runtime, h: HuntState, here: WorldPoint, no
 	noDamage.set( rt, near );
 	if ( near.length < NO_DAMAGE_LEAVE || h.plan.stay || h.plan.targets.length || rt.unsticking ) return;
 	noDamage.delete( rt );
+	const rate = measuredRate( rt, h.plan.center ) ?? 0;
+	if ( rate > 0 && rate >= (rt.areaRate?.best ?? 0) * FADED_SHARE ) {
+		rt.client.note(
+			"hunt",
+			`${near.length} targets took no damage around here, but the field pays ${
+				Math.round( rate )
+			} EXP a minute: those are skipped and the hunt stays`
+		);
+		return;
+	}
 	// Every place it stalled stays out of the next area search, not only the
 	// centre: the field was wider than one area.
 	rt.stuckCentres.push( ...near.map( n => n.where ) );

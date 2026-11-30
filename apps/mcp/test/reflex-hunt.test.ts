@@ -535,6 +535,54 @@ test("A patrol that cannot move says so and walks back to the centre; stuck agai
 	}
 });
 
+test("Frozen again on the very spot with a return scroll held: out by the scroll, on to another area", async () => {
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const { runtime, notes, client } = scriptedCharacter();
+		(client.gameplay as unknown as { inventory: object[]; }).inventory.push( {
+			slot: 30,
+			codename: "ITEM_ETC_SCROLL_RETURN_01",
+			quantity: 5,
+			typeFlags: 0
+		} );
+		const inner = runtime as unknown as {
+			hunt: object | null;
+			patrolTick(
+				h: object,
+				here: { x: number; y: number; dungeon: boolean; },
+				height: number,
+				now: number
+			): void;
+		};
+		const here = { x: 6540, y: 1510, dungeon: false };
+		// The clicks go out, the character never leaves its spot.
+		const patrol = ( ms: number ) => {
+			for ( let t = 0; t < ms / TICK_MS && inner.hunt; t++ ) {
+				mock.timers.tick( TICK_MS );
+				inner.patrolTick( inner.hunt, here, 0, Date.now() );
+			}
+		};
+		runtime.startHunt( PLAN, false );
+		patrol( 1000 + 7000 );
+		assert.ok( !notes.some( n => n.kind === "stuck" ), "not before PATROL_FROZEN_MS" );
+		patrol( 2000 );
+		assert.ok( notes.some( n => n.kind === "stuck" && /Patrol stuck at \(6540, 1510\)/.test( n.words ) ) );
+		assert.equal( runtime.task?.name, "walk back to the hunting area's centre" );
+		runtime.cancelTask( "test over" );
+		// The cancelled walk ends at its next step.
+		const taskName = (): string | undefined => runtime.task?.name;
+		while ( taskName() ) await new Promise( done => setTimeout( done, 50 ) );
+		// Frozen again on the same spot within five minutes: trapped (playtest, 2026-11-30).
+		runtime.startHunt( PLAN, false );
+		patrol( 1000 + 9000 );
+		assert.equal( taskName(), "out of a trap by return scroll" );
+		assert.ok( notes.some( n => n.kind === "stuck" && /trapped there, out by return scroll/.test( n.words ) ) );
+		runtime.cancelTask( "test over" );
+	} finally {
+		mock.timers.reset();
+	}
+});
+
 test("A target left for a wall is not fought back for a while, even while it strikes", () => {
 	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
 	try {

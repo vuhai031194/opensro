@@ -16,10 +16,11 @@ import { describeGoal, formatDuration, type HuntPlan } from "./runtime";
 import { inTown } from "./actions";
 import { fightsGiants } from "./builds";
 import { savedBuild } from "./growth";
-import { resumedPlan } from "./runtime-field";
+import { resumedPlan } from "./runtime-stay";
 import { distance } from "./geo";
 import { zoneName } from "./names";
 import { noticeMark } from "./notices";
+import { deathsAround, sharedTrouble } from "./runtime-escape";
 
 // Ranks a hunt may take on besides ordinary monsters.
 const RANKS = [
@@ -38,6 +39,9 @@ const SCOREBOARD_ROWS = 10;
 const PARTY_FORM_LEVEL = 5;
 // A cancelled errand gets this long to end before a new hunt is refused.
 const CANCEL_WAIT_MS = 20000;
+// A pinned hunt asked for where this many deaths lie (deathsAround) needs
+// force.
+const PINNED_DEATHS = 2;
 
 const condition = z.object( {
 	hp_below: z.number().min( 0 ).max( 100 ).optional().describe( "HP percent below" ),
@@ -132,6 +136,9 @@ export function registerPlanTools( ctx: Ctx ) {
 				stay: z.boolean().default( false ).describe(
 					"Keep to this area even when its monsters fall 3 levels below you or it stays thin. By default the hunt then moves itself to a better area a walk reaches (never while targets are named)"
 				),
+				force: z.boolean().default( false ).describe(
+					"Pin (stay or targets) a field where characters died lately all the same"
+				),
 				stop_at_level: z.number().int().optional(),
 				max_minutes: z.number().positive().optional()
 			}
@@ -151,6 +158,7 @@ export function registerPlanTools( ctx: Ctx ) {
 			ranks?: string[];
 			avoid_contested: boolean;
 			stay: boolean;
+			force: boolean;
 			stop_at_level?: number;
 			max_minutes?: number;
 		} ) => {
@@ -196,6 +204,17 @@ export function registerPlanTools( ctx: Ctx ) {
 			const center = a.center_x !== undefined && a.center_y !== undefined ?
 				{ x: a.center_x, y: a.center_y, dungeon: false } :
 				here.point;
+			// A pinned hunt skips the area's danger checks: one level-54 hybrid
+			// was pinned back to a field with seven deaths and died five more
+			// times there (playtest, 2026-11-30).
+			const deaths = deathsAround( sharedTrouble( rt ), center, a.radius, Date.now() );
+			if ( (a.stay || a.targets.length) && deaths.length >= PINNED_DEATHS && !a.force ) {
+				return fail(
+					`${deaths.length} deaths around ${fmtPoint( center )} in the last hour (${
+						[ ...new Set( deaths.map( s => s.who ) ) ].join( ", " )
+					}). Pinned there (stay or targets), the hunt never leaves it. Start without stay so it moves itself, choose another field (sro_guide topic=hunt), or pass force=true to pin it anyway.`
+				);
+			}
 			const plan: HuntPlan = {
 				targets: a.targets,
 				avoid: a.avoid,

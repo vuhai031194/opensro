@@ -55,6 +55,10 @@ const PAIRS_ASKED = 10;
 const LAST_WALK_MOST = 3000;
 // Teleports taken one after another toward one goal.
 const HOPS_MOST = 3;
+// A way still being worked out after PLAN_TOLD_MS is told; after
+// PLAN_MOST_MS it is given up as one the route service cannot say (planWay).
+const PLAN_TOLD_MS = 10000;
+const PLAN_MOST_MS = 180000;
 // Landmarks asked about for a walk round.
 const MARKS_ASKED = 6;
 // What a teleport weighs against walking (map units), and the gold kept
@@ -274,6 +278,45 @@ export function viaText( via: Via ): string {
 
 /*
 ================
+planWay
+
+The client's journey plan, given up (undefined) the moment abort says so
+or after PLAN_MOST_MS, and told when slow: a plan across the map asks the
+route service for a dozen walks or more, half a minute each when one is
+shut, and walk tasks stood 140 and 300 s silent, deaf to sro_hunt_stop
+(playtest, 2026-11-30). The plan asked goes on, and its walks are kept.
+================
+*/
+export async function planWay(
+	c: HeadlessClient,
+	from: WorldPoint,
+	to: WorldPoint,
+	abort?: () => boolean
+): Promise<Journey | null | undefined> {
+	if ( !c.journeys ) return undefined;
+	let done = false, way: Journey | null | undefined;
+	void c.journeys.plan( from, to, traveller( c ) ).then( j => {
+		way = j;
+	}, () => {
+		way = undefined;
+	} ).finally( () => {
+		done = true;
+	} );
+	const over = () => done || !!abort?.();
+	if ( !await c.sleepUntil( over, PLAN_TOLD_MS ) ) {
+		c.note(
+			"task",
+			`Working out the way to (${to.x.toFixed( 0 )}, ${
+				to.y.toFixed( 0 )
+			}), ferries and gates included: this can take a minute`
+		);
+		await c.sleepUntil( over, PLAN_MOST_MS - PLAN_TOLD_MS );
+	}
+	return done ? way : undefined;
+}
+
+/*
+================
 crossToward
 
 When the way to goal runs over a ferry or a gate (the client's journeys),
@@ -294,7 +337,7 @@ export async function crossToward(
 		// A few steps need no ferry or gate: asking for one held a walk
 		// beside the farm for 80 s (play, 2026-11-29).
 		if ( !here || !c.journeys || distance( here, goal ) < NO_GATE_NEEDED ) return undefined;
-		const journey = await c.journeys.plan( here, goal, traveller( c ) );
+		const journey = await planWay( c, here, goal, abort );
 		if ( journey?.round && !went.has( journey.round.id ) && !abort?.() ) {
 			went.add( journey.round.id );
 			c.note( "task", `No route straight there: going round by ${pointName( journey.round )}` );

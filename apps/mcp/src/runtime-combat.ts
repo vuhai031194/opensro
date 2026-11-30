@@ -10,7 +10,7 @@ runtime's state stays in one place.
 ===========================================================================
 */
 import { PLAIN_WINDOW } from "./farm";
-import { nearestPlace, recallToTown } from "./actions";
+import { nearestPlace, noteDrink, recallToTown } from "./actions";
 import type { GroundPickQuery } from "@/engine/contracts/navigation";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { skillCooldown } from "@/engine/foundation/gameplay/skill-cooldowns";
@@ -705,6 +705,7 @@ export function useItem( this: Runtime, slot: number, benchable = true ): boolea
 		return false;
 	}
 	this.client.command( { kind: "item-use", slot } );
+	noteDrink( this.client, codename );
 	if ( codename ) this.lastItemUse = { codename, at: Date.now() };
 	return true;
 }

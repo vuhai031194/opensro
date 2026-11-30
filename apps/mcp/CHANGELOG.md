@@ -9,6 +9,20 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.1 - 2026-11-30
+
+- AI không đứng chờ: đứng không 3 phút thì tự chọn bãi hợp cấp; kẹt mãi trong bãi hay không quay lại được bãi thì sang bãi khác.
+- Chết nhiều lần trong nửa giờ: mỗi lần AI xuống bãi dễ hơn thêm 2 cấp; bãi vừa có người chết thì không ghim bãi ở đó nếu không ép.
+- Bắt đầu săn khi máu dưới 70% thì AI nghỉ tới 75% (uống bình nếu còn nhiều); hybrid từ cấp 50 cũng nghỉ khi máu dưới 50%.
+- Uống bình đúng hơn: chọn thứ hồi nhiều nhất theo cấp và chỉ số, từ cấp 45 uống khi máu dưới 65%; túi gần đầy thì chỉ giữ 2 loại bình mạnh nhất.
+- Đàn quái chắn đường: quái yếu hơn nhiều cấp không còn tính; chỗ có đàn quái chỉ làm bãi gần đó bị xếp sau, hết hạn sau 90 phút.
+- Nhân vật INT ưu tiên quái thấp hơn khoảng 3 cấp; bãi cho dưới 3% cấp mỗi phút thì AI đi tìm bãi quái mạnh hơn, kể cả ở xa.
+- Bãi đang cho nhiều EXP thì AI bỏ qua vài con đánh không trúng, thay vì bỏ cả bãi; bãi đã thấp hơn 7 cấp thì bỏ cả khi được ghim.
+- Đồng đội đã sang thành khác thì AI đi phà hay cổng tới đó; chờ đồng đội đã hẹn tối đa 10 phút trước khi tự đi săn.
+- Đi đường nhanh hơn: đường bị chặn không làm AI đứng chờ, đi xa hết giờ thì tự đi tiếp; dịch chuyển nhận cả tên Jangan, Donwhang, Hotan.
+- Sống sót tốt hơn: máu tụt nhanh trước quái mạnh thì thoát ngay; tốn quá nhiều bình thì đổi bãi; tránh bãi có loài quái vừa giết người hay gần unique mạnh.
+- Trên đường: quái bám đánh quá 6 giây hay máu tụt nhanh thì AI đánh trả; chết hai lần ở một chỗ thì không đi lại đường đó.
+
 ## 0.7.0 - 2026-11-30
 
 - Bỏ hẳn mã ghép cặp co-pilot: AI giờ vào game bằng khoá điều khiển của nhân vật, tự tạo khoá nếu nhân vật chưa có.

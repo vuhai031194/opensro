@@ -17,6 +17,8 @@ import type { FarmSpot } from "./spots";
 
 const TROUBLE_FILE = "trouble-spots.jsonl";
 const TROUBLE_KEPT_MS = 6 * 60 * 60000;
+// A pack is gone sooner: monsters respawn and roam.
+const PACK_KEPT_MS = 90 * 60000;
 // A hunt seat this old is a character no longer there.
 const SEAT_KEPT_MS = 20 * 60000;
 
@@ -169,7 +171,8 @@ export class Store {
 	death on the way, a pack across a route, a patrol or a walk that stuck.
 	Shared, so one character's bad run warns the others: two archers died
 	on one walk six minutes apart (playtest, 2026-11-30). Kept
-	TROUBLE_KEPT_MS only, so one bad run does not shut a place for good.
+	TROUBLE_KEPT_MS only (a pack PACK_KEPT_MS), so one bad run does not shut
+	a place for good.
 	Lines are appended, as several MCP processes write at once.
 	================
 	*/
@@ -180,7 +183,8 @@ export class Store {
 		for ( const line of readFileSync( path, "utf8" ).split( "\n" ) ) {
 			try {
 				const s = JSON.parse( line ) as TroubleSpot;
-				if ( Number.isFinite( s.x ) && Number.isFinite( s.y ) && now - s.at < TROUBLE_KEPT_MS ) spots.push( s );
+				const kept = s.kind === "pack" ? PACK_KEPT_MS : TROUBLE_KEPT_MS;
+				if ( Number.isFinite( s.x ) && Number.isFinite( s.y ) && now - s.at < kept ) spots.push( s );
 			} catch {
 				// A line cut short by a write in progress.
 			}

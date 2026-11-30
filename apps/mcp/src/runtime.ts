@@ -98,10 +98,9 @@ import {
 	resurrectInPlace,
 	ensureStock,
 	damageScroll,
-	reloadTick,
-	drinkPotions,
-	coolingItem
+	reloadTick
 } from "./runtime-supplies";
+import { coolingItem, drinkPotions } from "./runtime-potions";
 import {
 	buildTick,
 	bagsKey,
@@ -130,7 +129,6 @@ import {
 	setReach,
 	thinArea,
 	areaTick,
-	warnStay,
 	paysStill,
 	noteAreaRate,
 	fadedArea,
@@ -143,6 +141,7 @@ import {
 	leaveStuckArea,
 	shiftCentre
 } from "./runtime-field";
+import { warnStay } from "./runtime-stay";
 import {
 	deathReflex,
 	recoveryTick,
@@ -787,7 +786,7 @@ export class Runtime {
 	================
 	*/
 	farmSpots( level: number, count = 3 ): string[] {
-		return spotsFor( this.spots, level ).slice( 0, count ).map( spotText );
+		return spotsFor( this.spots, level, Date.now() ).slice( 0, count ).map( spotText );
 	}
 
 	/*

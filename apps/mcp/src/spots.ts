@@ -62,6 +62,10 @@ const SPOTS_KEPT = 30;
 // was farmed at, and once it has this many minutes behind it.
 export const SPOT_LEVEL_BAND = 4;
 export const SPOT_MIN_MINUTES = 5;
+// A spot not farmed for this long is not offered: monsters thin out and
+// others come, and one listed at 669,000 EXP a minute gave no kill in 2.5
+// minutes (playtest, 2026-11-30).
+const SPOT_FRESH_MS = 2 * 60 * 60000;
 // Monsters this many levels or more under the character: the spot is
 // left (guide.ts DEFAULT_BELOW is 2).
 export const SPOT_MONSTERS_BELOW = 3;
@@ -158,8 +162,9 @@ within SPOT_LEVEL_BAND, monsters fewer than SPOT_MONSTERS_BELOW levels
 under it), best EXP a minute first.
 ================
 */
-export function spotsFor( spots: readonly FarmSpot[], level: number ): FarmSpot[] {
+export function spotsFor( spots: readonly FarmSpot[], level: number, now?: number ): FarmSpot[] {
 	return spots.filter( p => {
+		if ( now !== undefined && Date.parse( p.seenAt ) < now - SPOT_FRESH_MS ) return false;
 		const monsters = spotMonsterLevel( p );
 		return p.exp !== undefined && p.minutes >= SPOT_MIN_MINUTES && Math.abs( p.level - level ) <= SPOT_LEVEL_BAND &&
 			(monsters === undefined || level - monsters < SPOT_MONSTERS_BELOW);

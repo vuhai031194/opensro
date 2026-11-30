@@ -25,10 +25,10 @@ function row( slot: number, codename: string, quantity = 1, typeFlags = ETC ) {
 	return { slot, codename, quantity, typeFlags, refObjId: slot, plus: 0 } as unknown as InventoryItem;
 }
 
-function client( inventory: InventoryItem[] ) {
+function client( inventory: InventoryItem[], maxHp = 2000 ) {
 	return {
 		gameplay: { inventory, progression: { level: 57, masteries: [] }, guide: { country: 0 }, localSex: 1 },
-		localVitals: () => ({ hp: 2000, maxHp: 2000, mp: 3000, maxMp: 3000 })
+		localVitals: () => ({ hp: maxHp, maxHp, mp: 3000, maxMp: 3000 })
 	} as unknown as HeadlessClient;
 }
 
@@ -42,9 +42,32 @@ test("weak potions go once enough stronger drinks are held; grains, bags and eli
 		row( 18, "ITEM_ETC_HP_SPOTION_01", 50 ),
 		row( 19, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_B", 1 )
 	];
+	// At level 57 a base heals three times over (potionGrowth): 364 and 667 HP, weak beside 6,000.
 	// No stronger MP is held, so the small MP potions stay.
-	assert.deepEqual( surplusSupplies( client( bag ) ).map( x => x.item.slot ), [ 13, 14 ] );
-	assert.deepEqual( surplusSupplies( client( [ bag[0]!, bag[1]! ] ) ), [], "nothing stronger held" );
+	assert.deepEqual( surplusSupplies( client( bag, 6000 ) ).map( x => x.item.slot ), [ 13, 14 ] );
+	assert.deepEqual( surplusSupplies( client( [ bag[0]!, bag[1]! ], 6000 ) ), [], "nothing stronger held" );
+	assert.deepEqual( surplusSupplies( client( bag ) ), [], "at 2,000 HP they still heal 18% and more" );
+});
+
+test("a nearly full bag keeps the two strongest kinds of HP and MP drinks and sells the weaker ones", () => {
+	// Playtest, 2026-11-30: small potions that still healed 18% of the pool were all kept, the bag filled with
+	// them, and the bag trip found nothing to sell.
+	const bag = [
+		row( 13, "ITEM_ETC_HP_POTION_01", 50 ),
+		row( 14, "ITEM_ETC_HP_POTION_02", 50 ),
+		row( 15, "ITEM_ETC_HP_POTION_04", 50 ),
+		row( 16, "ITEM_MALL_HP_SUPERSET_5_BAG", 400 ),
+		row( 17, "ITEM_ETC_MP_POTION_02", 50 ),
+		row( 18, "ITEM_ETC_MP_POTION_03", 50 ),
+		row( 19, "ITEM_ETC_HP_SPOTION_01", 50 )
+	];
+	const sized = ( slots: number ) => {
+		const c = client( bag );
+		(c.gameplay as { inventorySlotCount: number; }).inventorySlotCount = slots;
+		return surplusSupplies( c ).map( x => x.item.slot );
+	};
+	assert.deepEqual( sized( 13 + 7 + 3 ), [ 13, 14 ], "three free: the HP kinds past the best two go" );
+	assert.deepEqual( sized( 13 + 7 + 30 ), [], "room in the bag: all kept" );
 });
 
 test("weak pills go once enough far stronger ones are held", () => {

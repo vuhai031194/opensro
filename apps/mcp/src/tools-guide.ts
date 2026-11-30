@@ -35,7 +35,7 @@ import {
 	type StatStyle
 } from "./guide";
 import { levelEconomy, masteryName, masterySearch, nameForRef, nameForSkill, text, zoneName } from "./names";
-import { sharedTrouble } from "./runtime-escape";
+import { mergeTrouble, sharedTrouble } from "./runtime-escape";
 import { gearGuide } from "./tools-gear";
 import type { QuestCatalog } from "./quests";
 import { questGuide } from "./tools-quest";
@@ -268,10 +268,18 @@ async function huntGuide(
 						Math.round( (walls.get( area ) ?? 0) * 100 )
 					}% of its spawn points are behind walls or ledges from the centre` :
 					""
-			}${failedAt( area ) ? "; a walk, patrol or fight there failed this session" : ""}.`,
+			}${failedAt( area ) ? "; a walk, patrol or fight there failed lately" : ""}.`,
 			`   sro_hunt_start center_x=${Math.round( area.center.x )} center_y=${
 				Math.round( area.center.y )
 			} radius=${area.radius}${petLoots ? " loot=false" : ""}`
+		);
+	}
+	// How much the trouble spots weigh shows, should they come to shut out
+	// too much (playtest, 2026-11-30).
+	const troubled = offered.filter( failedAt ).length;
+	if ( troubled ) {
+		lines.push(
+			`${troubled} of the ${offered.length} fields found lie by a place where a walk, patrol or fight failed lately (this character's or another's): listed last.`
 		);
 	}
 	if ( unreached ) lines.push( unreached );
@@ -550,7 +558,7 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 				return ok(
 					await huntGuide( ctx, c, a, rt.home, level => rt.farmWindowNow( level ), [
 						...rt.stuckCentres,
-						...sharedTrouble( rt ).map( s => ({ x: s.x, y: s.y, dungeon: false }) )
+						...mergeTrouble( sharedTrouble( rt ) ).map( s => ({ x: s.x, y: s.y, dungeon: false }) )
 					] )
 				);
 			}

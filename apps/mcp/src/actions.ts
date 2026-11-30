@@ -12,7 +12,7 @@ message the model can read.
 ===========================================================================
 */
 import { noteRecall } from "./reverse";
-import { POTION_BAG_SIZES } from "./surplus";
+import { POTION_BAG_SIZES, potionGrowth } from "./surplus";
 import type { HeadlessClient, TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { dismount } from "./mount";
@@ -105,6 +105,12 @@ export const POTION_BAG = /^ITEM_MALL_(HP|MP)_SUPERSET_(\d+)_BAG$/;
 const GRAIN = /^ITEM_ETC_(HP|MP|ALL)_SPOTION_/;
 // The share of the pool a grain restores (itemdata).
 const GRAIN_SHARE = 0.25;
+// A plain potion's base by its size, 1 to 5 (itemdata, the HP and MP
+// columns of ITEM_ETC_{HP,MP,ALL}_POTION_0n): the mall bags of one size
+// share it (surplus.ts POTION_BAG_SIZES). The server grows a base with the
+// drinker's STR (HP) or INT (MP) and level (potionGrowth).
+const POTION_HEALS = [ 0, 120, 220, 370, 570, 820 ] as const;
+const PLAIN_POTION = /_(?:HP|MP|ALL)_POTION_0(\d)/;
 // Item queries by kind rather than by name: the cheapest potion of that
 // kind the open shop sells. Names and codenames differ between game
 // versions (on the VSRO base the Herbalist's first herb is the all-round
@@ -125,10 +131,61 @@ export function services( bits: number ): string[] {
 
 /*
 ================
+noteDrink / runningPotion
+
+A potion of a fixed amount heals in five one-second steps, one potion at a
+time on each gauge, and every HP drink shares one reuse lane (the server's
+item/recovery/queue.go and itemuse.go): one drunk meanwhile only waits its
+turn. A level-54 hybrid drank twelve to nineteen in 15 s against giants and
+sank to 0 (playtest, 2026-11-30). While one runs, it counts as cooling, so
+only a grain, which heals all at once, is drunk.
+================
+*/
+const POTION_RUN_MS = 4000;
+const potionRuns = new WeakMap<HeadlessClient, { hp: number; mp: number; }>();
+
+export function noteDrink( c: HeadlessClient, codename: string ) {
+	if ( GRAIN.test( codename ) ) return;
+	const runs = potionRuns.get( c ) ?? { hp: 0, mp: 0 }, now = Date.now();
+	if ( HP_POTION.test( codename ) ) runs.hp = now;
+	if ( MP_POTION.test( codename ) ) runs.mp = now;
+	potionRuns.set( c, runs );
+}
+
+export function runningPotion( c: HeadlessClient, codename: string ): boolean {
+	const runs = potionRuns.get( c ), now = Date.now();
+	if ( !runs || GRAIN.test( codename ) ) return false;
+	return HP_POTION.test( codename ) && now - runs.hp < POTION_RUN_MS ||
+		MP_POTION.test( codename ) && now - runs.mp < POTION_RUN_MS;
+}
+
+/*
+================
+drinkHeals
+
+What one drink of codename restores of a pool this large, a plain potion
+or bag grown by growth; 0 when the tables do not say (herbs). A grain in a
+pool not known yet ranks first, as it did before the pool was weighed.
+================
+*/
+function drinkHeals( codename: string, pool: number, growth: number ): number {
+	if ( GRAIN.test( codename ) ) return pool ? pool * GRAIN_SHARE : Number.MAX_SAFE_INTEGER;
+	const bag = POTION_BAG.exec( codename );
+	const base = bag ?
+		POTION_BAG_SIZES.find( b => b.size === Number( bag[2] ) )?.heals ?? 0 :
+		POTION_HEALS[Number( PLAIN_POTION.exec( codename )?.[1] ?? 0 )] ?? 0;
+	return base * growth;
+}
+
+/*
+================
 potionSlot
 
-The bag slot holding a recovery item for kind: whichever of a grain and the
-largest mall potion bag restores more of this pool, then any herb or potion.
+The bag slot holding the recovery item for kind that restores the most of
+this pool, a grain on a tie (it frees a slot). Weighing a grain's quarter
+against a potion's base alone, a level-54 hybrid drank grains of some 900
+HP twelve to nineteen times against giants, X-large potions of some 3,400
+beside them, and sank to 6% (playtest, 2026-11-30).
 ================
 
 noHp leaves out whatever restores HP, vigor drinks included: on a zombie a
@@ -148,17 +205,17 @@ export function potionSlot(
 		item.slot >= BAG_FIRST_SLOT && !!item.codename && pattern.test( item.codename ) && item.quantity > 0 &&
 		!(noHp && HP_POTION.test( item.codename )) && !cooling?.( item.slot )
 	);
-	// A gacha grain restores a quarter of HP or MP and frees a slot, so it
-	// goes first while it is worth as much as the bag. In a large pool it is
-	// not: a hybrid drank its grains at 2383 HP beside a bag healing 820 a
-	// drink, and died (playtest, 2026-11-30).
-	const size = ( codename: string | undefined ) => Number( POTION_BAG.exec( codename ?? "" )?.[2] ?? 0 );
-	const bag = [ ...held ].sort( ( a, b ) => size( b.codename ) - size( a.codename ) )[0];
-	const grain = held.find( item => GRAIN.test( item.codename ?? "" ) );
-	if ( !grain ) return bag?.slot;
+	// A gacha grain restores a quarter of HP or MP: at a low level more than
+	// a potion, later far less (a hybrid drank its grains at 2383 HP beside
+	// a bag healing 820 and more a drink, and died, playtest 2026-11-30).
 	const me = c.localVitals?.(), pool = (kind === "hp" ? me?.maxHp : me?.maxMp) ?? 0;
-	const bagHeals = POTION_BAG_SIZES.find( b => b.size === size( bag?.codename ) )?.heals ?? 0;
-	return (bagHeals > pool * GRAIN_SHARE && pool ? bag : grain)?.slot;
+	const p = c.gameplay?.progression, stats = p?.stats as { strength?: number; intellect?: number; } | undefined;
+	const growth = potionGrowth( p?.level ?? 1, (kind === "hp" ? stats?.strength : stats?.intellect) ?? 0 );
+	const heals = ( codename = "" ) => drinkHeals( codename, pool, growth );
+	const grain = ( codename = "" ) => GRAIN.test( codename ) ? 1 : 0;
+	return [ ...held ].sort( ( a, b ) =>
+		heals( b.codename ) - heals( a.codename ) || grain( b.codename ) - grain( a.codename )
+	)[0]?.slot;
 }
 
 /*
@@ -329,9 +386,19 @@ export async function goToNpc(
 		// Not from inside a town: the scroll lands where the character
 		// already is, and a quest errand read one before every far NPC
 		// (playtest, 2026-11-28).
-		if ( here && distance( here, place.at ) > RECALL_WALK && !inTown( c ) && await recallToTown( c ) ) {
-			place = nearestPlace( c, query.name ) ?? place;
-			npc = findNpc( c, undefined, query.name );
+		const far = here ? distance( here, place.at ) : 0;
+		if ( far > RECALL_WALK && !inTown( c ) ) {
+			if ( await recallToTown( c ) ) {
+				place = nearestPlace( c, query.name ) ?? place;
+				npc = findNpc( c, undefined, query.name );
+			} else if ( !holdsReturnScroll( c ) ) {
+				// Said, so a long walk with scrolls in the bag shows why
+				// (sro-94, 2026-11-30: 2,200 units walked, no scroll read).
+				c.note(
+					"task",
+					`${place.name} is ${Math.round( far )} units off and no return scroll is in the bag: walking`
+				);
+			}
 		}
 	}
 	if ( !npc && query.name ) {

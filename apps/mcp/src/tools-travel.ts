@@ -25,7 +25,52 @@ import { pointName, takeLink } from "./travel";
 import { linksFrom, loadTeleports, type TeleportData, type TeleportLink, type TeleportPoint } from "./teleports";
 
 const NEAR_SOURCES = 400;
+// action=go looks this far for a point that goes there, and walks to it:
+// from 500 units out of Donwhang its gate was "not near" (playtest,
+// 2026-11-30).
+const GO_SOURCES = 1500;
+// Town names players use, by the town code in the points' codenames
+// (GATE_CH Jangan, GATE_WC Donwhang, GATE_KT Hotan, GATE_EU Constantinople,
+// GATE_CA Samarkand): "Donwhang" found nothing (playtest, 2026-11-30).
+const TOWN_CODES: Readonly<Record<string, string>> = {
+	jangan: "_CH_",
+	changan: "_CH_",
+	donwhang: "_WC_",
+	dunhuang: "_WC_",
+	hotan: "_KT_",
+	khotan: "_KT_",
+	constantinople: "_EU_",
+	samarkand: "_CA_"
+};
+
+// Lower case without the Vietnamese marks: "Don Hoang" finds "Đôn Hoàng".
+function folded( text: string ): string {
+	return text.normalize( "NFD" ).replace( /\p{M}/gu, "" ).replace( /đ/gi, "d" ).toLowerCase();
+}
+
+/*
+================
+goesTo
+
+Whether a destination point answers what was asked: a number is only the
+#id the list shows, never part of a name (to=2 went to a gate whose
+codename held a 2, playtest 2026-11-30); words match its name with or
+without marks, its codename, or a town's English name.
+================
+*/
+export function goesTo(
+	asked: string,
+	point: { readonly id: number; readonly name: string; readonly codename: string; }
+) {
+	const wanted = asked.replace( "#", "" ).trim().toLowerCase();
+	if ( /^\d+$/.test( wanted ) ) return String( point.id ) === wanted;
+	const town = TOWN_CODES[folded( wanted ).replace( /\s+/g, "" )];
+	return folded( point.name ).includes( folded( wanted ) ) || point.codename.toLowerCase().includes( wanted ) ||
+		(!!town && `${point.codename}_`.includes( town ));
+}
 const WALK_BUDGET_MS = 30000;
+// A running errand's walk ends at its next leg, within this.
+const TASK_END_MS = 10000;
 
 function itemName( i: InventoryItem ): string {
 	return i.codename ? nameForCodename( i.codename ) : i.name ?? `item ${i.refObjId}`;
@@ -53,13 +98,14 @@ function linkText( data: TeleportData, l: TeleportLink ): string {
 
 function nearSources(
 	c: HeadlessClient,
-	data: TeleportData
+	data: TeleportData,
+	within = NEAR_SOURCES
 ): { point: TeleportPoint; far: number; links: TeleportLink[]; }[] {
 	const here = c.localPosition()?.point;
 	if ( !here ) return [];
 	return [ ...data.points.values() ]
 		.map( point => ({ point, far: distance( here, point.arrival ), links: linksFrom( data, point.id ) }) )
-		.filter( s => s.links.length && s.far <= NEAR_SOURCES )
+		.filter( s => s.links.length && s.far <= within )
 		.sort( ( a, b ) => a.far - b.far );
 }
 
@@ -175,7 +221,7 @@ export function registerTravelTools( ctx: Ctx ) {
 			const { c } = requireAlive( ctx );
 			const data = loadTeleports( namesLoaded() );
 			if ( !data.points.size ) return fail( "The teleport tables were not found in the game data." );
-			const sources = nearSources( c, data );
+			const sources = nearSources( c, data, a.action === "go" ? GO_SOURCES : NEAR_SOURCES );
 			if ( a.action === "list" ) {
 				if ( !sources.length ) {
 					return ok( `No teleport point within ${NEAR_SOURCES} units. Walk to a town gate or a ferry.` );
@@ -189,11 +235,9 @@ export function registerTravelTools( ctx: Ctx ) {
 				);
 			}
 			if ( a.to === undefined ) return fail( "Name the destination (#id or name)." );
-			const wanted = String( a.to ).replace( "#", "" ).toLowerCase();
 			const match = ( l: TeleportLink ) => {
 				const t = data.points.get( l.target )!;
-				return String( l.target ) === wanted || pointName( t ).toLowerCase().includes( wanted ) ||
-					t.codename.toLowerCase().includes( wanted );
+				return goesTo( String( a.to ), { id: l.target, name: pointName( t ), codename: t.codename } );
 			};
 			const choice = sources.flatMap( s => s.links.filter( match ).map( l => ({ s, l }) ) )[0];
 			if ( !choice ) return fail( `No teleport point near you goes to "${a.to}". sro_teleport lists them.` );
@@ -206,7 +250,18 @@ export function registerTravelTools( ctx: Ctx ) {
 				return fail( `Not enough gold for ${linkText( data, l )}.` );
 			}
 			const target = data.points.get( l.target )!;
-			pauseHunt( requireWorld( ctx ).rt );
+			// The runtime's own walk (to a hunting area) went on beside this one:
+			// two walkers clicking in turn held a character a few units from
+			// Jangan's west gate for minutes (playtest, 2026-11-30). Asked to
+			// travel, it stops; the hunt comes back only once the character
+			// stands idle (runtime-watchdog.ts, WALKED_ACT_MS).
+			const { rt } = requireWorld( ctx );
+			rt.stopHunt( "asked to walk" );
+			if ( rt.task ) {
+				rt.cancelTask( "asked to travel" );
+				await rt.settleCancelled( TASK_END_MS );
+				if ( rt.task ) return fail( `Busy with ${rt.task.name}; it stops at its next step: call again.` );
+			}
 			const taken = await takeLink( c, ctx.nav, { link: l, from: s.point, to: target }, WALK_BUDGET_MS );
 			if ( taken.arrived ) {
 				return ok( `Arrived at ${pointName( target )} ${fmtPoint( c.localPosition()!.point )}.` );

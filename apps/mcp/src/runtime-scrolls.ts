@@ -188,6 +188,12 @@ function effectOn( rt: Runtime, buff: ScrollBuff ): boolean {
 	);
 }
 
+// Whether the scroll effect of this key runs on the character now.
+export function scrollRunning( rt: Runtime, key: string ): boolean {
+	const buff = SCROLL_BUFFS.find( b => b.key === key );
+	return !!buff && effectOn( rt, buff );
+}
+
 // The read waiting to be seen in the bag, and each effect's reads lost in
 // a row.
 interface Readings {

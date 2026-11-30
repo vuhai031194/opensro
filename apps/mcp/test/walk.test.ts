@@ -17,7 +17,7 @@ import { fromWorld, toWorld, type WirePose } from "../src/geo";
 import { walkTo, type NavQuery, newGround } from "../src/nav";
 import { ChatGuard } from "../src/policy";
 import { Runtime, type HuntPlan } from "../src/runtime";
-import { holdFreshSkill, restBeforeNext, selfHealTick } from "../src/runtime-control";
+import { holdFreshSkill, restBeforeNext, restingLine, selfHealTick } from "../src/runtime-control";
 
 // A click carries the mover this share of the way, then it stops.
 const CLICK_REACH = 0.8;
@@ -468,14 +468,25 @@ test("A level just learned that the server refuses as not learned is held a mome
 
 test("A full-INT character with no target rests from under half HP to three quarters; others do not", () => {
 	// Playtest, 2026-11-30: an INT nuker took a new target at 25% HP and died in a second.
-	let hp = 300, stats = "int";
+	let hp = 300, stats = "int", level = 40;
 	const notes: string[] = [];
 	const rt = {
-		client: { localVitals: () => ({ hp, maxHp: 1000 }), note: ( _: string, words: string ) => notes.push( words ) },
+		client: {
+			localVitals: () => ({ hp, maxHp: 1000 }),
+			note: ( _: string, words: string ) => notes.push( words ),
+			kills: 5,
+			gameplay: {
+				progression: {
+					get level() {
+						return level;
+					}
+				}
+			}
+		},
 		deps: { store: { loadRecord: () => ({ key: "custom", masteries: [ 273 ], stats }) }, character: "Tester" },
 		underAttack: () => false
 	} as unknown as Runtime;
-	const h = { target: 0 } as unknown as Parameters<typeof restBeforeNext>[1];
+	const h = { target: 0, killsAtStart: 0 } as unknown as Parameters<typeof restBeforeNext>[1];
 	assert.equal( restBeforeNext( rt, h, 1000 ), true );
 	assert.match( notes[0]!, /resting to 75%/ );
 	hp = 600;
@@ -485,6 +496,37 @@ test("A full-INT character with no target rests from under half HP to three quar
 	hp = 300;
 	stats = "str";
 	assert.equal( restBeforeNext( rt, h, 4000 ), false, "a STR build fights on" );
+	stats = "hybrid";
+	assert.equal( restBeforeNext( rt, h, 5000 ), false, "a hybrid under level 50 too" );
+	level = 51;
+	assert.equal( restBeforeNext( rt, h, 6000 ), true, "from level 50 a hybrid rests" );
+	hp = 800;
+	restBeforeNext( rt, h, 7000 );
+});
+
+test("Every build rests to three quarters before a hunt's first kill when under 70% HP", () => {
+	// Playtest, 2026-11-30: a level-51 hybrid started a hunt at 65% HP and died to its first monster.
+	let hp = 650;
+	const rt = {
+		client: {
+			localVitals: () => ({ hp, maxHp: 1000 }),
+			note: () => {},
+			kills: 3,
+			gameplay: { progression: { level: 30 } }
+		},
+		deps: {
+			store: { loadRecord: () => ({ key: "custom", masteries: [ 273 ], stats: "str" }) },
+			character: "Tester"
+		},
+		underAttack: () => false
+	} as unknown as Runtime;
+	const fresh = { target: 0, killsAtStart: 3 } as unknown as Parameters<typeof restBeforeNext>[1];
+	assert.equal( restBeforeNext( rt, fresh, 1000 ), true );
+	hp = 760;
+	assert.equal( restBeforeNext( rt, fresh, 2000 ), false, "rested" );
+	hp = 650;
+	const going = { target: 0, killsAtStart: 0 } as unknown as Parameters<typeof restBeforeNext>[1];
+	assert.equal( restBeforeNext( rt, going, 3000 ), false, "after the first kill a STR build fights on" );
 });
 
 test("With a bow worn, the bow's own attacks go first, then the element's nukes", () => {
@@ -520,4 +562,32 @@ test("With a bow worn, the bow's own attacks go first, then the element's nukes"
 		character: "Tester"
 	} );
 	assert.deepEqual( rt.attackSkills( { skills: [] as number[] } as unknown as HuntPlan ), [ 3, 2, 1 ] );
+});
+
+test("Resting with plenty of HP potions drinks them up to three quarters; with few it waits", () => {
+	// Playtest, 2026-11-30: a rest waited 45 s on regeneration with 3,000 potions in the bag.
+	let held = 3000;
+	const rt = {
+		client: {
+			localVitals: () => ({ hp: 400, maxHp: 1000 }),
+			note: () => {},
+			kills: 3,
+			gameplay: {
+				progression: { level: 30 },
+				get inventory() {
+					return [ { slot: 13, codename: "ITEM_ETC_HP_POTION_05", quantity: held } ];
+				}
+			}
+		},
+		deps: {
+			store: { loadRecord: () => ({ key: "custom", masteries: [ 273 ], stats: "int" }) },
+			character: "Tester"
+		},
+		underAttack: () => false
+	} as unknown as Runtime;
+	assert.equal( restingLine( rt ), 0, "not resting" );
+	assert.equal( restBeforeNext( rt, { target: 0, killsAtStart: 0 } as never, 1000 ), true );
+	assert.equal( restingLine( rt ), 75 );
+	held = 10;
+	assert.equal( restingLine( rt ), 0, "few potions: they are kept" );
 });

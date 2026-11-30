@@ -15,8 +15,9 @@ import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { walkTo } from "./nav";
 import { itemSearch } from "./names";
 import { RULE_COOLDOWN_S, ruleMatches, type Rule, type RuleView } from "./rules";
-import { noteTrouble } from "./runtime-escape";
+import { diedNear, noteTrouble, struckLately } from "./runtime-escape";
 import { TRIP_TIMEOUT_MS, describeGoal, formatDuration } from "./runtime-shared";
+import { crossToward } from "./travel";
 import type { HuntPlan } from "./runtime";
 import type { Runtime } from "./runtime";
 
@@ -27,14 +28,16 @@ const FOLLOW_SLACK = 2;
 // character that dies while hunting revives in town after a moment and
 // goes back to the hunt, stocking up first. A second death in the window
 // revives it in town and takes the hunt to an easier area: waiting there for
-// the model left two characters idle (playtest, 2026-11-30). A third, or a
-// second in a hunt pinned to its place or monsters, stays in town for the
-// model to rethink.
+// the model left two characters idle (playtest, 2026-11-30); each death
+// after goes easier still (runtime-watchdog.ts moveOn), as a third that
+// stayed in town left a level-51 hybrid idle (playtest, same day). A
+// fifth, or a second in a hunt pinned to its place or monsters, stays in
+// town for the model to rethink.
 const DEATH_REVIVE_DELAY_MS = 3000;
 const DEATH_REVIVE_RETRY_MS = 10000;
 const DEATH_WINDOW_MS = 30 * 60000;
 const DEATHS_BEFORE_EASIER = 2;
-const DEATHS_BEFORE_STOPPING = 3;
+const DEATHS_BEFORE_STOPPING = 5;
 // Fallen this far past the area's radius: a death on the way there.
 const ON_THE_WAY_SLACK = 60;
 // No revival where the character fell with a live monster this near: it
@@ -75,18 +78,33 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	// died six minutes apart on one walk to one field, the first going back
 	// the same way (playtest, 2026-11-30).
 	const fell = this.client.localPosition()?.point;
-	const onTheWay = !pinned && !!fell && distance( fell, plan.center ) > plan.radius + ON_THE_WAY_SLACK;
-	if ( onTheWay ) noteTrouble( this, fell, "death" );
+	const away = fell && distance( fell, plan.center ) > plan.radius + ON_THE_WAY_SLACK ? fell : undefined;
+	const onTheWay = !pinned && !!away;
+	// The way to a pinned area too: its spot warns everyone, and a second
+	// death by it stops the hunt instead of a third walk that way (sro-94,
+	// 2026-11-30: one archer died twice at one dock 26 minutes apart).
+	const sameWay = pinned && away && diedNear( this, away, now ) ? away : undefined;
+	if ( away ) noteTrouble( this, away, "death" );
 	// Fallen in the area: the others' area moves keep away from it for a while,
 	// packs of ordinary monsters too (Earth Ghosts, playtest 2026-11-30).
 	else if ( fell && !pinned ) noteTrouble( this, plan.center, "death" );
 	// A ranked monster striking at the death: every character leaves that
 	// species alone for a while (runtime-escape.ts deadlySpecies).
-	const striking = this.attackers();
+	const striking = new Set( [ ...this.attackers(), ...struckLately( this, now ) ] );
 	for ( const e of this.client.tracked() ) {
 		if ( fell && e.rank && striking.has( e.gid ) ) noteTrouble( this, fell, "deadly", e.raw.refObjId );
 	}
 	const again = this.deathTimes.length >= DEATHS_BEFORE_EASIER || onTheWay;
+	if ( sameWay ) {
+		this.recovery = { plan: null, diedAt: now, askedAt: 0 };
+		this.client.note(
+			"hunt-stopped",
+			`Died again near (${sameWay.x.toFixed( 0 )}, ${
+				sameWay.y.toFixed( 0 )
+			}) on the way to ${area}: something there kills (sro_uniques may name it). Reviving in town and staying there: choose another area, or another way there.`
+		);
+		return;
+	}
 	if ( this.deathTimes.length >= DEATHS_BEFORE_STOPPING || again && pinned ) {
 		this.recovery = { plan: null, diedAt: now, askedAt: 0 };
 		this.client.note(
@@ -100,9 +118,9 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	this.recovery = { plan, diedAt: now, askedAt: 0, easier: again };
 	this.client.note(
 		"task",
-		onTheWay ?
-			`Died on the way to ${area} at (${fell.x.toFixed( 0 )}, ${
-				fell.y.toFixed( 0 )
+		onTheWay && away ?
+			`Died on the way to ${area} at (${away.x.toFixed( 0 )}, ${
+				away.y.toFixed( 0 )
 			}): reviving in town, then hunting another area, away from that spot (sro_hunt_stop cancels)` :
 			again ?
 			`Died again hunting around ${area}: reviving in town, then hunting an easier area (sro_hunt_stop cancels)` :
@@ -324,13 +342,24 @@ export function followTick( this: Runtime, f: { name: string; distance: number; 
 	if ( !here || !leader ) {
 		// Out of sight but in the party: the party roster still says
 		// where the leader is, so walk there along a route (playtest,
-		// 2026-11-27: a support could not find its leader at all).
+		// 2026-11-27: a support could not find its leader at all), by the
+		// ferries and gates the leader took: a follower walked 2,600 units
+		// through monsters after a leader that had gone to Jangan by gate
+		// (playtest, 2026-11-30).
 		const far = this.partyMemberAt( f.name );
 		if ( here && far && distance( here.point, far ) > f.distance + FOLLOW_SLACK ) {
 			const goal = far;
 			const started = this.runTask(
 				`walk toward ${f.name}`,
 				async () => {
+					const crossed = await crossToward(
+						c,
+						this.deps.nav,
+						goal,
+						TRIP_TIMEOUT_MS,
+						() => this.taskAborted
+					);
+					if ( crossed ) return crossed;
 					const r = await walkTo( c, this.deps.nav, goal, TRIP_TIMEOUT_MS, () => this.taskAborted );
 					return r.arrived ? "arrived" : `stopped at (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})`;
 				},

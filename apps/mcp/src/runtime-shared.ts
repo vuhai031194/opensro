@@ -38,6 +38,17 @@ export const AMMUNITION: Readonly<
 	12: { codename: AMMO_CODENAMES[12], item: "bolt", mall: "ITEM_MALL_BOLT" }
 };
 export const AMMO_SLOT = 7;
+// The default HP potion line (Runtime.potion) rises to HIGH_HP_LINE from
+// HIGH_HP_LEVEL: a level-50 hybrid in light armour fell to 13% between two
+// drinks against a group (playtest, 2026-11-30). Another line, the
+// player's, is kept as set.
+const DEFAULT_HP_LINE = 50;
+const HIGH_HP_LEVEL = 45;
+const HIGH_HP_LINE = 65;
+
+export function hpLine( set: number, level: number ): number {
+	return set === DEFAULT_HP_LINE && level >= HIGH_HP_LEVEL ? HIGH_HP_LINE : set;
+}
 // The last normal kills the hunt's casts a kill are told from (huntRates).
 const RATE_KILLS = 20;
 

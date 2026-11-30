@@ -18,6 +18,7 @@ import type { KeyPlay } from "./key-play";
 import { rideText } from "./mount";
 import type { WorldPoint } from "./geo";
 import { experienceToLevel, nameForSkill, zoneName } from "./names";
+import { hpLine } from "./runtime-shared";
 import type { Walks } from "./areas";
 import type { NavQuery } from "./nav";
 import type { ChatGuard } from "./policy";
@@ -193,7 +194,9 @@ export function statusText( c: HeadlessClient, rt: Runtime ): string {
 				"none"
 		}`,
 		`Behaviour: ${rt.huntSummary()} | Rules: ${rt.rules.filter( r => r.enabled !== false ).length} | Auto-potion: ${
-			rt.potion.enabled ? `on (HP<${rt.potion.hpBelow}%, MP<${rt.potion.mpBelow}%)` : "off"
+			rt.potion.enabled ?
+				`on (HP<${hpLine( rt.potion.hpBelow, p?.level ?? 0 )}%, MP<${rt.potion.mpBelow}%)` :
+				"off"
 		} `,
 		`Potions: HP ${potionCount( c, "hp" )} (next: ${potionName( c, potionSlot( c, "hp" ) )}) | MP ${
 			potionCount( c, "mp" )

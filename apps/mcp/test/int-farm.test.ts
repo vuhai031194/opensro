@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fightsGiants, sturdy, type SavedBuild } from "../src/builds";
 import { defaultPieces } from "../src/gacha";
-import { intWindow, judgeKills, type KillHits, newIntFarm } from "../src/int-farm";
+import { intWindow, judgeKills, type KillHits, lowPay, newIntFarm } from "../src/int-farm";
 import { areaOutgrown } from "../src/runtime-field";
 
 const kills = ( n: number, level: number, hits: number ): KillHits[] =>
@@ -47,16 +47,26 @@ test("A capped window leaves a field above its ceiling and one far under it", ()
 	assert.equal( Object.is( intWindow( 0 ).above, 0 ), true );
 });
 
-test("A full-INT character never farms more than 6 levels under itself", () => {
+test("A full-INT character never farms more than 6 levels under itself, and likes 3 under best", () => {
 	// Playtest, 2026-11-30: a level-38 character went down to level 27, a tenth of the EXP a kill.
-	assert.equal( intWindow( 0 ).below, 4 );
+	assert.equal( intWindow( 0 ).below, 5 );
 	assert.equal( intWindow( 2 ).below, 6 );
-	assert.equal( intWindow( 6 ).below, 6 );
+	assert.equal( intWindow( 0 ).sweet, -3 );
+	assert.equal( intWindow( 2 ).sweet, -3 );
+	// Owner, 2026-11-30: one cast a kill is no hard target; the ceiling goes at most 2 down.
 	const farm = newIntFarm();
 	for ( let round = 1; round <= 5; round++ ) {
 		judgeKills( farm, kills( 12 * round, 38 - farm.step, 2 ), 12 * round, 38 );
 	}
-	assert.equal( farm.step, 6 );
+	assert.equal( farm.step, 2 );
+});
+
+test("A field paying under 3% of the level a minute is left; one measured not yet, never", () => {
+	// INT runs, 2026-11-30: level 45 on level-37 monsters made 0.6-1.8% of the level a minute, fields 0-5 under 3.5-13%.
+	assert.match( lowPay( 100_000, 7_000_000 )!, /only 1\.4% of the level a minute/ );
+	assert.equal( lowPay( 500_000, 7_000_000 ), undefined );
+	assert.equal( lowPay( undefined, 7_000_000 ), undefined );
+	assert.equal( lowPay( 100_000, undefined ), undefined );
 });
 
 test("Every saved build fights giants; only one with STR holds on longer", () => {

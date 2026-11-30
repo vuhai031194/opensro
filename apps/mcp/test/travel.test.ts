@@ -12,7 +12,7 @@ import { distance, type WorldPoint, fromWorld, toWorld } from "../src/geo";
 import type { TeleportData, TeleportLink, TeleportPoint } from "../src/teleports";
 import { nearestPlace, placePoints } from "../src/actions";
 import { places } from "../src/names";
-import { Journeys, takeLink } from "../src/travel";
+import { Journeys, planWay, takeLink } from "../src/travel";
 
 const at = ( x: number, y: number ): WorldPoint => ({ x, y, dungeon: false });
 
@@ -170,4 +170,43 @@ test("Every town's potion seller and smith answer to the role's name", () => {
 	} finally {
 		places.length = before;
 	}
+});
+
+test("A slow journey plan gives way at once to a stop, and a quick one is answered", async () => {
+	// Playtest, 2026-11-30: walk tasks stood 140 and 300 s silent planning across the map, deaf to sro_hunt_stop.
+	const notes: string[] = [];
+	const fake = ( plan: () => Promise<unknown> ) =>
+		({
+			journeys: { plan },
+			gameplay: null,
+			note: ( _: string, words: string ) => notes.push( words ),
+			sleepUntil: async ( predicate: () => boolean, ms: number ) => {
+				for ( let waited = 0; waited < ms; waited += 5 ) {
+					if ( predicate() ) return true;
+					await new Promise( resolve => setTimeout( resolve, 5 ) );
+				}
+				return predicate();
+			}
+		}) as unknown as Parameters<typeof planWay>[0];
+	const from = { x: 0, y: 0, dungeon: false }, to = { x: 5000, y: 0, dungeon: false };
+	const started = Date.now();
+	let stop = false;
+	setTimeout( () => stop = true, 30 );
+	assert.equal( await planWay( fake( () => new Promise( () => {} ) ), from, to, () => stop ), undefined );
+	assert.ok( Date.now() - started < 2000, "given up at the stop" );
+	assert.deepEqual( await planWay( fake( async () => ({ walk: 120 }) ), from, to ), { walk: 120 } );
+	assert.equal( notes.length, 0, "nothing slow to tell" );
+});
+
+test("A teleport is asked for by its #id, its name with or without marks, or a town's English name", async () => {
+	// Playtest, 2026-11-30: to=2 went to a gate whose codename held a 2; "Donwhang" found nothing.
+	const { goesTo } = await import( "../src/tools-travel" );
+	const donwhang = { id: 2, name: "Đôn Hoàng", codename: "GATE_WC" };
+	const dock = { id: 12, name: "Cửa Đông", codename: "GATE_NPC_CH_FERRY2" };
+	assert.equal( goesTo( "#2", donwhang ), true );
+	assert.equal( goesTo( "2", dock ), false, "a number is never part of a codename" );
+	assert.equal( goesTo( "Don Hoang", donwhang ), true );
+	assert.equal( goesTo( "Donwhang", donwhang ), true );
+	assert.equal( goesTo( "Jangan", dock ), true );
+	assert.equal( goesTo( "Hotan", donwhang ), false );
 });

@@ -12,7 +12,8 @@ own monsters use (PlanMonsterGlobalRoute), so every route edge has
 already passed the server's clip.
 
 Protocol: one JSON request per stdin line, one JSON answer per stdout
-line, in order.
+line, matched by id: answers come as each search ends, not in order of
+asking (serveAll).
 
 	{"id":1,"op":"route","from":P,"to":P,"smooth":true}
 	{"id":2,"op":"clip","from":P,"to":P}
@@ -22,6 +23,7 @@ P is a wire pose {"region":25256,"x":960.4,"y":20,"z":458.2}. A route
 answer carries "points" (the walk, goal last) and a "status"; with
 "smooth" only the corners a straight click must turn at remain. A clip
 answer carries "rest" (where a straight click would stop) and "clear".
+Every answer carries "ms", the time it took here.
 
 Usage:
 
@@ -38,8 +40,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
+	"sync"
+	"time"
 
 	worldgeom "opensro.online/server/internal/game/world"
 	"opensro.online/server/internal/game/world/monster"
@@ -49,6 +54,15 @@ import (
 
 // maxRequestBytes bounds one request line; a pose request is tiny.
 const maxRequestBytes = 1 << 16
+
+// maxRouteSearches bounds the route searches run at once. One search that
+// floods its budget took 20-30 s while every walk's next leg waited
+// behind it: walk tasks stood silent for minutes (playtest, 2026-11-30).
+// Each search holds its own open set (tens of MB at the full budget), so
+// only a few run together; clip and height answers never wait for them.
+// The movement authority is shared server-wide by design (its mutex
+// guards the caches only).
+const maxRouteSearches = 4
 
 // goalRingUnits and goalRingSteps place the stand-in goals tried around an
 // enclosed goal (region-local units: 3 and 6 map units, eight directions).
@@ -134,6 +148,8 @@ type answer struct {
 	Rest   *pose    `json:"rest,omitempty"`
 	Clear  bool     `json:"clear,omitempty"`
 	Height *float64 `json:"height,omitempty"`
+	// Ms is how long the answer took here, for the caller's trace.
+	Ms int64 `json:"ms"`
 }
 
 /*
@@ -154,17 +170,53 @@ func main() {
 		os.Exit(2)
 	}
 
-	in := bufio.NewScanner(os.Stdin)
+	serveAll(authority, os.Stdin, os.Stdout)
+}
+
+/*
+================
+serveAll
+
+Answer each request line as its own goroutine, written whole under one
+lock as it ends. Route searches take one of maxRouteSearches slots; a
+request asked while all are taken waits for one, and the reading with it.
+Returns when the input closes and every answer is out.
+================
+*/
+func serveAll(authority *movement.WaterValidator, input io.Reader, output io.Writer) {
+	in := bufio.NewScanner(input)
 	in.Buffer(make([]byte, 0, 4096), maxRequestBytes)
-	out := json.NewEncoder(os.Stdout)
+	out := json.NewEncoder(output)
+	var writing sync.Mutex
+	write := func(reply answer) {
+		writing.Lock()
+		defer writing.Unlock()
+		_ = out.Encode(reply)
+	}
+	searches := make(chan struct{}, maxRouteSearches)
+	var running sync.WaitGroup
 	for in.Scan() {
 		var req request
 		if err := json.Unmarshal(in.Bytes(), &req); err != nil {
-			_ = out.Encode(answer{Error: "bad request: " + err.Error()})
+			write(answer{Error: "bad request: " + err.Error()})
 			continue
 		}
-		_ = out.Encode(serve(authority, req))
+		if req.Op == "route" {
+			searches <- struct{}{}
+		}
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			started := time.Now()
+			reply := serve(authority, req)
+			reply.Ms = time.Since(started).Milliseconds()
+			if req.Op == "route" {
+				<-searches
+			}
+			write(reply)
+		}()
 	}
+	running.Wait()
 }
 
 /*

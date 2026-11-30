@@ -7,7 +7,8 @@ The bag filled with the small potions the drops paid, long after the
 character drank from the mall's large bags, and the hunt walked to town for
 nothing (play, 2026-11-29; owner: sell what heals too little now, the pills
 likewise, and whatever is far too plentiful). A potion goes once it heals
-little of the pool and enough stronger drinks are held; a pill once enough
+little of the pool and enough stronger drinks are held, or in a nearly full
+bag once two stronger kinds are; a pill once enough
 much stronger ones are; arrows beyond ARROWS_KEEP; elixirs beyond
 ELIXIRS_KEEP of each kind (owner, 2026-11-30). Grains and the mall's bags
 are never sold.
@@ -16,7 +17,7 @@ are never sold.
 */
 import type { InventoryItem } from "@/engine/contracts/gameplay";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
-import { BAG_FIRST_SLOT, POTION_BAG } from "./actions";
+import { BAG_FIRST_SLOT, freeBagSlots, POTION_BAG } from "./actions";
 import type { HeadlessClient } from "./client";
 import { AMMO_CODENAMES } from "./loot";
 
@@ -31,8 +32,19 @@ export const POTION_BAG_SIZES: readonly { readonly size: number; readonly heals:
 ];
 // A potion healing under this share of the pool heals too little to keep.
 export const LOW_HEAL_SHARE = 0.15;
+// The server's growth of a potion's base (potionGrowth).
+const POTION_STAT_SCALE = 416;
+const POTION_LEVEL_GROWTH = 1.02;
 // Stronger drinks held before a weaker potion goes.
 export const STRONGER_HELD = 100;
+// A bag with CROWDED_FREE free slots or fewer keeps KINDS_KEPT kinds of HP
+// (and of MP) drinks, the strongest, while they hold STRONGER_HELD: the
+// small potions that still healed 18% of the pool were all kept, filled the
+// bag, and the bag trip found nothing to sell (playtest, 2026-11-30). Above
+// the bag trip's own mark (runtime-upkeep.ts BAG_TRIP_FREE), so that trip
+// finds them.
+const CROWDED_FREE = 8;
+const KINDS_KEPT = 2;
 // Universal pills (ITEM_ETC_CURE_ALL_01..05): points each, and how many
 // pills at least twice as strong are held before a weaker tier goes.
 const PILL_POINTS = [ 36, 68, 108, 172, 228 ] as const;
@@ -56,6 +68,19 @@ export interface Surplus {
 
 /*
 ================
+potionGrowth
+
+The server's factor on a potion's base (internal/game/action/potionamount.go,
+the v1.188 rule): (stat / 416 + 1) * 1.02^(level - 1), STR for HP, INT for
+MP. A level-54 hybrid's X-large potion restores some 3,400 HP, not 820.
+================
+*/
+export function potionGrowth( level: number, stat: number ): number {
+	return (stat / POTION_STAT_SCALE + 1) * POTION_LEVEL_GROWTH ** Math.max( 0, level - 1 );
+}
+
+/*
+================
 surplusSupplies
 
 The bag's surplus potions, pills and arrows.
@@ -68,28 +93,36 @@ export function surplusSupplies( c: HeadlessClient ): Surplus[] {
 	const held = ( match: ( codename: string ) => boolean ) =>
 		bag.reduce( ( sum, i ) => sum + (match( i.codename ?? "" ) ? i.quantity : 0), 0 );
 	// Drinks of kind that heal more than heals.
-	const stronger = ( kind: "HP" | "MP", heals: number ) =>
-		held( codename => {
-			const size = POTION_BAG.exec( codename );
-			if ( size ) {
-				return size[1] === kind &&
-					(POTION_BAG_SIZES.find( b => b.size === Number( size[2] ) )?.heals ?? 0) > heals;
-			}
-			const potion = POTION.exec( codename );
-			return !!potion && (potion[1] === kind || potion[1] === "ALL") &&
-				TIER_HEALS[Number( potion[2] ) - 1]! > heals;
-		} );
+	const strongerThan = ( kind: "HP" | "MP", heals: number ) => ( codename: string ) => {
+		const size = POTION_BAG.exec( codename );
+		if ( size ) {
+			return size[1] === kind && (POTION_BAG_SIZES.find( b => b.size === Number( size[2] ) )?.heals ?? 0) > heals;
+		}
+		const potion = POTION.exec( codename );
+		return !!potion && (potion[1] === kind || potion[1] === "ALL") && TIER_HEALS[Number( potion[2] ) - 1]! > heals;
+	};
+	const stronger = ( kind: "HP" | "MP", heals: number ) => held( strongerThan( kind, heals ) );
+	// KINDS_KEPT stronger kinds held, and enough of them, in a crowded bag.
+	const crowded = (freeBagSlots( c ) ?? Infinity) <= CROWDED_FREE;
+	const pastKept = ( kind: "HP" | "MP", heals: number ) => {
+		const better = strongerThan( kind, heals );
+		const kinds = new Set( bag.filter( i => better( i.codename ?? "" ) ).map( i => i.codename ) );
+		return crowded && kinds.size >= KINDS_KEPT && stronger( kind, heals ) >= STRONGER_HELD;
+	};
+	// Weighed as the server heals: a base grows with STR or INT and level.
+	const p = c.gameplay?.progression, stats = p?.stats as { strength?: number; intellect?: number; } | undefined;
 	const outgrown = ( kind: "HP" | "MP", heals: number ) => {
 		const pool = kind === "HP" ? me?.maxHp : me?.maxMp;
-		return !!pool && heals < pool * LOW_HEAL_SHARE && stronger( kind, heals ) >= STRONGER_HELD;
+		const growth = potionGrowth( p?.level ?? 1, (kind === "HP" ? stats?.strength : stats?.intellect) ?? 0 );
+		return !!pool && heals * growth < pool * LOW_HEAL_SHARE && stronger( kind, heals ) >= STRONGER_HELD;
 	};
 	const useless = ( codename: string ) => {
 		const potion = POTION.exec( codename );
 		if ( potion ) {
 			const heals = TIER_HEALS[Number( potion[2] ) - 1]!;
-			return potion[1] === "ALL" ?
-				outgrown( "HP", heals ) && outgrown( "MP", heals ) :
-				outgrown( potion[1] as "HP" | "MP", heals );
+			if ( potion[1] === "ALL" ) return outgrown( "HP", heals ) && outgrown( "MP", heals );
+			const kind = potion[1] as "HP" | "MP";
+			return outgrown( kind, heals ) || pastKept( kind, heals );
 		}
 		const pill = PILL.exec( codename );
 		if ( pill ) {

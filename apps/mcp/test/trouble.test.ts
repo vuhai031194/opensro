@@ -14,8 +14,11 @@ import { join } from "node:path";
 import type { HeadlessClient } from "../src/client";
 import { ChatGuard } from "../src/policy";
 import { Runtime } from "../src/runtime";
-import { deadlySpecies, noteTrouble, seatHunt } from "../src/runtime-escape";
+import { deadlySpecies, deathsAround, fallingFast, noteTrouble, seatHunt } from "../src/runtime-escape";
 import { Store } from "../src/store";
+import { toWorld } from "../src/geo";
+import type { HuntPlan } from "../src/runtime";
+import { PLAN, scriptedCharacter } from "./reflex-fixture";
 
 function character( store: Store, name: string ): Runtime {
 	const client = { gameplay: null, lastEventSeq: () => 0 } as unknown as HeadlessClient;
@@ -51,6 +54,39 @@ test("One character's death on the way and stuck walk warn another; old spots la
 	}
 });
 
+test("A pack on the way only makes the fields by it risky, lapses sooner, and repeats read as one spot", () => {
+	// Playtest, 2026-11-30: 87 shared spots in two hours, 52 of them packs, walled off the fields near Donwhang.
+	const dir = mkdtempSync( join( tmpdir(), "sro-pack-" ) );
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const store = new Store( dir );
+		const blade = character( store, "AI_Blade" ), nuke = character( store, "AI_SwdNuke" );
+		noteTrouble( blade, { x: 2322, y: 469 }, "pack" );
+		mock.timers.tick( 1000 );
+		noteTrouble( blade, { x: 2350, y: 480 }, "pack" );
+		noteTrouble( blade, { x: 3000, y: 469 }, "stuck" );
+		noteTrouble( blade, { x: 3030, y: 469 }, "stuck" );
+		for ( const rt of [ blade, nuke ] ) {
+			const caution = rt.areaCaution();
+			assert.deepEqual(
+				caution.risky.map( s => [ s.x, s.y ] ),
+				[ [ 2350, 480 ] ],
+				"two packs 30 units apart are one"
+			);
+			assert.equal( caution.fled.length, 0, "a pack is not a place fled from" );
+			assert.ok( caution.avoid.every( p => p.x !== 2322 && p.x !== 2350 ), "nor one kept away from" );
+		}
+		assert.equal( nuke.areaCaution().avoid.length, 1, "two stuck walks 30 units apart are one" );
+		mock.timers.tick( 91 * 60000 );
+		const later = character( store, "AI_SwdStr" ).areaCaution();
+		assert.equal( later.risky.length, 0, "ninety minutes on, the pack is gone" );
+		assert.equal( later.avoid.length, 1, "the stuck walk still counts" );
+	} finally {
+		mock.timers.reset();
+		rmSync( dir, { recursive: true, force: true } );
+	}
+});
+
 test("Where one character hunts is crowd for the others, not for itself; an old seat lapses", () => {
 	// Playtest, 2026-11-30: three AIs on one field thinned it to under five kills a minute.
 	const dir = mkdtempSync( join( tmpdir(), "sro-seat-" ) );
@@ -65,6 +101,121 @@ test("Where one character hunts is crowd for the others, not for itself; an old 
 		assert.equal( second.areaCaution().crowd.length, 0, "a seat not refreshed for 20 minutes is gone" );
 	} finally {
 		mock.timers.reset();
+		rmSync( dir, { recursive: true, force: true } );
+	}
+});
+
+test("The deaths of the last hour around a field are counted for a pinned hunt", () => {
+	// Playtest, 2026-11-30: a hybrid pinned to a field with seven deaths died five more times there.
+	const now = 10_000_000;
+	const spot = ( x: number, ago: number, kind = "death" ) => ({ x, y: -320, at: now - ago, kind, who: "AI_N12A" });
+	const spots = [
+		spot( 368, 60000 ),
+		spot( 380, 120000 ),
+		spot( 368, 2 * 60 * 60000 ),
+		spot( 900, 60000 ),
+		spot( 370, 1000, "pack" )
+	];
+	assert.deepEqual( deathsAround( spots, { x: 368, y: -320 }, 80, now ).map( s => s.x ), [ 368, 380 ] );
+});
+
+test("A ranked species that killed anyone is shunned by every character's area search", () => {
+	// Playtest, 2026-11-30: a blade died to one giant species on one field twice in ten minutes.
+	const dir = mkdtempSync( join( tmpdir(), "sro-deadly-" ) );
+	try {
+		const store = new Store( dir );
+		noteTrouble( character( store, "AI_SwdNuke" ), { x: 1813, y: 648 }, "deadly", 1978 );
+		assert.ok( character( store, "AI_GlvStr" ).areaCaution().shun.has( 1978 ) );
+	} finally {
+		rmSync( dir, { recursive: true, force: true } );
+	}
+});
+
+test("HP that would be gone within eight seconds at its rate is falling fast; a slow loss is not", () => {
+	// Playtest, 2026-11-30: two giant archers killed a 1,230-HP nuker in 9 s with no low-HP step between.
+	let hp = 1230;
+	const rt = { client: { localVitals: () => ({ hp, maxHp: 1230 }) } } as unknown as Runtime;
+	assert.equal( fallingFast( rt, 0 ), false, "one sample says nothing" );
+	hp = 1000;
+	assert.equal( fallingFast( rt, 1000 ), true, "230 a second: gone in about 4 s" );
+	const slow = { client: { localVitals: () => ({ hp, maxHp: 4000 }) } } as unknown as Runtime;
+	hp = 3000;
+	fallingFast( slow, 0 );
+	hp = 2950;
+	assert.equal( fallingFast( slow, 2000 ), false, "25 a second: two minutes left" );
+});
+
+test("A second death by one spot on the way to a pinned area stops the hunt; the spot warns the others", () => {
+	// sro-94, 2026-11-30: a level-84 archer died twice in 26 minutes at one dock on the way to its pinned Mt. Roc
+	// field, and the runtime started the same walk a third time.
+	const dir = mkdtempSync( join( tmpdir(), "sro-way-" ) );
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const store = new Store( dir );
+		const { runtime, state, notes } = scriptedCharacter( store );
+		const inner = runtime as unknown as {
+			deathReflex( plan: HuntPlan ): void;
+			recovery: { plan: unknown; } | null;
+		};
+		const plan = { ...PLAN, center: { x: -4253, y: -1223, dungeon: false }, radius: 60, targets: [ "Roc" ] };
+		state.at = { x: -4084, y: -1158 };
+		inner.deathReflex( plan );
+		assert.equal( inner.recovery?.plan, plan, "the first death goes back" );
+		assert.ok( character( store, "AI_N21A" ).areaCaution().fled.some( f => f.x === -4084 ), "the spot is shared" );
+		// Past the half hour of deaths that ends a pinned hunt by itself.
+		mock.timers.tick( 31 * 60000 );
+		state.at = { x: -4089, y: -1160 };
+		inner.deathReflex( plan );
+		assert.equal( inner.recovery?.plan, null, "no third walk that way" );
+		assert.ok( notes.some( n => n.kind === "hunt-stopped" && /near \(-4089, -1160\)/.test( n.words ) ) );
+	} finally {
+		mock.timers.reset();
+		rmSync( dir, { recursive: true, force: true } );
+	}
+});
+
+test("An alive unique of the character's level or above makes the fields by it places fled from", () => {
+	// sro-94, 2026-11-30: Demon Shaitan (level 90) was alive in Mt. Roc when a level-84 archer died there twice.
+	const dir = mkdtempSync( join( tmpdir(), "sro-unique-" ) );
+	try {
+		const row = ( name: string, level: number, alive: boolean ) => ({
+			refObjId: level,
+			name,
+			level,
+			regionId: 25000,
+			alive,
+			diedAtMs: 0,
+			killer: ""
+		});
+		let level = 84;
+		const client = {
+			gameplay: {
+				progression: {
+					get level() {
+						return level;
+					}
+				},
+				uniqueStatus: {
+					rows: [ row( "Shaitan", 90, true ), row( "Tiger Girl", 60, true ), row( "Uruchi", 95, false ) ]
+				}
+			},
+			lastEventSeq: () => 0
+		} as unknown as HeadlessClient;
+		const rt = new Runtime( {
+			client,
+			nav: null,
+			chat: new ChatGuard(),
+			store: new Store( dir ),
+			character: "Zin"
+		} );
+		const centre = toWorld( 25000, 960, 960 );
+		assert.deepEqual( rt.areaCaution().fled.map( f => [ Math.round( f.x ), Math.round( f.y ) ] ), [ [
+			Math.round( centre.x ),
+			Math.round( centre.y )
+		] ] );
+		level = 91;
+		assert.equal( rt.areaCaution().fled.length, 0, "a unique under the character is sro-elite's call" );
+	} finally {
 		rmSync( dir, { recursive: true, force: true } );
 	}
 });

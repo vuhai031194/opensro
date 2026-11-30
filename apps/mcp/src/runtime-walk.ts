@@ -10,7 +10,7 @@ runtime's state stays in one place.
 ===========================================================================
 */
 import { closeNpc, holdsReturnScroll, inTown, potionCount, recallToTown } from "./actions";
-import { noteTrouble, seatHunt } from "./runtime-escape";
+import { fallingFast, noteTrouble, seatHunt } from "./runtime-escape";
 import { crossToward } from "./travel";
 import { appointRecall } from "./recall";
 import { fmtPoint } from "./context";
@@ -43,11 +43,30 @@ const HIT_RECENT_MS = 2500;
 // potions drunk on the move): at 0.7 a cloth INT walk stopped for nearly
 // every monster (playtest, 2026-11-30). Under it, tooHurtToFight.
 const WALK_FIGHT_HP = 0.4;
+// A live monster within CHASE_RADIUS still striking CHASE_MS after its first
+// hit on a walk (hits at most CHASE_GAP_MS apart) follows the walk: walking
+// on only drinks potions. A level-84 archer walked back to its field for 95 s
+// under the hits of monsters under its level, drank potions at 44% and 47%
+// HP and died there (sro-94, 2026-11-30). The radius is the hunt's own
+// self-defence reach (runtime-combat.ts SELF_DEFENCE_RADIUS), so the fight
+// that follows answers it.
+const CHASE_MS = 6000;
+const CHASE_GAP_MS = 4000;
+const CHASE_RADIUS = 25;
+const chases = new WeakMap<Runtime, Map<number, { first: number; last: number; }>>();
 // Defences on the way: PACK_DEFENCES within PACK_WINDOW_MS, PACK_SPAN
 // apart at most, are a pack the route runs through (packOnTheWay).
 const PACK_DEFENCES = 3;
 const PACK_WINDOW_MS = 150000;
 const PACK_SPAN = 100;
+// A fight on the way counts toward a pack only when it costs: HP under
+// PACK_HURT_PCT, or an attacker ranked or at most PACK_UNDER levels under
+// the character. Level 27-30 monsters "held the way" of a level-39 blade
+// three times, each a return scroll and a gate back (playtest,
+// 2026-11-30). Hurt, the character goes by return scroll; else the hunt
+// moves on from where it stands.
+const PACK_HURT_PCT = 60;
+const PACK_UNDER = 5;
 const defencesOf = new WeakMap<Runtime, { at: number; where: WorldPoint; }[]>();
 // A walk to an area that got nowhere goes on in HOPS short walks of HOP map
 // units toward it: by hand such hops passed at once where the one long route
@@ -411,8 +430,10 @@ export function runTask(
 				const unpinned = walkTask && !plan.stay && !plan.targets.length;
 				// Out of time while still walking (a ferry's walk has its own
 				// limit) is no stuck way: the walk goes on, up to TIMED_OUT_MOST
-				// times in a row (playtest, 2026-11-30).
-				const timedOut = unpinned && TIMED_OUT.test( failWhy ) &&
+				// times in a row (playtest, 2026-11-30), to an area the model
+				// chose too: a far one took several sro_hunt_start calls (sro-94,
+				// 2026-11-30).
+				const timedOut = walkTask && TIMED_OUT.test( failWhy ) &&
 					(walkTimeouts.get( this ) ?? 0) < TIMED_OUT_MOST;
 				walkTimeouts.set( this, timedOut ? (walkTimeouts.get( this ) ?? 0) + 1 : 0 );
 				if ( unpinned && !timedOut ) noteTrouble( this, plan.center, "stuck" );
@@ -458,7 +479,21 @@ export function runTask(
 					if ( this.task === back ) this.task = null;
 					this.startDefence( plan );
 				} else if ( r.reached ) this.startHunt( plan, false );
-				else {
+				else if ( !plan.stay && !plan.targets.length ) {
+					// A free hunt goes on elsewhere: waiting for the model left
+					// characters idle (owner: idle is a fault, 2026-11-30).
+					waits = true;
+					if ( this.task === back ) this.task = null;
+					this.client.note(
+						"hunt",
+						`Could not get back to the hunting area: stopped at (${r.at.x.toFixed( 0 )}, ${
+							r.at.y.toFixed( 0 )
+						}): another area next`
+					);
+					this.watch.wanted = true;
+					this.watch.reason = "the walk back failed";
+					void this.moveOn( plan, true );
+				} else {
 					waits = true;
 					this.client.note(
 						"hunt-stopped",
@@ -611,7 +646,8 @@ export function underAttack( this: Runtime ): boolean {
 walkThreat
 
 Whether an attack stops a walk to the hunting area: always with HP under
-WALK_FIGHT_HP, else only for an attacker above the character's level or
+WALK_FIGHT_HP, falling fast (fallingFast) or for a monster that follows the
+walk (chasedBy), else only for an attacker above the character's level or
 ranked. Stopping for every weak monster made a short walk take minutes
 (playtest, 2026-11-28); stopping for tigers a few levels under stopped
 one walk some eight times, 9 minutes barely moving (playtest,
@@ -619,12 +655,41 @@ one walk some eight times, 9 minutes barely moving (playtest,
 ================
 */
 export function walkThreat( this: Runtime ): boolean {
+	// Both take a sample on every call, struck or not.
+	const now = Date.now(), chased = chasedBy( this, now ), fast = fallingFast( this, now );
+	if ( chased && now - this.hitAt <= HIT_RECENT_MS ) return true;
 	if ( !this.underAttack() ) return false;
 	const c = this.client, me = c.localVitals(), level = c.gameplay?.progression?.level;
-	if ( !level || !me?.maxHp || (me.hp ?? me.maxHp) / me.maxHp < WALK_FIGHT_HP ) return true;
+	if ( fast || !level || !me?.maxHp || (me.hp ?? me.maxHp) / me.maxHp < WALK_FIGHT_HP ) return true;
 	const striking = this.attackers();
 	if ( !striking.size ) return true;
 	return c.tracked().some( e => striking.has( e.gid ) && (!!e.rank || (e.level ?? level + 1) > level) );
+}
+
+/*
+================
+chasedBy
+
+Whether a live monster within CHASE_RADIUS has struck the character for
+CHASE_MS, its hits no more than CHASE_GAP_MS apart. Each call notes the
+monsters striking now (attackers) and forgets those gone quiet.
+================
+*/
+function chasedBy( rt: Runtime, now: number ): boolean {
+	const seen = chases.get( rt ) ?? new Map<number, { first: number; last: number; }>();
+	chases.set( rt, seen );
+	for ( const [gid, s] of seen ) if ( now - s.last > CHASE_GAP_MS ) seen.delete( gid );
+	for ( const gid of rt.attackers() ) {
+		const s = seen.get( gid );
+		if ( s ) s.last = now;
+		else seen.set( gid, { first: now, last: now } );
+	}
+	const here = rt.client.localPosition()?.point;
+	return !!here && rt.client.tracked().some( e => {
+		const s = seen.get( e.gid );
+		return !!s && now - s.first >= CHASE_MS && e.kind === "monster" && e.hp !== 0 &&
+			distance( e.pos, here ) <= CHASE_RADIUS && (rt.walledUntil.get( e.gid ) ?? 0) <= now;
+	} );
 }
 
 /*
@@ -672,13 +737,22 @@ packOnTheWay
 Struck PACK_DEFENCES times about one spot on the way to the plan's area:
 the route runs through a pack, and each walk on after a fight went back
 into it, six times in two minutes until an archer died there (playtest,
-2026-11-30). The spot is kept as a danger, the character goes to town by
-return scroll when it holds one, and the hunt moves to another area. True
-when it took over.
+2026-11-30). The spot is shared as a risky one (runtime-escape.ts
+areaCaution), the character goes to town by return scroll when hurt and
+holding one, and the hunt moves to another area. True when it took over.
 ================
 */
+function hpPercent( rt: Runtime ): number {
+	const me = rt.client.localVitals();
+	return me?.maxHp ? ((me.hp ?? me.maxHp) / me.maxHp) * 100 : 100;
+}
+
 function packOnTheWay( rt: Runtime, plan: HuntPlan, here: WorldPoint ): boolean {
-	const now = Date.now();
+	const now = Date.now(), level = rt.client.gameplay?.progression?.level ?? 0, striking = rt.attackers();
+	const strong = rt.client.tracked().some( e =>
+		striking.has( e.gid ) && (!!e.rank || (e.level ?? level) >= level - PACK_UNDER)
+	);
+	if ( !strong && hpPercent( rt ) >= PACK_HURT_PCT ) return false;
 	const near = (defencesOf.get( rt ) ?? []).filter( d =>
 		now - d.at < PACK_WINDOW_MS && distance( d.where, here ) <= PACK_SPAN
 	);
@@ -698,10 +772,15 @@ function packOnTheWay( rt: Runtime, plan: HuntPlan, here: WorldPoint ): boolean 
 	return rt.runTask(
 		"away from monsters on the way",
 		async () => {
-			const back = holdsReturnScroll( rt.client ) && await recallToTown( rt.client );
+			const hurt = hpPercent( rt ) < PACK_HURT_PCT;
+			const back = hurt && holdsReturnScroll( rt.client ) && await recallToTown( rt.client );
 			// Its search ends after this errand does, and starts the hunt then.
 			void rt.moveOn( plan, true );
-			return back ? "back in town by return scroll; another area next" : "no return scroll: another area next";
+			return back ?
+				"back in town by return scroll; another area next" :
+				hurt ?
+				"no return scroll: another area next" :
+				"another area next, from here";
 		},
 		false
 	);

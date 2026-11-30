@@ -16,7 +16,7 @@ runs with the Runtime as its this, and the class binds it by name.
 */
 import { nearestPlace, recallToTown } from "./actions";
 import type { TrackedEntity } from "./client";
-import { distance, fromWorld, type WorldPoint } from "./geo";
+import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { fightsGiants, sturdy } from "./builds";
 import { savedBuild } from "./growth";
 import { walkTo } from "./nav";
@@ -111,6 +111,30 @@ const DANGERS_KEPT = 12;
 const SHUN_AFTER = 2;
 // A monster left behind is not fought back for this long.
 const LEFT_MS = 60000;
+// HP falling so fast that at the rate of the last FAST_WINDOW_MS (over
+// FAST_SPAN_MS at least) it is gone within FAST_ZERO_MS starts the escape at
+// once, whatever the line: a giant and its pack took a blade from 30% to dead
+// with the kite begun at 11%, and two giant archers a 1,230-HP nuker in 9 s
+// with no low-HP step between (playtest, 2026-11-30).
+const FAST_WINDOW_MS = 3000;
+const FAST_SPAN_MS = 800;
+const FAST_ZERO_MS = 8000;
+const hpSeen = new WeakMap<Runtime, { at: number; hp: number; }[]>();
+// The monsters that struck within STRUCK_LATELY_MS, kept past the hunt's
+// end: a death read no attackers once the casts were gone, and the giant
+// archers that killed a nuker went unrecorded and killed a glaive two
+// minutes later (playtest, 2026-11-30).
+const STRUCK_LATELY_MS = 10000;
+const struckAt = new WeakMap<Runtime, Map<number, number>>();
+// Struck at the start of a getaway, the character runs this long before
+// the return scroll: a hit cancels the teleport (playtest, 2026-11-30).
+const RUN_FIRST_MS = 6000;
+// A death within DIED_AGAIN_NEAR of another of the last DEATHS_RECENT_MS,
+// anyone's, on the way to a pinned area: that way kills (diedNear).
+const DIED_AGAIN_NEAR = 150;
+// A unique's region centre in its local decimetres (geo.ts toWorld; the
+// feed gives only the region, tools-uniques.ts).
+const REGION_CENTRE = 960;
 
 type Position = NonNullable<ReturnType<Runtime["client"]["localPosition"]>>;
 
@@ -133,17 +157,26 @@ areaCaution
 
 What an area search keeps away from: the spots that stuck, the places fled
 from, and the species fled from SHUN_AFTER times (Penon Fighter giants
-drove three escapes in an hour, play 2026-11-29).
+drove three escapes in an hour, play 2026-11-29). A pack met on the way,
+anyone's, only lowers the score of the fields by it (risky): packs roam
+and respawn, and 52 of them walled off the fields near Donwhang (playtest,
+2026-11-30).
 ================
 */
 export function areaCaution( this: Runtime ) {
 	const own = recentDangers( this.dangers, Date.now() );
 	const times = new Map<number, number>();
 	for ( const d of own ) if ( d.species ) times.set( d.species, (times.get( d.species ) ?? 0) + 1 );
-	const shun = new Set( [ ...times ].filter( ( [, n] ) => n >= SHUN_AFTER ).map( ( [species] ) => species ) );
+	// A ranked species that killed any character lately is shunned too.
+	const shun = new Set( [
+		...[ ...times ].filter( ( [, n] ) => n >= SHUN_AFTER ).map( ( [species] ) => species ),
+		...deadlySpecies( this )
+	] );
+	const shared = mergeTrouble( sharedTrouble( this ) );
+	const risky = shared.filter( s => s.kind === "pack" );
 	// The other characters' trouble counts as this one's own.
-	const others = sharedTrouble( this ).filter( s => s.who !== this.deps.character );
-	const fled = [ ...own, ...others.filter( s => s.kind !== "stuck" ) ];
+	const others = shared.filter( s => s.who !== this.deps.character && s.kind !== "pack" );
+	const fled = [ ...own, ...others.filter( s => s.kind !== "stuck" ), ...strongUniques( this ) ];
 	const avoid = [ ...this.stuckCentres, ...others.map( s => ({ x: s.x, y: s.y, dungeon: false }) ) ];
 	// The fields the other characters hunt now: shared, they thin out.
 	let crowd: { x: number; y: number; radius: number; }[] = [];
@@ -152,7 +185,91 @@ export function areaCaution( this: Runtime ) {
 	} catch {
 		// Unreadable: no one else is known to hunt anywhere.
 	}
-	return { avoid, fled, shun, crowd };
+	return { avoid, fled, shun, crowd, risky };
+}
+
+/*
+================
+deathsAround
+
+The deaths of the last DEATHS_RECENT_MS within DEATHS_NEAR past radius of
+center, unmerged: each one counts.
+================
+*/
+const DEATHS_RECENT_MS = 60 * 60000;
+const DEATHS_NEAR = 50;
+
+/*
+================
+strongUniques
+
+The region centres of the uniques alive now (the server's unique status
+feed) of the character's level or above: places fled from for an area
+search. Demon Shaitan (level 90) was alive in Mt. Roc when a level-84
+archer died twice at one spot on the way there (sro-94, 2026-11-30). One
+under the character is sro-elite's call.
+================
+*/
+function strongUniques( rt: Runtime ): { x: number; y: number; at: number; }[] {
+	const level = rt.client.gameplay?.progression?.level, rows = rt.client.gameplay?.uniqueStatus?.rows ?? [];
+	if ( !level ) return [];
+	const now = Date.now();
+	return rows.filter( r => r.alive && r.level >= level ).map( r => {
+		const at = toWorld( r.regionId, REGION_CENTRE, REGION_CENTRE );
+		return { x: at.x, y: at.y, at: now };
+	} );
+}
+
+/*
+================
+diedNear
+
+Whether anyone died within DIED_AGAIN_NEAR of at in the last
+DEATHS_RECENT_MS (the shared trouble spots, this character's own too).
+Asked before the new death is noted.
+================
+*/
+export function diedNear( rt: Runtime, at: { x: number; y: number; }, now: number ): boolean {
+	return sharedTrouble( rt ).some( s =>
+		s.kind === "death" && now - s.at < DEATHS_RECENT_MS && Math.hypot( s.x - at.x, s.y - at.y ) <= DIED_AGAIN_NEAR
+	);
+}
+
+export function deathsAround(
+	spots: readonly TroubleSpot[],
+	center: { x: number; y: number; },
+	radius: number,
+	now: number
+): TroubleSpot[] {
+	return spots.filter( s =>
+		s.kind === "death" && now - s.at < DEATHS_RECENT_MS &&
+		Math.hypot( s.x - center.x, s.y - center.y ) <= radius + DEATHS_NEAR
+	);
+}
+
+/*
+================
+mergeTrouble
+
+Spots of one kind (and species) found by one character within
+TROUBLE_MERGE of each other read as one, at the latest time: most of the
+87 spots written in two hours were the same few places (playtest,
+2026-11-30).
+================
+*/
+const TROUBLE_MERGE = 80;
+
+export function mergeTrouble( spots: readonly TroubleSpot[] ): TroubleSpot[] {
+	const merged: TroubleSpot[] = [];
+	for ( const s of spots ) {
+		const i = merged.findIndex( m =>
+			m.kind === s.kind && m.who === s.who && m.species === s.species &&
+			Math.hypot( m.x - s.x, m.y - s.y ) <= TROUBLE_MERGE
+		);
+		if ( i < 0 ) merged.push( s );
+		else if ( s.at > merged[i]!.at ) merged[i] = s;
+	}
+	return merged;
 }
 
 /*
@@ -194,8 +311,11 @@ export function noteTrouble(
 	species?: number
 ) {
 	const now = Date.now(), x = Math.round( at.x ), y = Math.round( at.y );
-	if ( kind !== "stuck" ) rt.dangers = [ ...recentDangers( rt.dangers, now ), { x, y, at: now, species } ];
-	rt.stuckCentres.push( { x: at.x, y: at.y, dungeon: false } );
+	// A pack is only risky, from the shared file (areaCaution).
+	if ( kind === "death" || kind === "deadly" ) {
+		rt.dangers = [ ...recentDangers( rt.dangers, now ), { x, y, at: now, species } ];
+	}
+	if ( kind !== "pack" ) rt.stuckCentres.push( { x: at.x, y: at.y, dungeon: false } );
 	try {
 		rt.deps.store?.addTroubleSpot( { x, y, at: now, kind, who: rt.deps.character, species } );
 		sharedRead.delete( rt );
@@ -329,19 +449,48 @@ export function threatTick(
 	level: number,
 	now: number
 ): boolean {
-	const struck = h.struck ??= new Map();
-	for ( const gid of this.attackers() ) struck.set( gid, now );
+	const struck = h.struck ??= new Map(), lately = struckAt.get( this ) ?? new Map<number, number>();
+	struckAt.set( this, lately );
+	for ( const gid of this.attackers() ) {
+		struck.set( gid, now );
+		lately.set( gid, now );
+	}
+	const fast = fallingFast( this, now );
 	if ( h.kite ) return this.kiteTick( h, all, here, level, now );
 	const recent = all.filter( e => e.hp !== 0 && now - (struck.get( e.gid ) ?? -Infinity) < STRUCK_MS );
-	return recent.some( e => this.escapeFrom( e, level ) ) || swarmed( this, h, recent, here, now );
+	return recent.some( e => this.escapeFrom( e, level, fast ) ) || swarmed( this, h, recent, here, now, fast );
+}
+
+// The monsters that struck within STRUCK_LATELY_MS of now.
+export function struckLately( rt: Runtime, now: number ): Set<number> {
+	return new Set(
+		[ ...(struckAt.get( rt ) ?? []) ].filter( ( [, at] ) => now - at < STRUCK_LATELY_MS ).map( ( [gid] ) => gid )
+	);
+}
+
+/*
+================
+fallingFast
+
+Whether HP, at the rate it fell over the last FAST_WINDOW_MS, is gone
+within FAST_ZERO_MS. Each call adds a sample.
+================
+*/
+export function fallingFast( rt: Runtime, now: number ): boolean {
+	const hp = rt.client.localVitals()?.hp;
+	if ( hp === undefined ) return false;
+	const seen = [ ...(hpSeen.get( rt ) ?? []).filter( s => now - s.at <= FAST_WINDOW_MS ), { at: now, hp } ];
+	hpSeen.set( rt, seen );
+	const first = seen[0]!, lost = first.hp - hp, span = now - first.at;
+	return lost > 0 && span >= FAST_SPAN_MS && hp / (lost / span) < FAST_ZERO_MS;
 }
 
 /*
 ================
 swarmed
 
-HP held low while monsters of any strength strike: get clear of them all
-and recover (a kite of the nearest). A level-20 archer drank thirteen
+HP held low while monsters of any strength strike, or falling fast under
+two or more: get clear of them all and recover (a kite of the nearest). A level-20 archer drank thirteen
 potions for twenty seconds under 35% among ordinary monsters and died
 there (playtest, 2026-11-30): kiting began only against a far stronger one.
 True when the retreat began.
@@ -352,17 +501,21 @@ function swarmed(
 	h: HuntState,
 	attacking: readonly TrackedEntity[],
 	here: Position,
-	now: number
+	now: number,
+	fast = false
 ): boolean {
 	const me = rt.client.localVitals();
-	if ( !me?.maxHp || me.hp === undefined || me.hp * 100 >= me.maxHp * SWARM_HP_PCT || rt.client.isDead() ) {
+	const foes = attacking.filter( e => e.kind === "monster" );
+	const rushed = fast && foes.length > 1;
+	if (
+		!me?.maxHp || me.hp === undefined || me.hp * 100 >= me.maxHp * SWARM_HP_PCT && !rushed || rt.client.isDead()
+	) {
 		lowHpSince.delete( rt );
 		return false;
 	}
 	const since = lowHpSince.get( rt ) ?? now;
 	lowHpSince.set( rt, since );
-	const foes = attacking.filter( e => e.kind === "monster" );
-	if ( now - since < SWARM_LOW_MS || !foes.length ) return false;
+	if ( now - since < SWARM_LOW_MS && !rushed || !foes.length ) return false;
 	const nearest = foes.reduce( ( a, b ) => distance( here.point, a.pos ) <= distance( here.point, b.pos ) ? a : b );
 	lowHpSince.delete( rt );
 	h.kite = {
@@ -442,11 +595,11 @@ function leftAtOnce( h: HuntState, attacker: TrackedEntity, takesGiants: boolean
 ================
 escapeFrom
 
-An attacker far too strong while HP runs low: kite it (kiteTick). True
-when the kite began.
+An attacker far too strong while HP runs low, or falls fast: kite it
+(kiteTick). True when the kite began.
 ================
 */
-export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: number ): boolean {
+export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: number, fast = false ): boolean {
 	const h = this.hunt, me = this.client.localVitals(), here = this.client.localPosition();
 	if ( !h || h.kite || !here || !me?.maxHp ) return false;
 	const pct = ((me.hp ?? me.maxHp) / me.maxHp) * 100;
@@ -457,7 +610,7 @@ export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: numbe
 	const losing = sturdy( build ) && !!attacker.rank && GIANT_RANKS.has( attacker.rank ) ?
 		LOSING_HP_PCT :
 		KITE_HP_PCT;
-	if ( pct >= losing ) return false;
+	if ( pct >= losing && !fast ) return false;
 	const tooStrong = (!!attacker.rank && ESCAPE_RANKS.has( attacker.rank )) ||
 		(attacker.level ?? 0) >= level + this.strongGap( level );
 	if ( !tooStrong ) return false;
@@ -589,10 +742,11 @@ export function kiteTick(
 	level: number,
 	now: number
 ): boolean {
-	const kite = h.kite, me = this.client.localVitals();
+	let kite = h.kite;
+	const me = this.client.localVitals();
 	if ( !kite || !me?.maxHp ) return false;
 	h.kitedAt = now;
-	const foe = all.find( e => e.gid === kite.gid );
+	const foeGid = kite.gid, foe = all.find( e => e.gid === foeGid );
 	if ( !foe || foe.hp === 0 || this.client.isDead() ) {
 		h.kite = undefined;
 		return false;
@@ -613,6 +767,17 @@ export function kiteTick(
 	if ( cornered || failing || stuckWithIt && pct < STAND_HP_PCT ) {
 		fleeToTown( this, h, foe );
 		return true;
+	}
+	// Brought this low by it, the foe is left for good: one potion took a
+	// level-82 archer from 5% to "HP back", straight into the stunning giant
+	// that killed it (playtest, 2026-11-30).
+	if ( !kite.leaving && !kite.swarm && pct < STAND_HP_PCT ) {
+		kite = h.kite = { ...kite, leaving: true };
+		rememberDanger( this, foe );
+		h.skipped.add( foe.gid );
+		const left = leftMonsters.get( this ) ?? new Map<number, Left>();
+		leftMonsters.set( this, left.set( foe.gid, { at: now, followed: false } ) );
+		this.client.note( "hunt", `${foe.name} brought HP to ${Math.round( pct )}%: leaving it for good` );
 	}
 	if ( stuckWithIt || chased && !kite.leaving && pct >= RECOVERED_HP_PCT ) {
 		fightAgain( this, h, foe, now, stuckWithIt ? `Still on it at ${Math.round( pct )}% HP` : "HP back" );
@@ -661,10 +826,18 @@ one run of a few steps left the character standing inside the pack (play,
 export async function getAway( this: Runtime ): Promise<string> {
 	let where = "";
 	for ( let run = 0; run < ESCAPE_RUNS && !this.taskAborted && !this.client.isDead(); run++ ) {
-		if ( await recallToTown( this.client ) ) return "read a return scroll to town";
+		// Struck at the start: run first, the scroll after (RUN_FIRST_MS).
+		const struck = run === 0 && this.attackers().size > 0;
+		if ( !struck && await recallToTown( this.client ) ) return "read a return scroll to town";
 		const town = nearestPlace( this.client, "Herbalist" );
 		if ( !town ) return "no town known to run to";
-		const r = await walkTo( this.client, this.deps.nav, town.at, TRIP_TIMEOUT_MS, () => this.taskAborted );
+		const r = await walkTo(
+			this.client,
+			this.deps.nav,
+			town.at,
+			struck ? RUN_FIRST_MS : TRIP_TIMEOUT_MS,
+			() => this.taskAborted
+		);
 		if ( r.arrived ) return `ran to ${town.name}`;
 		where = `ran as far as (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})`;
 		if ( !this.attackers().size ) return `${where}, clear of them`;

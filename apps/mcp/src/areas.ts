@@ -41,6 +41,11 @@ const BETTER_BY = 0.5;
 // AIs on one field killed under five monsters a minute (playtest,
 // 2026-11-30).
 const CROWD_COST = 0.4;
+// A field by a place trouble was met (risky: a pack on the way; and, when no
+// field is clear of trouble, every kind) counts this share of its score.
+// Shut outright, 87 shared spots in two hours walled off every field near
+// Donwhang and a level-40 character waited in town (playtest, 2026-11-30).
+const TROUBLE_COST = 0.3;
 // Open ground: walks from an area's centre to its farthest nests, this
 // many of them. A walk much longer than the straight line means walls or
 // water inside the area; OPEN_LEAST bounds what that costs its score.
@@ -243,6 +248,23 @@ export function areaLevel( atlas: readonly AtlasEntry[], center: WorldPoint, rad
 
 /*
 ================
+speciesAround
+
+The species with spawn points a hunt at center covers.
+================
+*/
+export function speciesAround( atlas: readonly AtlasEntry[], center: WorldPoint, radius: number ): Set<number> {
+	const found = new Set<number>();
+	for ( const entry of atlas ) {
+		if ( entry.points.some( p => distance( toWorld( p.regionId, p.x, p.z ), center ) <= radius + LEVEL_MARGIN ) ) {
+			found.add( entry.refObjId );
+		}
+	}
+	return found;
+}
+
+/*
+================
 openness
 
 How straight the walks inside an area are, OPEN_LEAST to 1; 1 where the
@@ -293,6 +315,8 @@ export async function betterArea(
 		readonly better?: number;
 		// The fields other characters hunt now: shared, they score CROWD_COST.
 		readonly crowd?: readonly { readonly x: number; readonly y: number; readonly radius: number; }[];
+		// Places that only lower the score of the fields by them (TROUBLE_COST).
+		readonly risky?: readonly { readonly x: number; readonly y: number; }[];
 	},
 	walks: Pick<Walks, "length">
 ): Promise<{ area: HuntArea; walk: number; } | undefined> {
@@ -328,7 +352,11 @@ export async function betterArea(
 			const crowded = (q.crowd ?? []).some( s =>
 				Math.hypot( r.area.center.x - s.x, r.area.center.y - s.y ) <= r.area.radius + s.radius
 			);
-			const score = walkScore( r.area, r.walk ) * await openness( r.area, walks ) * (crowded ? CROWD_COST : 1);
+			const risky = (q.risky ?? []).some( s =>
+				Math.hypot( r.area.center.x - s.x, r.area.center.y - s.y ) <= DANGER_FAR_ENOUGH
+			);
+			const score = walkScore( r.area, r.walk ) * await openness( r.area, walks ) * (crowded ? CROWD_COST : 1) *
+				(risky ? TROUBLE_COST : 1);
 			scored.push( { area: r.area, walk: r.walk, score } );
 		}
 		if ( scored.length ) break;
@@ -336,19 +364,16 @@ export async function betterArea(
 	const best = scored.sort( ( a, b ) => b.score - a.score )[0];
 	if ( best ) return { area: best.area, walk: best.walk };
 	// A capped window never goes up: it looks further down instead, once.
-	if ( strong?.capped ) {
-		if ( strong.below < CAPPED_BELOW_MOST ) {
-			return betterArea( atlas, { ...q, window: { ...strong, below: CAPPED_BELOW_MOST } }, walks );
-		}
-		if ( !q.fled?.length ) return undefined;
-	} else if ( strong ) {
-		// Nothing for a strong character within reach: the ordinary window.
-		return betterArea( atlas, { ...q, window: undefined }, walks );
+	if ( strong?.capped && strong.below < CAPPED_BELOW_MOST ) {
+		return betterArea( atlas, { ...q, window: { ...strong, below: CAPPED_BELOW_MOST } }, walks );
 	}
-	if ( !q.fled?.length ) return undefined;
-	// Nothing clear of every place fled from: those count again, rather than
-	// stay on monsters outgrown (play, 2026-11-29: level 66 stayed on level
-	// 62 with the next field shut by one giant seen there).
-	const fled = ( p: WorldPoint ) => q.fled!.some( f => Math.hypot( p.x - f.x, p.y - f.y ) < 1 );
-	return betterArea( atlas, { ...q, fled: [], avoid: q.avoid?.filter( p => !fled( p ) ) }, walks );
+	// Nothing for a strong character within reach: the ordinary window.
+	if ( strong && !strong.capped ) return betterArea( atlas, { ...q, window: undefined }, walks );
+	const troubled = [ ...(q.avoid ?? []), ...(q.fled ?? []) ];
+	if ( !troubled.length ) return undefined;
+	// Nothing clear of trouble: the fields by it count again at TROUBLE_COST,
+	// rather than stay on monsters outgrown (play, 2026-11-29: level 66
+	// stayed on level 62 with the next field shut by one giant seen there)
+	// or wait in town (idle is a fault, owner).
+	return betterArea( atlas, { ...q, fled: [], avoid: [], risky: [ ...(q.risky ?? []), ...troubled ] }, walks );
 }
