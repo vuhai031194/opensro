@@ -9,6 +9,10 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.5.1 - 2026-11-30
+
+- AI biết đúng chỉ số của ZSro: EXP và SP x100, quái có rơi elixir (bản 0.5.0 không biết tỉ lệ và tưởng quái không rơi elixir).
+
 ## 0.5.0 - 2026-11-30
 
 - Gói AI có số phiên bản và nhật ký thay đổi; cửa sổ báo bản mới cho biết bản đó có gì mới.
