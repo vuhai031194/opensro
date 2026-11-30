@@ -44,8 +44,19 @@ const CAPABILITY_TELEPORT = 0x80;
 // goal than the start is; a goal this close is always walked.
 const ACROSS_SHARE = 0.5;
 const DIRECT_ALWAYS = 400;
-// Teleports asked about, each costing the planner two walks.
+// Teleports asked about, each costing the planner two walks; more where no
+// walk goes at all.
 const LINKS_ASKED = 3;
+const LINKS_STRANDED = 5;
+// Two teleports: the first from this many places a walk reaches, this many
+// pairs measured, and no walk between or after them longer than this.
+const FIRST_SOURCES = 3;
+const PAIRS_ASKED = 10;
+const LAST_WALK_MOST = 3000;
+// Teleports taken one after another toward one goal.
+const HOPS_MOST = 3;
+// Landmarks asked about for a walk round.
+const MARKS_ASKED = 6;
 // What a teleport weighs against walking (map units), and the gold kept
 // beyond its fee.
 const VIA_COST = 150;
@@ -61,6 +72,8 @@ export interface Journey {
 	// The units walked, both sides of a teleport together.
 	readonly walk: number;
 	readonly via?: Via;
+	// A spot to walk to first, where no route goes straight to the goal.
+	readonly round?: TeleportPoint;
 }
 
 export interface Traveller {
@@ -92,6 +105,14 @@ function linkUsable( data: TeleportData, l: TeleportLink, who: Traveller ): bool
 Journeys
 ================
 */
+interface Candidate {
+	readonly link: TeleportLink;
+	readonly source: TeleportPoint;
+	readonly target: TeleportPoint;
+	// Straight from where it lands to the goal.
+	readonly near: number;
+}
+
 export class Journeys {
 	constructor(
 		private readonly walks: Pick<Walks, "length">,
@@ -102,8 +123,11 @@ export class Journeys {
 	================
 	plan
 
-	The way from from to to: walked, or with one teleport. Null when
-	neither reaches it; undefined when the route service cannot say.
+	The way from from to to: walked, or with one teleport; where neither
+	reaches it, round by a landmark (round), by a teleport landing farther
+	off, or by two (via is the first; the rest is planned again from its
+	far end). Null when nothing reaches it; undefined when the route
+	service cannot say.
 	================
 	*/
 	async plan( from: WorldPoint, to: WorldPoint, who: Traveller ): Promise<Journey | null | undefined> {
@@ -114,9 +138,9 @@ export class Journeys {
 		} ).sort( ( a, b ) =>
 			distance( from, a.source.arrival ) + a.near - distance( from, b.source.arrival ) - b.near
 		);
-		const via = async ( candidates: typeof links ): Promise<Journey | undefined> => {
+		const via = async ( candidates: typeof links, asked = LINKS_ASKED ): Promise<Journey | undefined> => {
 			let best: Journey | undefined;
-			for ( const c of candidates.slice( 0, LINKS_ASKED ) ) {
+			for ( const c of candidates.slice( 0, asked ) ) {
 				tried.add( c.link );
 				const first = await this.walks.length( from, c.source.arrival );
 				if ( typeof first !== "number" ) continue;
@@ -146,7 +170,84 @@ export class Journeys {
 		}
 		const direct = await this.walks.length( from, to );
 		if ( direct !== null ) return direct === undefined ? undefined : { walk: direct };
-		return await via( links.filter( c => !tried.has( c.link ) && c.near <= straight ) ) ?? null;
+		const near = await via( links.filter( c => !tried.has( c.link ) && c.near <= straight ) );
+		// No such teleport either: a walk round, then the teleports that land
+		// farther off on the map than the walker stands now.
+		return near ?? await this.roundBy( from, to, links ) ??
+			await via( links.filter( c => !tried.has( c.link ) && c.near <= LAST_WALK_MOST ), LINKS_STRANDED ) ??
+			await this.twoLinks( from, to, links ) ?? null;
+	}
+
+	/*
+	================
+	roundBy
+
+	A walk by way of a landmark (a teleport's place), the nearest first. A
+	hunting ground 206 units off on the map lay 128 m below an archer on
+	the Tarim side: no search went there, but one to the North Dock 1,170
+	units off did, and one from the dock on to the ground (playtest,
+	2026-11-30).
+	================
+	*/
+	private async roundBy( from: WorldPoint, to: WorldPoint, links: readonly Candidate[] ) {
+		const marks = [ ...new Map( links.map( l => [ l.link.source, l.source ] ) ).values() ]
+			.map( mark => ({ mark, off: distance( from, mark.arrival ), on: distance( mark.arrival, to ) }) )
+			.filter( m => m.off >= NO_GATE_NEEDED && m.off <= LAST_WALK_MOST && m.on <= LAST_WALK_MOST )
+			.sort( ( a, b ) => a.off + a.on - b.off - b.on );
+		for ( const { mark } of marks.slice( 0, MARKS_ASKED ) ) {
+			const first = await this.walks.length( from, mark.arrival );
+			if ( typeof first !== "number" ) continue;
+			const last = await this.walks.length( mark.arrival, to );
+			if ( typeof last === "number" ) return { walk: first + last, round: mark };
+		}
+		return undefined;
+	}
+
+	/*
+	================
+	twoLinks
+
+	The way by two teleports, the shortest guess first. A hunting ground 206
+	units off on the map lay 128 m below an archer on the Tarim side: a
+	ferry to Hotan and the gate to Donwhang led there, nothing shorter
+	(playtest, 2026-11-30).
+	================
+	*/
+	private async twoLinks( from: WorldPoint, to: WorldPoint, links: readonly Candidate[] ) {
+		const pairs: { first: Candidate; then: Candidate; lead: number; guess: number; }[] = [];
+		const sources = new Set<number>();
+		const nearest = [ ...links ].sort( ( a, b ) =>
+			distance( from, a.source.arrival ) - distance( from, b.source.arrival )
+		);
+		for ( const first of nearest ) {
+			if ( sources.size >= FIRST_SOURCES ) break;
+			if ( sources.has( first.link.source ) ) continue;
+			const lead = await this.walks.length( from, first.source.arrival );
+			if ( typeof lead !== "number" ) continue;
+			sources.add( first.link.source );
+			for ( const f of links.filter( l => l.link.source === first.link.source ) ) {
+				for ( const then of links ) {
+					const between = distance( f.target.arrival, then.source.arrival );
+					if (
+						then.link.source === f.link.source || then.link.target === f.link.source ||
+						between > LAST_WALK_MOST || then.near > LAST_WALK_MOST
+					) continue;
+					pairs.push( { first: f, then, lead, guess: lead + between + then.near } );
+				}
+			}
+		}
+		pairs.sort( ( a, b ) => a.guess - b.guess );
+		for ( const { first, then, lead } of pairs.slice( 0, PAIRS_ASKED ) ) {
+			const last = await this.walks.length( then.target.arrival, to );
+			if ( typeof last !== "number" ) continue;
+			const middle = await this.walks.length( first.target.arrival, then.source.arrival );
+			if ( typeof middle !== "number" ) continue;
+			return {
+				walk: lead + middle + last,
+				via: { link: first.link, from: first.source, to: first.target }
+			};
+		}
+		return undefined;
 	}
 
 	// The journey's length as areas.ts weighs walks, a teleport costing more.
@@ -187,20 +288,36 @@ export async function crossToward(
 	walkMs: number,
 	abort?: () => boolean
 ): Promise<string | undefined> {
-	const here = c.localPosition()?.point;
-	// A few steps need no ferry or gate: asking for one held a walk beside
-	// the farm for 80 s (play, 2026-11-29).
-	if ( !here || !c.journeys || distance( here, goal ) < NO_GATE_NEEDED ) return undefined;
-	const journey = await c.journeys.plan( here, goal, traveller( c ) );
-	if ( !journey?.via || abort?.() ) return undefined;
-	c.note( "task", `Going by ${viaText( journey.via )}` );
-	const taken = await takeLink( c, nav, journey.via, walkMs, abort );
-	if ( taken.arrived && !abort?.() ) {
+	const went = new Set<number>();
+	for ( let hop = 0; hop < HOPS_MOST; hop++ ) {
+		const here = c.localPosition()?.point;
+		// A few steps need no ferry or gate: asking for one held a walk
+		// beside the farm for 80 s (play, 2026-11-29).
+		if ( !here || !c.journeys || distance( here, goal ) < NO_GATE_NEEDED ) return undefined;
+		const journey = await c.journeys.plan( here, goal, traveller( c ) );
+		if ( journey?.round && !went.has( journey.round.id ) && !abort?.() ) {
+			went.add( journey.round.id );
+			c.note( "task", `No route straight there: going round by ${pointName( journey.round )}` );
+			const walked = await walkTo( c, nav, journey.round.arrival, walkMs, abort );
+			if ( abort?.() ) return undefined;
+			if ( !walked.arrived && distance( walked.at, journey.round.arrival ) > GATE_REACH ) {
+				return `walking round by ${pointName( journey.round )}: stopped at (${walked.at.x.toFixed( 0 )}, ${
+					walked.at.y.toFixed( 0 )
+				})${walked.note ? ` (${walked.note})` : ""}`;
+			}
+			continue;
+		}
+		// A teleport back to where one was taken from would go round.
+		if ( !journey?.via || went.has( journey.via.link.target ) || abort?.() ) return undefined;
+		went.add( journey.via.link.source );
+		c.note( "task", `Going by ${viaText( journey.via )}` );
+		const taken = await takeLink( c, nav, journey.via, walkMs, abort );
+		if ( !taken.arrived || abort?.() ) return abort?.() ? undefined : taken.why;
 		// In the farm's new town the return point moves with it (recall.ts).
 		const set = await appointRecall( c, nav, goal, abort );
 		if ( set ) c.note( "task", set );
 	}
-	return taken.arrived || abort?.() ? undefined : taken.why;
+	return undefined;
 }
 
 export interface Taken {

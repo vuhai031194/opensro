@@ -71,3 +71,53 @@ test("A far goal is reached by a gate that still lands far from it", async () =>
 	} );
 	assert.equal( found?.via?.link.target, 2 );
 });
+
+test("A goal only two teleports lead to is reached by the first of them", async () => {
+	// The walker's side of the map and the goal's meet by a ferry and a gate.
+	const point = ( id: number, x: number, y: number ): [number, TeleportPoint] => [
+		id,
+		{ id, codename: `G${id}`, ref: id, zoneSymbol: `G${id}`, arrival: at( x, y ) }
+	];
+	const data: TeleportData = {
+		points: new Map( [ point( 1, 2600, 0 ), point( 2, 1000, 0 ), point( 3, 1100, 100 ), point( 4, 3500, 2000 ) ] ),
+		links: [
+			{ source: 1, target: 2, fee: 500, noTransport: false },
+			{ source: 3, target: 4, fee: 5000, noTransport: false }
+		]
+	};
+	const side = ( p: WorldPoint ) => p.y >= 1900 || p.x === 2400 ? "goal" : p.x >= 2500 ? "walker" : "middle";
+	const walks = {
+		length: async ( a: WorldPoint, b: WorldPoint ): Promise<Walk> =>
+			side( a ) === side( b ) ? distance( a, b ) : null
+	};
+	const journeys = new Journeys( walks, () => data );
+	const found = await journeys.plan( at( 2581, 622 ), at( 2400, 738 ), { level: 42, gold: 100000 } );
+	assert.equal( found?.via?.link.target, 2, "the ferry first" );
+	// From its far end the gate alone is enough, though it lands farther off than the walker stands.
+	const next = await journeys.plan( at( 1000, 0 ), at( 2400, 738 ), { level: 42, gold: 100000 } );
+	assert.equal( next?.via?.link.target, 4 );
+	assert.equal(
+		await journeys.plan( at( 2581, 622 ), at( 2400, 738 ), { level: 42, gold: 5200 } ),
+		null,
+		"no gold for the gate"
+	);
+});
+
+test("A goal no route goes straight to is walked round by a landmark, before any far teleport", async () => {
+	const point = ( id: number, x: number, y: number ): [number, TeleportPoint] => [
+		id,
+		{ id, codename: `G${id}`, ref: id, zoneSymbol: `G${id}`, arrival: at( x, y ) }
+	];
+	const data: TeleportData = {
+		points: new Map( [ point( 1, 1600, 0 ), point( 2, 1000, 0 ) ] ),
+		links: [ { source: 1, target: 2, fee: 500, noTransport: false } ]
+	};
+	const start = at( 2581, 622 ), goal = at( 2410, 738 );
+	const walks = {
+		length: async ( a: WorldPoint, b: WorldPoint ): Promise<Walk> =>
+			distance( a, start ) < 1 && distance( b, goal ) < 1 ? null : distance( a, b )
+	};
+	const found = await new Journeys( walks, () => data ).plan( start, goal, { level: 42, gold: 100000 } );
+	assert.equal( found?.round?.id, 1 );
+	assert.equal( found?.via, undefined );
+});
