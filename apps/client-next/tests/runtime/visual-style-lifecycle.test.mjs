@@ -99,7 +99,7 @@ test("Default owns nothing, muc-mai v2 allocates normalMat + optional MSAA lazil
 		// Verify camera near/far linearization units (10 units = 1 metre: 1->0.1m, 3500->350m).
 		assert.ok( Math.abs( writes[0].data[0] - 0.1 ) < 1e-5, "near converted to metres (0.1 m)" );
 		assert.ok( Math.abs( writes[0].data[1] - 350.0 ) < 1e-4, "far converted to metres (350 m)" );
-		assert.ok( Math.abs( writes[0].data[48] - 0.25 ) < 1e-5, "saturationScale defaults to 0.25 (-75%)" );
+		assert.ok( Math.abs( writes[0].data[48] - 0.3 ) < 1e-5, "saturationScale defaults to 0.3 (+20% from 0.25)" );
 
 		const timedPasses = [];
 		const fakeTiming = {
