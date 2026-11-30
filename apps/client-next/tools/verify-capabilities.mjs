@@ -76,6 +76,7 @@ const finish = runtime + "renderer/device/finish.ts";
 const shadows = runtime + "renderer/device/character-shadows.ts";
 const sunShadow = runtime + "renderer/device/sun-shadow.ts";
 const hdr = runtime + "renderer/device/hdr.ts";
+const visualStyle = runtime + "renderer/device/visual-style.ts";
 const brightness = runtime + "renderer/device/brightness.ts";
 const ambientOcclusion = runtime + "renderer/device/ambient-occlusion.ts";
 // Port-only: the experimental 4x multisampled scene buffers (device/msaa.ts).
@@ -111,6 +112,7 @@ const deviceInternals = [
 	shadows,
 	sunShadow,
 	hdr,
+	visualStyle,
 	brightness,
 	ambientOcclusion,
 	msaa
@@ -401,6 +403,18 @@ for (
 		"beginRenderPass"
 	]
 ) rules[name].push( hdr );
+// Port-only scene visual style stage (device/visual-style.ts): transforms
+// the 3D scene colour and depth before world labels and UI draw.
+for (
+	const name of [
+		"createShaderModule",
+		"createRenderPipeline",
+		"createSampler",
+		"createTexture",
+		"createBindGroup",
+		"beginRenderPass"
+	]
+) rules[name].push( visualStyle );
 // The video page's brightness owner (#3908): the scene intermediate and
 // the gamma pass the frame presents through.
 for (

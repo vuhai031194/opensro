@@ -735,6 +735,8 @@ import {
 	defaultVideoOptions,
 	DEFAULT_FRAME_LIMIT,
 	frameLimits,
+	visualStyles,
+	visualStyleIndex,
 	videoOptions,
 	videoRows,
 	displaySizes,
@@ -1116,8 +1118,9 @@ const EXPERIMENTAL_OFF_COLOR = [ 0.55, 0.55, 0.5, 1 ] as const;
 const VIDEO_COMBO_CLOSED = -99;
 const VIDEO_BRIGHTNESS_SLOT = -2;
 const VIDEO_FRAME_LIMIT_SLOT = -3;
+const VIDEO_VISUAL_STYLE_SLOT = -4;
 const VIDEO_VISIBLE_ROWS = 6;
-const VIDEO_SCROLL_MAX = videoRows().length + 1 - VIDEO_VISIBLE_ROWS;
+const VIDEO_SCROLL_MAX = videoRows().length + 2 - VIDEO_VISIBLE_ROWS;
 const ROOT = "/assets/images/Media_extracted/",
 	PREPARE_SHEET = "/assets/images/Media_extracted/interface/alchemy/alcm_effect_prepare.png",
 	BUTTON = ROOT + "interface/ifcommon/com_button.png";
@@ -4888,6 +4891,7 @@ export function createUi( ports: UiPorts ) {
 			const n = Number( id.slice( 19 ) );
 			if (
 				n === -1 || n === VIDEO_BRIGHTNESS_SLOT || n === VIDEO_FRAME_LIMIT_SLOT ||
+				n === VIDEO_VISUAL_STYLE_SLOT ||
 				videoRows().some( r => r.slot === n )
 			) {
 				videoCombo = videoCombo === n ?
@@ -4899,6 +4903,9 @@ export function createUi( ports: UiPorts ) {
 			if ( Number( slot ) === VIDEO_FRAME_LIMIT_SLOT ) {
 				const frameLimit = frameLimits()[Number( value )];
 				if ( frameLimit !== undefined ) videoDraft = { ...videoDraft, frameLimit };
+			} else if ( Number( slot ) === VIDEO_VISUAL_STYLE_SLOT ) {
+				const style = visualStyles()[Number( value )];
+				if ( style ) videoDraft = { ...videoDraft, visualStyle: style.id };
 			} else if ( Number( slot ) === VIDEO_BRIGHTNESS_SLOT ) {
 				const brightness = Number( value );
 				if ( brightnessStepKeys()[brightness] ) videoDraft = { ...videoDraft, brightness };
@@ -16363,6 +16370,11 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								key: "Frame rate",
 								entries: frameLimits().map( fps => fps ? `${fps} FPS` : "Display refresh rate" ),
 								supported: true
+							}, {
+								slot: VIDEO_VISUAL_STYLE_SLOT,
+								key: "Visual",
+								entries: visualStyles().map( style => style.label ),
+								supported: true
 							} ],
 							combos: {
 								slot: number;
@@ -16428,8 +16440,12 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								entries: row.entries,
 								selected: row.slot === VIDEO_FRAME_LIMIT_SLOT ?
 									frameLimits().indexOf( videoDraft.frameLimit ?? DEFAULT_FRAME_LIMIT ) :
+									row.slot === VIDEO_VISUAL_STYLE_SLOT ?
+									visualStyleIndex( videoDraft.visualStyle ) :
 									videoDraft.records[videoDraft.active][row.slot]!,
-								label: row.slot === VIDEO_FRAME_LIMIT_SLOT ? row.key : hudCopy( row.key ),
+								label: row.slot === VIDEO_FRAME_LIMIT_SLOT || row.slot === VIDEO_VISUAL_STYLE_SLOT ?
+									row.key :
+									hudCopy( row.key ),
 								disabled: !row.supported
 							} );
 						}
@@ -16471,12 +16487,15 @@ Keep retail arrow end-caps unscaled; widen only the middle rail.
 								slot.GDR_OPT_VOS_ST!,
 								bounds[0] + 7,
 								bounds[1] + 7 + i * 30,
-								row.slot === VIDEO_FRAME_LIMIT_SLOT ? row.key : hudCopy( row.key )
+								row.slot === VIDEO_FRAME_LIMIT_SLOT || row.slot === VIDEO_VISUAL_STYLE_SLOT ?
+									row.key :
+									hudCopy( row.key )
 							);
 						}
 						const open = combos.find( c =>
 							c.slot === videoCombo &&
-							(c.slot >= -1 || c.slot === VIDEO_FRAME_LIMIT_SLOT || c.slot === VIDEO_BRIGHTNESS_SLOT)
+							(c.slot >= -1 || c.slot === VIDEO_FRAME_LIMIT_SLOT || c.slot === VIDEO_BRIGHTNESS_SLOT ||
+								c.slot === VIDEO_VISUAL_STYLE_SLOT)
 						);
 						if ( open ) {
 							const r = open.r, list: UiRect = [ r[0], r[1] + 20, r[2], open.entries.length * 18 ];

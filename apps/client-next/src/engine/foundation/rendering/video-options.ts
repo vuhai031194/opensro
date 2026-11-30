@@ -267,12 +267,48 @@ export function fitCanvasViewport(
 }
 /*
 ================
+VisualStyle
+
+Port-only visual post-processing style selected in the Option window's
+Video tab (Default keeps the native scene path byte-identical).
+================
+*/
+export type VisualStyle = "default" | "muc-mai";
+export const DEFAULT_VISUAL_STYLE: VisualStyle = "default";
+/*
+================
+visualStyles
+
+Available visual styles in dropdown order. Browser presentation preference;
+never encoded into the native detail banks.
+================
+*/
+export function visualStyles(): readonly { readonly id: VisualStyle; readonly label: string; }[] {
+	return [
+		{ id: "default", label: "Default" },
+		{ id: "muc-mai", label: "Mực Mài" }
+	];
+}
+/*
+================
+visualStyleIndex
+
+The dropdown index of a visual style, 0 (Default) when omitted or unknown.
+================
+*/
+export function visualStyleIndex( style: VisualStyle | undefined ): number {
+	const index = style ? visualStyles().findIndex( entry => entry.id === style ) : 0;
+	return index >= 0 ? index : 0;
+}
+/*
+================
 VideoOptions
 ================
 */
 export interface VideoOptions {
 	readonly frameLimit?: number;
 	readonly brightness?: number;
+	readonly visualStyle?: VisualStyle;
 	readonly custom?: VideoRecords;
 	readonly active: 0 | 1;
 	readonly records: readonly [readonly number[], readonly number[]];
@@ -291,7 +327,8 @@ export function defaultVideoOptions(): VideoOptions {
 		active: 0,
 		records: [ [ ...row ], [ ...row ] ],
 		frameLimit: DEFAULT_FRAME_LIMIT,
-		brightness: BRIGHTNESS_STEP_DEFAULT
+		brightness: BRIGHTNESS_STEP_DEFAULT,
+		visualStyle: DEFAULT_VISUAL_STYLE
 	};
 }
 // Slots 3 and 5 are selectable but change nothing, as in the native client:
@@ -404,9 +441,13 @@ export function videoOptions( value: unknown ): VideoOptions {
 	) {
 		throw Error( "Invalid brightness" );
 	}
+	if ( v.visualStyle !== undefined && !visualStyles().some( entry => entry.id === v.visualStyle ) ) {
+		throw Error( "Invalid visual style" );
+	}
 	return {
 		frameLimit: v.frameLimit ?? DEFAULT_FRAME_LIMIT,
 		brightness: v.brightness ?? BRIGHTNESS_STEP_DEFAULT,
+		visualStyle: v.visualStyle ?? DEFAULT_VISUAL_STYLE,
 		active: v.active,
 		records: [ [ ...v.records[0] ], [ ...v.records[1] ] ],
 		...(v.custom ? { custom: [ [ ...v.custom[0] ], [ ...v.custom[1] ] ] as VideoRecords } : {}),
@@ -476,5 +517,12 @@ export function resetVideoRecord( options: VideoOptions ): VideoOptions {
 		custom = (options.custom ?? options.records).map( r => [ ...r ] ) as [number[], number[]];
 	records[options.active] = [ ...defaults.records[options.active] ];
 	custom[options.active] = [ ...defaults.records[options.active] ];
-	return { ...options, records, custom, frameLimit: DEFAULT_FRAME_LIMIT, brightness: BRIGHTNESS_STEP_DEFAULT };
+	return {
+		...options,
+		records,
+		custom,
+		frameLimit: DEFAULT_FRAME_LIMIT,
+		brightness: BRIGHTNESS_STEP_DEFAULT,
+		visualStyle: DEFAULT_VISUAL_STYLE
+	};
 }

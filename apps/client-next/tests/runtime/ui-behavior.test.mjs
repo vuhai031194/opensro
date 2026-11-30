@@ -3711,6 +3711,42 @@ test("frame limit uses the video draft and survives Apply, Cancel and defaults",
 	}
 });
 
+test("visual style uses the video draft and survives Apply, Cancel and Default", () => {
+	const saved = [], f = uiFixture( () => {}, () => false, () => {}, () => {}, () => {}, v => saved.push( v ) );
+	try {
+		f.ui.step( f.state, 0 );
+		f.ui.event( { kind: "activate", id: "open-window:Option" } );
+		let result;
+		for ( let i = 1; i < 15; i++ ) result = f.ui.step( f.state, i * 100 ) ?? result;
+		for ( let i = 0; i < 11; i++ ) f.ui.event( { kind: "activate", id: "option-video-down" } );
+		result = f.ui.step( f.state, 1500 ) ?? result;
+		assert.equal( result.controls.find( c => c.id === "option-video-combo:-4" ).label, "Visual" );
+		f.ui.event( { kind: "activate", id: "option-video-combo:-4" } );
+		result = f.ui.step( f.state, 1600 ) ?? result;
+		assert.equal( result.controls.filter( c => c.id.startsWith( "option-video-choice:-4:" ) ).length, 2 );
+		assert.equal( result.controls.find( c => c.id === "option-video-choice:-4:0" ).label, "Default" );
+		assert.equal( result.controls.find( c => c.id === "option-video-choice:-4:1" ).label, "Mực Mài" );
+		// Selecting updates draft only; nothing saved until Apply or OK.
+		f.ui.event( { kind: "activate", id: "option-video-choice:-4:1" } );
+		assert.equal( saved.length, 0 );
+		f.ui.event( { kind: "activate", id: "option-cancel" } );
+		assert.equal( saved.length, 0 );
+		// Reopen, pick Mực Mài, Apply -> saved.
+		f.ui.event( { kind: "activate", id: "open-window:Option" } );
+		f.ui.event( { kind: "activate", id: "option-video-choice:-4:1" } );
+		f.ui.event( { kind: "activate", id: "option-apply" } );
+		assert.equal( saved.length, 1 );
+		assert.equal( saved[0].visualStyle, "muc-mai" );
+		// Default resets draft to "default", OK commits and closes.
+		f.ui.event( { kind: "activate", id: "option-default" } );
+		f.ui.event( { kind: "activate", id: "option-ok" } );
+		assert.equal( saved.length, 2 );
+		assert.equal( saved[1].visualStyle, "default" );
+	} finally {
+		f.dispose();
+	}
+});
+
 test("the screen size combo opens and its choice is applied", () => {
 	const saved = [],
 		f = uiFixture( () => {}, () => false, () => {}, () => {}, () => {}, v => saved.push( v ) );

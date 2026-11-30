@@ -17,6 +17,7 @@ import { createBrightness } from "./brightness";
 import { createSingleUseBundleEncoder } from "./bundle-encoder";
 import { createFinish } from "./finish";
 import { createHdr } from "./hdr";
+import { createVisualStyle } from "./visual-style";
 import { createAmbientOcclusion } from "./ambient-occlusion";
 import { createMsaa, MSAA_SAMPLE_COUNT } from "./msaa";
 import { createParticleQuery } from "./particle-query";
@@ -125,6 +126,7 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 	let flares: ReturnType<typeof createFlares> | null = null;
 	let bloom: ReturnType<typeof createBloom> | null = null;
 	let hdr: ReturnType<typeof createHdr> | null = null;
+	let visualStyleStage: ReturnType<typeof createVisualStyle> | null = null;
 	let brightness: ReturnType<typeof createBrightness> | null = null;
 	let occlusion: ReturnType<typeof createAmbientOcclusion> | null = null;
 	let msaaStage: ReturnType<typeof createMsaa> | null = null;
@@ -517,6 +519,12 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 
 			hdr = createHdr( created, navigator.gpu.getPreferredCanvasFormat(), retirement.retire );
 
+			visualStyleStage = createVisualStyle(
+				created,
+				navigator.gpu.getPreferredCanvasFormat(),
+				retirement.retire
+			);
+
 			brightness = createBrightness( created, navigator.gpu.getPreferredCanvasFormat(), retirement.retire );
 
 			occlusion = createAmbientOcclusion( created, retirement.retire );
@@ -614,6 +622,18 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		hdr( width, height, enabled ) {
 			if ( phase !== "running" || !hdr ) throw Error( "HDR device is not ready" );
 			return hdr.prepare( width, height, enabled && hdrOn );
+		},
+		/*
+		================
+		visualStyle
+
+		Prepare the scene-only visual style intermediate and pass; undefined
+		while Visual is Default.
+		================
+		*/
+		visualStyle( width, height, style ) {
+			if ( phase !== "running" || !visualStyleStage ) throw Error( "Visual style device is not ready" );
+			return visualStyleStage.prepare( width, height, style );
 		},
 		/*
 		================
@@ -992,6 +1012,8 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 			bloom = null;
 			hdr?.dispose();
 			hdr = null;
+			visualStyleStage?.dispose();
+			visualStyleStage = null;
 			brightness?.dispose();
 			brightness = null;
 			occlusion?.dispose();

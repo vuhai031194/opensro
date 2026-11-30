@@ -39,6 +39,57 @@ export interface GlyphStyle {
 	// its line may leave its box (resolveTextOverlaps).
 	label?: boolean;
 }
+// Vietnamese horn/dot-below letters absent from the retail bitmap atlas:
+// compose from the atlas's own base letter, apostrophe horn and period dot
+// so labels such as "Mực Mài" render crisp without '?' replacement glyphs.
+interface CompositeMark {
+	readonly glyph: Glyph;
+	readonly dx: number;
+	readonly dy: number;
+}
+interface ResolvedGlyph {
+	readonly base: Glyph;
+	readonly marks: readonly CompositeMark[];
+}
+/*
+================
+resolveCompositeGlyph
+================
+*/
+function resolveCompositeGlyph( glyphs: Record<string, Glyph>, code: number ): ResolvedGlyph | null {
+	let baseCode = 0, dotBelow = false;
+	if ( code === 0x01AF ) baseCode = 0x0055; // Ư
+	else if ( code === 0x01B0 ) baseCode = 0x0075; // ư
+	else if ( code === 0x1EF0 ) {
+		baseCode = 0x0055; // Ự
+		dotBelow = true;
+	} else if ( code === 0x1EF1 ) {
+		baseCode = 0x0075; // ự
+		dotBelow = true;
+	} else return null;
+	const base = glyphs[String( baseCode )];
+	if ( !base ) return null;
+	const marks: CompositeMark[] = [];
+	const horn = glyphs["39"];
+	if ( horn ) {
+		marks.push( {
+			glyph: horn,
+			dx: base.originX + base.width,
+			dy: -base.originY - (baseCode === 0x0075 ? 1 : 0)
+		} );
+	}
+	if ( dotBelow ) {
+		const dot = glyphs["46"];
+		if ( dot ) {
+			marks.push( {
+				glyph: dot,
+				dx: base.originX + Math.floor( (base.width - dot.width) / 2 ),
+				dy: 1
+			} );
+		}
+	}
+	return { base, marks };
+}
 /*
 ================
 drawableGlyph
@@ -57,6 +108,8 @@ export function drawableGlyph( glyphs: Record<string, Glyph>, c: string ): Glyph
 	if ( code < 32 || (code >= 0x7F && code <= 0x9F) ) return null;
 	const own = glyphs[String( code )];
 	if ( own ) return own;
+	const composite = resolveCompositeGlyph( glyphs, code );
+	if ( composite ) return composite.base;
 	if ( code >= FULLWIDTH_FIRST && code <= FULLWIDTH_LAST ) {
 		return glyphs[String( code - FULLWIDTH_OFFSET )] ?? glyphs["63"]!;
 	}
@@ -381,38 +434,49 @@ function layoutGlyphs(
 ): { quads: UiQuad[]; width: number; } {
 	const font = atlas.fonts[String( fontIndex ) + (fontStyle === 2 ? ":2" : "")];
 	if ( !font ) throw Error( "Missing retail UI font slot: " + fontIndex );
-	let glyphs = Array.from( value, c => drawableGlyph( font.glyphs, c ) ).filter( ( g ): g is Glyph => g !== null );
+	let resolved: ResolvedGlyph[] = Array.from( value, c => {
+		const code = c.codePointAt( 0 )!;
+		if ( code < 32 || (code >= 0x7F && code <= 0x9F) ) return null;
+		const own = font.glyphs[String( code )];
+		if ( own ) return { base: own, marks: [] };
+		const composite = resolveCompositeGlyph( font.glyphs, code );
+		if ( composite ) return composite;
+		const glyph = drawableGlyph( font.glyphs, c );
+		return glyph ? { base: glyph, marks: [] } : null;
+	} ).filter( ( g ): g is ResolvedGlyph => g !== null );
 	// Native 7831D0 uses a glyph-width prefix plus three period glyphs. Plain
 	// CIFStatic does not invoke it; applying bounded single-line presentation here
 	// is an intentional port overlap repair, shared by authored and manual boxes.
 	// Reserve the suffix before fitting; keep the source/semantic text untouched.
 	const available = Math.max( 0, rect[2] );
-	if ( overflow === "ellipsis" && glyphs.reduce( ( sum, g ) => sum + g.advanceX, 0 ) > available ) {
-		const dot = drawableGlyph( font.glyphs, "." )!, suffix: Glyph[] = [];
+	if ( overflow === "ellipsis" && resolved.reduce( ( sum, g ) => sum + g.base.advanceX, 0 ) > available ) {
+		const dot = drawableGlyph( font.glyphs, "." )!, suffix: ResolvedGlyph[] = [];
 		let used = 0;
 		for ( let i = 0; i < 3 && used + dot.advanceX <= available; i++ ) {
-			suffix.push( dot );
+			suffix.push( { base: dot, marks: [] } );
 			used += dot.advanceX;
 		}
-		const prefix: Glyph[] = [];
-		for ( const glyph of glyphs ) {
-			if ( used + glyph.advanceX > available ) break;
-			prefix.push( glyph );
-			used += glyph.advanceX;
+		const prefix: ResolvedGlyph[] = [];
+		for ( const entry of resolved ) {
+			if ( used + entry.base.advanceX > available ) break;
+			prefix.push( entry );
+			used += entry.base.advanceX;
 		}
-		glyphs = prefix.concat( suffix );
+		resolved = prefix.concat( suffix );
 	}
 	// Horizontal containment includes glyph bearings; keep native vertical line
 	// metrics (short statics can be shorter than the font's line box).
 	const left = Math.max( clip[0], rect[0] ), right = Math.min( clip[0] + clip[2], rect[0] + available );
 	if ( overflow !== "avoid-overlap" ) clip = [ left, clip[1], Math.max( 0, right - left ), clip[3] ];
-	const width = glyphs.reduce( ( sum, g ) => sum + g.advanceX, 0 ), lineHeight = font.recordHeight + 5;
+	const width = resolved.reduce( ( sum, g ) => sum + g.base.advanceX, 0 ), lineHeight = font.recordHeight + 5;
 	const offset = ( size: number, content: number, align: number ) =>
 		align === 1 ? Math.floor( (size - content) / 2 ) : align === 2 ? Math.floor( size - content ) : 0;
 	let x = Math.round( rect[0] ) + offset( rect[2], width, hAlign );
 	const y = Math.round( rect[1] ) + offset( rect[3], lineHeight, vAlign ) + font.ascent;
-	const quads = glyphs.map( g => {
-		const quad: UiQuad = {
+	const quads: UiQuad[] = [];
+	for ( const entry of resolved ) {
+		const g = entry.base;
+		quads.push( {
 			rect: [ x + g.originX, y - g.originY, g.width, g.height ],
 			uv: [
 				g.x / atlas.atlasWidth,
@@ -425,10 +489,25 @@ function layoutGlyphs(
 			// Retail masks stay binary when a high-density display enlarges them.
 			sampling: "nearest",
 			clip
-		};
+		} );
+		for ( const mark of entry.marks ) {
+			const m = mark.glyph;
+			quads.push( {
+				rect: [ x + mark.dx, y + mark.dy, m.width, m.height ],
+				uv: [
+					m.x / atlas.atlasWidth,
+					m.y / atlas.atlasHeight,
+					m.width / atlas.atlasWidth,
+					m.height / atlas.atlasHeight
+				],
+				color,
+				texture: atlas.image,
+				sampling: "nearest",
+				clip
+			} );
+		}
 		x += g.advanceX;
-		return quad;
-	} );
+	}
 	return { quads, width };
 }
 

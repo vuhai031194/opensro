@@ -190,7 +190,9 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 			// the UI and everything else presented composes into it too -
 			// its gamma pass writes the presented frame last.
 			const brightness = experimental?.brightness;
-			const sceneView = bloom?.view ?? experimental?.hdr?.view ?? sceneScale?.view ?? brightness?.view ?? view;
+			const visualStyle = experimental?.visualStyle;
+			const sceneView = bloom?.view ?? experimental?.hdr?.view ?? sceneScale?.view ?? visualStyle?.view ??
+				brightness?.view ?? view;
 			const composedView = brightness ? brightness.view : view;
 			const uiDepth = sceneScale?.frameDepth ?? depth;
 			// The HDR stage resolves the world before UI. Its float target can
@@ -201,14 +203,14 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 			// UI, read the resolved target single-sampled.
 			//
 			// resolvedScene: the stages whose scene must be resolved (tone
-			// mapped, upscaled, brightness-resolved or multisample-resolved)
-			// before the world labels
+			// mapped, upscaled, visually styled, brightness-resolved or
+			// multisample-resolved) before the world labels
 			// draw, so the labels move to the full-resolution label pass.
 			// separateScene: every stage that renders the scene away from the
 			// frame target (those, plus the bloom capture), so the labels, the
 			// background and the UI wait for a later pass instead of the main
 			// pass or the deferred tail.
-			const resolvedScene = hdrScene || !!sceneScale || !!msaa || !!brightness;
+			const resolvedScene = hdrScene || !!sceneScale || !!msaa || !!visualStyle || !!brightness;
 			const separateScene = !!bloom || resolvedScene;
 			if ( ui !== recordedUi ) {
 				/*
@@ -321,7 +323,7 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 			// probe, the deferred tail, the occlusion and labels drawn apart
 			// from the scene. With none this frame the depth is never stored,
 			// and under MSAA its 4x samples are never resolved either.
-			const sceneDepthRead = !!flares || (!!deferred && !mergedTail) || !!experimental?.ao ||
+			const sceneDepthRead = !!flares || (!!deferred && !mergedTail) || !!experimental?.ao || !!visualStyle ||
 				(separateScene && !!worldUiBundle);
 			const pass = encoder.beginRenderPass( {
 				timestampWrites: timing?.pass( "main-pass" ),
@@ -417,9 +419,10 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 								depthStencilAttachment: {
 									view: depth,
 									depthLoadOp: "load" as const,
-									depthStoreOp: flares || experimental?.ao || (separateScene && worldUiBundle) ?
-										"store" as const :
-										"discard" as const
+									depthStoreOp:
+										flares || experimental?.ao || visualStyle || (separateScene && worldUiBundle) ?
+											"store" as const :
+											"discard" as const
 								}
 							} :
 							{})
@@ -458,13 +461,25 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 				// The inner stages resolve into the brightness intermediate
 				// while it is on; what is presented after them composes into
 				// it as well, and the gamma pass writes the frame last.
-				const sceneTarget = brightness && sceneView !== brightness.view ? brightness.view : view;
+				const sceneTarget = visualStyle && sceneView !== visualStyle.view ?
+					visualStyle.view :
+					brightness && sceneView !== brightness.view ?
+					brightness.view :
+					view;
 				bloom?.encode( encoder, sceneTarget );
 				if ( bloom ) blendFactor = bloomBlendFactor;
 				// Without bloom the HDR stage owns its tone-map pass; with it,
 				// the chain's copy-back step already tonemapped into the frame.
 				if ( !bloom && experimental?.hdr ) experimental.hdr.encode( encoder, sceneTarget );
 				else if ( !bloom && sceneScale ) sceneScale.resolve( encoder, sceneTarget );
+				let depthResolved = false;
+				if ( visualStyle && uiDepth ) {
+					if ( sceneScale ) {
+						sceneScale.resolveDepth( encoder );
+						depthResolved = true;
+					}
+					visualStyle.encode( encoder, composedView, uiDepth );
+				}
 				if ( flares ) {
 					const compute = encoder.beginComputePass( {
 						timestampWrites: timing?.pass( "flare-visibility" ),
@@ -487,7 +502,7 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 				// scene occlusion after HDR, reduced-resolution or MSAA scene
 				// rendering. The render-scale depth is upscaled here; the MSAA
 				// depth was already resolved right after the scene pass.
-				if ( resolvedScene && worldUiBundle ) sceneScale?.resolveDepth( encoder );
+				if ( resolvedScene && worldUiBundle && !depthResolved ) sceneScale?.resolveDepth( encoder );
 				// Any separate scene draws its world labels first in the HUD
 				// pass, over the scene depth it loads (#2952: one pass, not a
 				// labels pass and a HUD pass). Only the labels depth-test; the

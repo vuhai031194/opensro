@@ -22,6 +22,9 @@ const {
 	BRIGHTNESS_STEP_DEFAULT,
 	brightnessGamma,
 	brightnessStepKeys,
+	DEFAULT_VISUAL_STYLE,
+	visualStyles,
+	visualStyleIndex,
 	backgroundDrawDistance,
 	uiPixelScaleFor,
 	fitCanvasViewport,
@@ -116,6 +119,36 @@ test("the brightness gamma is the identity at Normal and monotone across the ste
 		previous = gamma;
 	}
 	assert.equal( brightnessGamma( 99 ), 1 );
+});
+
+/*
+================
+Visual style option
+
+Port-only scene visual style dropdown in the Video tab: defaults to
+"default", persists independently of native detail banks, validates
+against visualStyles(), and resets to "default" on resetVideoRecord().
+================
+*/
+test("visualStyle defaults to default, persists, validates, and resets", () => {
+	assert.equal( DEFAULT_VISUAL_STYLE, "default" );
+	assert.deepEqual( visualStyles(), [
+		{ id: "default", label: "Default" },
+		{ id: "muc-mai", label: "Mực Mài" }
+	] );
+	assert.equal( visualStyleIndex( undefined ), 0 );
+	assert.equal( visualStyleIndex( "default" ), 0 );
+	assert.equal( visualStyleIndex( "muc-mai" ), 1 );
+	assert.equal( defaultVideoOptions().visualStyle, "default" );
+	const bare = JSON.parse( JSON.stringify( defaultVideoOptions() ) );
+	delete bare.visualStyle;
+	assert.equal( videoOptions( bare ).visualStyle, "default" );
+	assert.equal( videoOptions( { ...bare, visualStyle: "muc-mai" } ).visualStyle, "muc-mai" );
+	for ( const bad of [ "ink", "", 1, null ] ) {
+		assert.throws( () => videoOptions( { ...bare, visualStyle: bad } ), /Invalid visual style/, String( bad ) );
+	}
+	assert.equal( changeVideo( { ...bare, visualStyle: "muc-mai" }, 0, 1 ).visualStyle, "muc-mai" );
+	assert.equal( resetVideoRecord( { ...bare, visualStyle: "muc-mai" } ).visualStyle, "default" );
 });
 
 /*

@@ -88,6 +88,19 @@ export interface BloomDraw {
 }
 /*
 ================
+VisualStyleDraw
+
+Port-only visual style stage (device/visual-style.ts): the 3D scene resolves
+into view and encode transforms colour + scene depth into the composed frame
+before world labels and UI draw.
+================
+*/
+export interface VisualStyleDraw {
+	readonly view: GPUTextureView;
+	encode( encoder: GPUCommandEncoder, target: GPUTextureView, depth: GPUTextureView ): void;
+}
+/*
+================
 HdrDraw
 
 After resolving the scene, the frame can reuse view for a transparent
@@ -166,6 +179,9 @@ export interface ExperimentalFrame {
 		resolveDepth( encoder: GPUCommandEncoder ): void;
 	};
 	readonly hdr?: HdrDraw;
+	/** Port-only visual style pass (device/visual-style.ts): runs on the 3D
+	 * scene before world labels and UI. */
+	readonly visualStyle?: VisualStyleDraw;
 	/** The video page's brightness stage (a native setting, not an
 	 * experiment): the scene's gamma resolve, device/brightness.ts. */
 	readonly brightness?: BloomDraw;
@@ -208,6 +224,11 @@ export interface DeviceOwner extends Disposable {
 	experimentalVideo( value: import("@/engine/foundation/ui/experimental-options").ExperimentalVideo ): void;
 	bloom( width: number, height: number, enabled: boolean ): BloomDraw | undefined;
 	hdr( width: number, height: number, enabled: boolean ): HdrDraw | undefined;
+	visualStyle(
+		width: number,
+		height: number,
+		style: import("@/engine/foundation/rendering/video-options").VisualStyle | undefined
+	): VisualStyleDraw | undefined;
 	brightness( width: number, height: number, gamma: number ): BloomDraw | undefined;
 	msaa( width: number, height: number, enabled: boolean ): MsaaDraw | undefined;
 	sunShadow(): SunShadowOwner;

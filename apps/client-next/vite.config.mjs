@@ -21,6 +21,7 @@ export default defineConfig( ( { mode } ) => {
 	// A mode flag on this development/preview config cannot create a release.
 	if ( mode === "beta" ) throw Error( "Use pnpm build:beta; beta delivery requires the verified package builder" );
 	const env = loadEnv( mode, fileURLToPath( new URL( ".", import.meta.url ) ), "" );
+	const remoteOrigin = (env.SRO_REMOTE_ORIGIN || "").trim().replace( /\/+$/, "" );
 	const target = env.SRO_AGENT_PROXY_TARGET || "http://127.0.0.1:8787";
 	const catalog = env.SRO_SHARD_CATALOG ||
 		fileURLToPath( new URL( "../server/config/shards.json", import.meta.url ) );
@@ -29,16 +30,31 @@ export default defineConfig( ( { mode } ) => {
 	const tunnels = tunnelHosts( env ),
 		relay = sameOriginRelay( tunnels ),
 		hosts = tunnels.length ? { allowedHosts: tunnels } : {};
-	const proxy = {
-		"/api": {
-			target,
-			changeOrigin: false,
-			xfwd: true,
-			rewrite: path => path.replace( /^\/api(?=\/|$)/, "" ),
-			configure: relay
-		},
-		...shardRoutes( catalog, relay )
+	const remoteOriginHeader = proxy => {
+		const rewriteOrigin = proxyReq => {
+			if ( proxyReq.getHeader( "origin" ) ) proxyReq.setHeader( "origin", remoteOrigin );
+		};
+		proxy.on( "proxyReq", rewriteOrigin );
+		proxy.on( "proxyReqWs", rewriteOrigin );
+		proxy.on( "error", () => {} );
 	};
+	const proxy = remoteOrigin ?
+		{
+			"/api": { target: remoteOrigin, changeOrigin: true, configure: remoteOriginHeader },
+			"/shards": { target: remoteOrigin, changeOrigin: true, ws: true, configure: remoteOriginHeader },
+			"/assets": { target: remoteOrigin, changeOrigin: true, configure: remoteOriginHeader },
+			"/hd": { target: remoteOrigin, changeOrigin: true, configure: remoteOriginHeader }
+		} :
+		{
+			"/api": {
+				target,
+				changeOrigin: false,
+				xfwd: true,
+				rewrite: path => path.replace( /^\/api(?=\/|$)/, "" ),
+				configure: relay
+			},
+			...shardRoutes( catalog, relay )
+		};
 	// `pnpm dev:https`: devices other than this machine need TLS for the secure
 	// context WebGPU requires. Without an explicit pair, a self-signed one.
 	const https = mode === "https", certificate = https ? tlsCertificate( env ) : null;
@@ -88,7 +104,11 @@ export default defineConfig( ( { mode } ) => {
 					}
 				}
 			},
-		plugins: [ devUpdates(), publishedAssets(), ...(https && !certificate ? [ basicSsl() ] : []) ],
+		plugins: [
+			devUpdates(),
+			...(remoteOrigin ? [] : [ publishedAssets() ]),
+			...(https && !certificate ? [ basicSsl() ] : [])
+		],
 		resolve: {
 			alias: { "@": fileURLToPath( new URL( "./src", import.meta.url ) ) }
 		}

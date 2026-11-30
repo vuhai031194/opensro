@@ -1037,6 +1037,13 @@ export function createRenderer(
 							!preview && experimental.ambientOcclusion,
 							scene.camera
 						),
+						// Port-only visual style pass (device/visual-style.ts):
+						// transforms the 3D scene before world labels and UI.
+						visualStyle: device.visualStyle(
+							viewport.width,
+							viewport.height,
+							preview ? "default" : video.visualStyle
+						),
 						// The video page's brightness step (#3908): prepared
 						// against the presented size, since its intermediate
 						// receives the inner stages' full-size resolves.
