@@ -64,6 +64,7 @@ export interface MucMaiConfig {
 	readonly mistMax: number;
 	readonly paperGrainAmp: number;
 	readonly vignetteStrength: number;
+	readonly saturationScale: number;
 }
 
 // Art Director v2 reference defaults (Docs/Art/muc-mai-look-v2.md section 5.2).
@@ -97,7 +98,8 @@ export const MUC_MAI_DEFAULTS: MucMaiConfig = Object.freeze( {
 	mistDensity: 0.0095,
 	mistMax: 0.78,
 	paperGrainAmp: 0.028,
-	vignetteStrength: 0.085
+	vignetteStrength: 0.085,
+	saturationScale: 0.5
 } );
 
 // 13 vec4f slots = 52 floats = 208 bytes (16-byte aligned).
@@ -120,7 +122,7 @@ struct MucMaiUniforms {
 	mistParams: vec4f,          // mistStart, mistDensity, mistMax, duskFactor
 	mistColorAndPad: vec4f,     // mistColor.rgb, dungeonFactor
 	skyTintAndPad: vec4f,       // skyTint.rgb, 0
-	reserved: vec4f,            // 0, 0, 0, 0
+	colorGrade: vec4f,          // saturationScale, 0, 0, 0
 };
 `;
 
@@ -363,6 +365,7 @@ fn isFoliageId(m: f32) -> bool {
 		let centered = (v.uv - vec2f(0.5)) * vec2f(1.68, 1.54);
 		let vig = smoothstep(0.72, 1.18, length(centered)) * u.washAndPool.w;
 		skyCol = mix(skyCol, inkCol, vig);
+		skyCol = mix(vec3f(calcLuma(skyCol)), skyCol, u.colorGrade.x);
 		return vec4f(clamp(skyCol, vec3f(max(u.inkAndFloor.w * 0.72, 0.055)), vec3f(u.paperAndCeil.w)), 1.0);
 	}
 
@@ -580,6 +583,7 @@ fn isFoliageId(m: f32) -> bool {
 	let centered = (v.uv - vec2f(0.5)) * vec2f(1.68, 1.54);
 	let vig = smoothstep(0.72, 1.18, length(centered)) * u.washAndPool.w;
 	shaded = mix(shaded, inkCol, vig);
+	shaded = mix(vec3f(calcLuma(shaded)), shaded, u.colorGrade.x);
 
 	// Protect highlight shoulder (< 250/255) and deep ink floor (> 5/255).
 	let finalColor = clamp(shaded, vec3f(max(u.inkAndFloor.w * 0.72, 0.055)), vec3f(u.paperAndCeil.w));
@@ -698,8 +702,8 @@ function packMucMaiUniforms(
 	out[45] = sky[1];
 	out[46] = sky[2];
 	out[47] = 0;
-	// reserved
-	out[48] = 0;
+	// colorGrade
+	out[48] = cfg.saturationScale;
 	out[49] = 0;
 	out[50] = 0;
 	out[51] = 0;
