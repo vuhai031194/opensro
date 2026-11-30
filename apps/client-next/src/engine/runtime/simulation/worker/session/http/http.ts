@@ -171,6 +171,12 @@ export function createSessionHttp() {
 			// not only the login cookie's copy in the browser jar.
 			return request( { base, route: "/title/bug-report", signal, form, token } );
 		},
+		// Port-only, not native (SRO_AI_SHARED): the AI players' shared
+		// board, which takes the control key in the body (no token, no
+		// cookie) and answers with the whole board.
+		aiShared( base: string, body: unknown, signal: AbortSignal ) {
+			return request( { base, route: "/title/ai-shared", signal, body, limit: LIST_RESPONSE_BYTES } );
+		},
 		roster( base: string, token: string, signal: AbortSignal ) {
 			return request( { base, route: "/character/list", signal, token, limit: LIST_RESPONSE_BYTES } );
 		}

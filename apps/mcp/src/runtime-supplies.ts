@@ -31,6 +31,7 @@ import {
 } from "./runtime-shared";
 import { curePillCount } from "./runtime-cure";
 import { scrollRunning } from "./runtime-scrolls";
+import { tally } from "./tally";
 import type { HuntState } from "./runtime-shared";
 import type { Runtime } from "./runtime";
 
@@ -648,6 +649,7 @@ export async function speedItemNow( this: Runtime, why: string ) {
 	}
 	const potion = held();
 	if ( !potion || !this.useItem( potion.slot ) ) return;
+	tally( c, "speedItems" );
 	// A mall scroll lasts an hour, a potion half that.
 	const hour = EVENT_SPEED_SCROLL.test( potion.codename ?? "" ) || SPEED_SCROLLS.some( s => s === potion.codename );
 	this.speedUntil = Date.now() + (hour ? SPEED_SCROLL_MS : SPEED_POTION_MS);

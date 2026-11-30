@@ -31,7 +31,7 @@ The hunt does quests by itself, often before it leaves town: "Quest step: ..." e
 "quests" mean it is working, for several minutes at times. Wait with `sro_wait`; never stop it to walk or
 hunt by hand (a long walk with no fight is normal).
 
-1. `sro_connect` (it already returns the status), then `sro_inventory`. It enters with the character's
+1. `sro_connect model=<your model name>` (it already returns the status), then `sro_inventory`. It enters with the character's
    control key, so the player can sign in to the same character in their browser without throwing the AI
    out; pass on what it says about watching the first time.
    - Unspent SP or stat points in the status: `sro_build action=apply` spends both by the saved build in one

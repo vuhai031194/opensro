@@ -16,7 +16,10 @@ import path from "node:path";
 import { crc32 } from "node:zlib";
 import { composeReport, DIAGNOSTIC_MEMBERS, MAX_DESCRIPTION, reportProblem, ToolLog, zipStore } from "../src/report";
 import { Telemetry, telemetryPayload } from "../src/telemetry";
-import type { SessionRecord } from "../src/metrics";
+import { idleReason, type SessionRecord } from "../src/metrics";
+import { tally, talliesOf } from "../src/tally";
+import type { HeadlessClient } from "../src/client";
+import type { Runtime } from "../src/runtime";
 
 /*
 ================
@@ -144,6 +147,30 @@ test("Telemetry carries numbers only and is on until the player turns it off", (
 	assert.equal( payload.character, "KitTest01" );
 	assert.deepEqual( payload.toolFailures, { sro_move: 2 } );
 	assert.ok( !("account" in payload) && !("password" in payload) );
+	// Owner, 2026-11-30: what the session spent, why it idled, which app and model played.
+	assert.deepEqual(
+		[ payload.silk, payload.mallBuys, payload.gachaDraws, payload.model, payload.idleReasons ],
+		[ -1, 0, 0, "", {} ],
+		"an older record: unknown silk, nothing spent"
+	);
+	const spent = telemetryPayload(
+		{
+			...RECORD,
+			silk: 120,
+			mallBuys: 2,
+			mallSilk: 40,
+			speedItems: 3,
+			gachaDraws: 11,
+			idleReasons: { "no plan": 1.5 }
+		},
+		{},
+		{ mcp: "0.7.2", kit: "k", lang: "vi", client: "claude-code 2.1", model: "claude-opus-5-5" }
+	);
+	assert.deepEqual(
+		[ spent.silk, spent.mallSilk, spent.speedItems, spent.gachaDraws, spent.client, spent.model ],
+		[ 120, 40, 3, 11, "claude-code 2.1", "claude-opus-5-5" ]
+	);
+	assert.deepEqual( spent.idleReasons, { "no plan": 1.5 } );
 	const dir = mkdtempSync( path.join( tmpdir(), "sro-telemetry-" ) );
 	try {
 		const t = new Telemetry( dir, "https://example.test", {}, { mcp: "0.4.0", kit: "k", lang: "en" } );
@@ -163,4 +190,18 @@ test("Telemetry carries numbers only and is on until the player turns it off", (
 	} finally {
 		rmSync( dir, { recursive: true, force: true } );
 	}
+});
+
+test("An idle sample says what the runtime was doing; spending is counted per client", () => {
+	const c = { isDead: () => false } as unknown as HeadlessClient;
+	const rt = { recovery: null, holds: new Set(), task: null, hunt: null };
+	const why = ( over: object ) => idleReason( c, { ...rt, ...over } as unknown as Runtime );
+	assert.equal( why( {} ), "no plan" );
+	assert.equal( why( { task: { name: "bag full: sell and repair" } } ), "task: bag full: sell and repair" );
+	assert.equal( why( { hunt: { resting: false } } ), "hunt: nothing to fight" );
+	assert.equal( why( { holds: new Set( [ "player" ] ), hunt: { resting: false } } ), "held" );
+	tally( c, "mallSilk", 20 );
+	tally( c, "gachaDraws" );
+	assert.deepEqual( talliesOf( c ), { mallBuys: 0, mallSilk: 20, speedItems: 0, gachaDraws: 1 } );
+	assert.equal( talliesOf( {} as HeadlessClient ).mallSilk, 0, "each client its own" );
 });

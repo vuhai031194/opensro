@@ -24,6 +24,7 @@ import (
 	"time"
 
 	log "github.com/sirupsen/logrus"
+	"opensro.online/server/internal/agent/aishared"
 	"opensro.online/server/internal/agent/api"
 	"opensro.online/server/internal/agent/bugreport"
 	"opensro.online/server/internal/agent/server"
@@ -111,6 +112,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("agent: bug reports: %v", err)
 	}
+	aiShared, err := openAIShared()
+	if err != nil {
+		log.Fatalf("agent: AI shared board: %v", err)
+	}
 	ready := readiness.NewGate()
 	journal, err := history.Open(filepath.Join(filepath.Dir(directoryPath), "history.sqlite"), "agent", "", history.Build())
 	if err != nil {
@@ -138,6 +143,7 @@ func main() {
 		AllowedOrigins:          splitCSV(os.Getenv(envOrigins)),
 		Readiness:               ready,
 		BugReports:              bugReports,
+		AIShared:                aiShared,
 	})
 	if err != nil {
 		log.Fatalf("agent: construction: %v", err)
@@ -220,6 +226,27 @@ func main() {
 		_ = accounts.Close()
 		os.Exit(1)
 	}
+}
+
+/*
+================
+openAIShared
+
+SRO_AI_SHARED=on opens the AI players' shared board (port-only, not
+native; agent/aishared). Off, /title/ai-shared answers 404.
+================
+*/
+func openAIShared() (*aishared.Board, error) {
+	if !aishared.Enabled(os.Getenv) {
+		log.Infof("agent: AI shared board off (%s)", aishared.EnvEnabled)
+		return nil, nil
+	}
+	board, err := aishared.New(time.Now)
+	if err != nil {
+		return nil, err
+	}
+	log.Infof("agent: AI shared board on (%s)", aishared.EnvEnabled)
+	return board, nil
 }
 
 /*

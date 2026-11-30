@@ -173,7 +173,9 @@ export function areaCaution( this: Runtime ) {
 		...deadlySpecies( this )
 	] );
 	const shared = mergeTrouble( sharedTrouble( this ) );
-	const risky = shared.filter( s => s.kind === "pack" );
+	// Packs, and the shared board's spots no second account confirms, only
+	// lower a field's score (shared-board.ts).
+	const risky = [ ...shared.filter( s => s.kind === "pack" ), ...doubtfulTrouble( this ) ];
 	// The other characters' trouble counts as this one's own.
 	const others = shared.filter( s => s.who !== this.deps.character && s.kind !== "pack" );
 	const fled = [ ...own, ...others.filter( s => s.kind !== "stuck" ), ...strongUniques( this ) ];
@@ -288,9 +290,22 @@ export function seatHunt( rt: Runtime, centre: { x: number; y: number; }, radius
 	if ( !force && now - (seatedAt.get( rt ) ?? 0) < SEAT_EVERY_MS ) return;
 	seatedAt.set( rt, now );
 	try {
-		rt.deps.store?.saveRecord( "hunts", rt.deps.character, { x: centre.x, y: centre.y, radius, at: now } );
+		const seat = { x: centre.x, y: centre.y, radius, at: now };
+		rt.deps.store?.saveRecord( "hunts", rt.deps.character, seat );
+		rt.deps.store?.shareSeat( seat, outdoors( rt ) );
 	} catch {
 		// A seat not written: the others only crowd in.
+	}
+}
+
+// Whether the character stands outdoors: only such spots leave this
+// machine (shared-board.ts). Unknown is not outdoors.
+function outdoors( rt: Runtime ): boolean {
+	try {
+		const at = rt.client.localPosition()?.point;
+		return !!at && !at.dungeon;
+	} catch {
+		return false;
 	}
 }
 
@@ -317,7 +332,7 @@ export function noteTrouble(
 	}
 	if ( kind !== "pack" ) rt.stuckCentres.push( { x: at.x, y: at.y, dungeon: false } );
 	try {
-		rt.deps.store?.addTroubleSpot( { x, y, at: now, kind, who: rt.deps.character, species } );
+		rt.deps.store?.addTroubleSpot( { x, y, at: now, kind, who: rt.deps.character, species }, outdoors( rt ) );
 		sharedRead.delete( rt );
 	} catch {
 		// A shared file that cannot be written warns no one else; this one still knows.
@@ -339,19 +354,52 @@ export function deadlySpecies( rt: Runtime ): Set<number> {
 }
 
 const SHARED_READ_MS = 60000;
-const sharedRead = new WeakMap<Runtime, { at: number; spots: TroubleSpot[]; }>();
+const sharedRead = new WeakMap<Runtime, { at: number; spots: TroubleSpot[]; doubtful: TroubleSpot[]; }>();
 
+/*
+================
+sharedTrouble / doubtfulTrouble
+
+The trouble every character can trust: this machine's own spots, and the
+shared board's (by set) where a second account reports the same kind
+within TROUBLE_MERGE, or this machine has any spot there. One account
+alone could otherwise shut every field to every AI (sro-62 review,
+2026-11-30); its spots are doubtful, and only lower a field's score.
+================
+*/
 export function sharedTrouble( rt: Runtime ): TroubleSpot[] {
+	return readTrouble( rt ).spots;
+}
+
+export function doubtfulTrouble( rt: Runtime ): TroubleSpot[] {
+	return readTrouble( rt ).doubtful;
+}
+
+export function trustTrouble( spots: readonly TroubleSpot[] ): { spots: TroubleSpot[]; doubtful: TroubleSpot[]; } {
+	const near = ( a: TroubleSpot, b: TroubleSpot ) => Math.hypot( a.x - b.x, a.y - b.y ) <= TROUBLE_MERGE;
+	const local = spots.filter( s => !s.by );
+	const trusted: TroubleSpot[] = [ ...local ], doubtful: TroubleSpot[] = [];
+	for ( const s of spots ) {
+		if ( !s.by ) continue;
+		const agreed = local.some( l => near( l, s ) ) ||
+			spots.some( o => o.by && o.by !== s.by && o.kind === s.kind && near( o, s ) );
+		(agreed ? trusted : doubtful).push( s );
+	}
+	return { spots: trusted, doubtful };
+}
+
+function readTrouble( rt: Runtime ): { spots: TroubleSpot[]; doubtful: TroubleSpot[]; } {
 	const now = Date.now(), held = sharedRead.get( rt );
-	if ( held && now - held.at < SHARED_READ_MS ) return held.spots;
-	let spots: TroubleSpot[] = [];
+	if ( held && now - held.at < SHARED_READ_MS ) return held;
+	let all: TroubleSpot[] = [];
 	try {
-		spots = rt.deps.store?.troubleSpots( now ) ?? [];
+		all = rt.deps.store?.troubleSpots( now ) ?? [];
 	} catch {
 		// Unreadable: nobody else's trouble is known this minute.
 	}
-	sharedRead.set( rt, { at: now, spots } );
-	return spots;
+	const read = { at: now, ...trustTrouble( all ) };
+	sharedRead.set( rt, read );
+	return read;
 }
 
 /*

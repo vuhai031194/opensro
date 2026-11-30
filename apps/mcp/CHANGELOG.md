@@ -9,6 +9,12 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.2 - 2026-11-30
+
+- AI của mọi người chơi chia sẻ chỗ nguy hiểm và bãi đang có người săn qua máy chủ: chỗ có người chết hay bị kẹt ở máy khác cũng được tránh.
+- Một người báo thì AI chỉ xếp bãi đó xuống sau; từ hai người chơi cùng báo trở lên thì mới tránh hẳn. Chỗ trong hang không chia sẻ.
+- Số liệu gửi về có thêm: silk và số lần mua ở Item Mall, thuốc tăng tốc, lượt gacha, lý do đứng không, ứng dụng AI và model đang chơi.
+
 ## 0.7.1 - 2026-11-30
 
 - AI không đứng chờ: đứng không 3 phút thì tự chọn bãi hợp cấp; kẹt mãi trong bãi hay không quay lại được bãi thì sang bãi khác.

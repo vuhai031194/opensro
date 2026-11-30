@@ -6,8 +6,11 @@ telemetry.ts - one summary per finished session, for the game's owner
 When a session record ends (metrics.ts), its numbers go to the game edge's
 /ai/telemetry endpoint (the LAN host's ai-site, beside the installer), so
 the owner sees where players' AIs stall, die or idle without anyone
-writing a report. Numbers only: the character, levels, rates, counts and
-which tools failed how often. No chat, no account, no password.
+writing a report. Numbers only: the character, levels, rates, counts,
+which tools failed how often, what the session spent (mall buys and their
+silk, speed items, gacha draws, the silk balance), why it stood idle, and
+which AI app and model played (the model names itself at sro_connect). No
+chat, no account, no password.
 
 On by default and said so on the install page; the player turns it off
 with sro_telemetry (saved as telemetry.json in the data folder) or the
@@ -30,6 +33,10 @@ export interface TelemetryInfo {
 	readonly mcp: string;
 	readonly kit: string;
 	readonly lang: string;
+	// The MCP client app (its initialize clientInfo) and the model, as it
+	// named itself at sro_connect: set once known.
+	client?: string;
+	model?: string;
 }
 
 /*
@@ -59,7 +66,16 @@ export function telemetryPayload( record: SessionRecord, failures: Record<string
 		stuck: record.stuck,
 		toolCalls: record.toolCalls,
 		playerTookControl: record.playerTookControl,
-		toolFailures: failures
+		toolFailures: failures,
+		client: info.client ?? "",
+		model: info.model ?? "",
+		// -1: the mall was not opened this session, so the balance is unknown.
+		silk: record.silk ?? -1,
+		mallBuys: record.mallBuys ?? 0,
+		mallSilk: record.mallSilk ?? 0,
+		speedItems: record.speedItems ?? 0,
+		gachaDraws: record.gachaDraws ?? 0,
+		idleReasons: record.idleReasons ?? {}
 	};
 }
 

@@ -14,6 +14,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { join } from "node:path";
 import type { Rule } from "./rules";
 import type { FarmSpot } from "./spots";
+import type { SharedBoard } from "./shared-board";
 
 const TROUBLE_FILE = "trouble-spots.jsonl";
 const TROUBLE_KEPT_MS = 6 * 60 * 60000;
@@ -32,6 +33,9 @@ export interface TroubleSpot {
 	readonly kind: string;
 	readonly who: string;
 	readonly species?: number;
+	// The opaque account tag of a spot from the shared board
+	// (shared-board.ts); absent for this machine's own.
+	readonly by?: string;
 }
 
 export interface SavedHunt {
@@ -94,8 +98,15 @@ Store
 ================
 */
 export class Store {
+	// Every player's AI on the shard (shared-board.ts), once attached.
+	private shared: SharedBoard | null = null;
+
 	constructor( private readonly dir: string ) {
 		mkdirSync( join( dir, "playbooks" ), { recursive: true } );
+	}
+
+	attachShared( board: SharedBoard ) {
+		this.shared = board;
 	}
 
 	private playbookPath( character: string ): string {
@@ -177,14 +188,20 @@ export class Store {
 	================
 	*/
 	troubleSpots( now = Date.now() ): TroubleSpot[] {
+		// The shared board's first, each with its reporter's tag (by).
+		const spots: TroubleSpot[] = (this.shared?.trouble() ?? []).filter( s =>
+			now - s.at < (s.kind === "pack" ? PACK_KEPT_MS : TROUBLE_KEPT_MS)
+		);
 		const path = join( this.dir, TROUBLE_FILE );
-		if ( !existsSync( path ) ) return [];
-		const spots: TroubleSpot[] = [];
+		if ( !existsSync( path ) ) return spots;
 		for ( const line of readFileSync( path, "utf8" ).split( "\n" ) ) {
 			try {
 				const s = JSON.parse( line ) as TroubleSpot;
 				const kept = s.kind === "pack" ? PACK_KEPT_MS : TROUBLE_KEPT_MS;
-				if ( Number.isFinite( s.x ) && Number.isFinite( s.y ) && now - s.at < kept ) spots.push( s );
+				// A line of this machine's own never carries a tag.
+				if ( Number.isFinite( s.x ) && Number.isFinite( s.y ) && now - s.at < kept ) {
+					spots.push( { ...s, by: undefined } );
+				}
 			} catch {
 				// A line cut short by a write in progress.
 			}
@@ -192,8 +209,14 @@ export class Store {
 		return spots;
 	}
 
-	addTroubleSpot( spot: TroubleSpot ) {
+	// outdoors: a spot in a dungeon is not shared beyond this machine.
+	addTroubleSpot( spot: TroubleSpot, outdoors = true ) {
 		appendFileSync( join( this.dir, TROUBLE_FILE ), `${JSON.stringify( spot )}\n` );
+		this.shared?.postSpot( spot, outdoors );
+	}
+
+	shareSeat( seat: HuntSeat, outdoors: boolean ) {
+		this.shared?.postSeat( seat, outdoors );
 	}
 
 	/*
@@ -208,13 +231,19 @@ export class Store {
 	*/
 	otherHunts( character: string, now = Date.now() ): (HuntSeat & { readonly who: string; })[] {
 		const dir = join( this.dir, "hunts" );
-		if ( !existsSync( dir ) ) return [];
 		const seats: (HuntSeat & { readonly who: string; })[] = [];
-		for ( const file of readdirSync( dir ) ) {
+		for ( const file of existsSync( dir ) ? readdirSync( dir ) : [] ) {
 			const who = file.replace( /\.json$/, "" );
 			if ( !file.endsWith( ".json" ) || who === character.replace( /[^A-Za-z0-9_-]/g, "_" ) ) continue;
 			const seat = this.loadRecord<HuntSeat>( "hunts", who );
 			if ( seat && Number.isFinite( seat.x ) && now - seat.at < SEAT_KEPT_MS ) seats.push( { ...seat, who } );
+		}
+		// Every other player's AI on the shard: crowd only.
+		const own = character.replace( /[^A-Za-z0-9_-]/g, "_" ), known = new Set( seats.map( s => s.who ) );
+		for ( const seat of this.shared?.others() ?? [] ) {
+			const who = seat.who.replace( /[^A-Za-z0-9_-]/g, "_" );
+			if ( who === own || known.has( who ) || now - seat.at >= SEAT_KEPT_MS ) continue;
+			seats.push( { x: seat.x, y: seat.y, radius: seat.radius, at: seat.at, who } );
 		}
 		return seats;
 	}

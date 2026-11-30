@@ -13,6 +13,7 @@ import type { MallOffer, MallState } from "@/engine/contracts/item-mall";
 import { freeBagSlots } from "./actions";
 import type { HeadlessClient } from "./client";
 import { codenameForRef, nameForRef, text } from "./names";
+import { tally } from "./tally";
 
 const OPEN_WAIT_MS = 8000;
 const BUY_WAIT_MS = 12000;
@@ -91,6 +92,8 @@ export async function purchase( c: HeadlessClient, m: MallState, o: MallOffer, w
 			}.`
 		);
 	}
+	tally( c, "mallBuys" );
+	tally( c, "mallSilk", silkNeeded + giftNeeded );
 	return `Bought ${offerName( o )} x${quantity}. ${balanceText( after )}.`;
 }
 

@@ -118,3 +118,21 @@ test("the Agent's refusal code and wait ride the answer", async t => {
 	const state = session.step( 2 );
 	assert.deepEqual( state.bugReportResult, { operationId: 9, ok: false, code: "RATE_LIMITED", retryAfter: 42 } );
 });
+
+test("the AI players' shared board needs a key session: an account session hears NO_KEY", async t => {
+	// Port-only (SRO_AI_SHARED): the board takes the control key, which only a key sign-in holds.
+	const { session, calls } = fixture( t, () => Response.json( { ok: true } ) );
+	const shared = [];
+	const fetchMock = globalThis.fetch;
+	t.mock.method( globalThis, "fetch", async ( url, options ) => {
+		if ( url.endsWith( "/title/ai-shared" ) ) shared.push( url );
+		return fetchMock( url, options );
+	} );
+	await signIn( session );
+	session.command( { kind: "ai-shared", operationId: 5, seat: { x: 1, y: 2, layer: 0, radius: 80 } } );
+	await settle();
+	const state = session.step( 2 );
+	assert.deepEqual( state.aiSharedResult, { operationId: 5, ok: false, status: 0, code: "NO_KEY" } );
+	assert.equal( shared.length, 0 );
+	assert.equal( calls.length, 0 );
+});

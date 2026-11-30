@@ -1,0 +1,150 @@
+/*
+===========================================================================
+
+ai_shared.go - /title/ai-shared, the AI players' shared board
+
+Port-only, not native (SRO_AI_SHARED=on; aishared/board.go says what the
+board holds and why). The Silkroad MCP's AI plays with the character's
+control key, so the key is the credential here too: the Agent resolves it
+at the shard as a key sign-in does (key_entry.go), and the board files
+what the AI posts under the character the shard names, never one the body
+names. A view code reads nothing and posts nothing. A resolved key is
+remembered for aiSharedKeyLifetime by its hash, so a read a minute does
+not ask the shard each time. The key is never logged or kept.
+
+One POST both posts (a spot, a seat, or neither) and answers the board.
+
+===========================================================================
+*/
+package agentserver
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"time"
+
+	"opensro.online/server/internal/agent/aishared"
+	"opensro.online/server/internal/security/characterkey"
+)
+
+const (
+	aiSharedPath = "/title/ai-shared"
+	// A resolved key's account and character are trusted this long: a key
+	// revoked meanwhile still reads and posts this long at most.
+	aiSharedKeyLifetime = 10 * time.Minute
+	aiSharedKeysKept    = 1024
+)
+
+// aiSharedKnown is one resolved key: whose AI it is, until when.
+type aiSharedKnown struct {
+	account   string
+	character string
+	until     time.Time
+}
+
+/*
+================
+handleAIShared
+================
+*/
+func (server *Server) handleAIShared(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if server.aiShared == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "code": "AI_SHARED_DISABLED"})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var request struct {
+		Key      string         `json:"key"`
+		ServerID string         `json:"serverId"`
+		Spot     *aishared.Spot `json:"spot"`
+		Seat     *aishared.Seat `json:"seat"`
+	}
+	if err := decodeJSON(r, &request); err != nil || request.Key == "" || len(request.Key) > maxKeyBytes {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "BAD_REQUEST"})
+		return
+	}
+	known, status, code := server.aiSharedIdentity(w, r, request.Key, request.ServerID)
+	if code != "" {
+		writeJSON(w, status, map[string]any{"ok": false, "code": code})
+		return
+	}
+	refuse := func(err error) {
+		if errors.Is(err, aishared.ErrRateLimited) {
+			w.Header().Set("Retry-After", "60")
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"ok": false, "code": "RATE_LIMITED"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_ENTRY"})
+	}
+	if err := server.aiShared.Post(known.account, known.character, request.Spot, request.Seat); err != nil {
+		refuse(err)
+		return
+	}
+	view, err := server.aiShared.Read(known.account)
+	if err != nil {
+		refuse(err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "now": view.Now, "spots": view.Spots, "seats": view.Seats})
+}
+
+/*
+================
+aiSharedIdentity
+
+The account and character of a control key, from the remembered answer
+or the shard's. A non-empty code is the refusal, with its status.
+================
+*/
+func (server *Server) aiSharedIdentity(w http.ResponseWriter, r *http.Request, key, serverID string) (aiSharedKnown, int, string) {
+	sum := sha256.Sum256([]byte(serverID + "\x00" + key))
+	id := hex.EncodeToString(sum[:])
+	now := server.now()
+	server.aiSharedMu.Lock()
+	known, found := server.aiSharedKeys[id]
+	server.aiSharedMu.Unlock()
+	if found && now.Before(known.until) {
+		return known, http.StatusOK, ""
+	}
+	definition, ok := server.catalog.Resolve(serverID)
+	if !ok || !definition.Enabled {
+		return aiSharedKnown{}, http.StatusOK, "UNKNOWN_SHARD"
+	}
+	// Guessing keys here costs what guessing them at the sign-in does.
+	if !server.keyAttempts.Allow(clientIP(r)) {
+		w.Header().Set("Retry-After", "6")
+		return aiSharedKnown{}, http.StatusTooManyRequests, "RATE_LIMITED"
+	}
+	answer, status, ok := server.askShardKey(w, keyAsk{r: r, definition: definition, key: key, ticket: keyTicketResolve})
+	if !ok {
+		return aiSharedKnown{}, status, answer.Code
+	}
+	if _, _, found := server.accounts.Credential(answer.AccountID); !found {
+		return aiSharedKnown{}, http.StatusOK, "ACCOUNT_BLOCKED"
+	}
+	if answer.Role != string(characterkey.RoleControl) || answer.CharacterName == "" {
+		return aiSharedKnown{}, http.StatusForbidden, "CONTROL_KEY_REQUIRED"
+	}
+	server.keyAttempts.Return(clientIP(r))
+	known = aiSharedKnown{account: answer.AccountID, character: answer.CharacterName, until: now.Add(aiSharedKeyLifetime)}
+	server.aiSharedMu.Lock()
+	defer server.aiSharedMu.Unlock()
+	if len(server.aiSharedKeys) >= aiSharedKeysKept {
+		for old, entry := range server.aiSharedKeys {
+			if !now.Before(entry.until) {
+				delete(server.aiSharedKeys, old)
+			}
+		}
+	}
+	if len(server.aiSharedKeys) < aiSharedKeysKept {
+		server.aiSharedKeys[id] = known
+	}
+	return known, http.StatusOK, ""
+}

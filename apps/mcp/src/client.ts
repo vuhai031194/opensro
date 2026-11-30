@@ -23,6 +23,7 @@ import { monsterMaximumHp } from "@/engine/foundation/ui/target-status";
 import type { GameplayCommand, GameplayState } from "@/engine/contracts/gameplay";
 import type { EntityState } from "@/engine/contracts/world";
 import type {
+	AiSharedResult,
 	BugReportResult,
 	CharacterDraft,
 	CharacterKeysCommand,
@@ -80,6 +81,8 @@ const HEADLESS_EXPERIMENTAL: ExperimentalGameplay = {
 };
 // A filed bug report's answer from the Agent, inside the 50 s tool budget.
 const BUG_REPORT_WAIT_MS = 45000;
+// The shared board answers within the session's own 15 s timeout.
+const AI_SHARED_WAIT_MS = 20000;
 // The Agent answers a key request within its own 10 s (session.ts manageKeys).
 const CHARACTER_KEYS_WAIT_MS = 12000;
 const SNAPSHOT_TIME_OFFSET = 8;
@@ -531,6 +534,31 @@ export class HeadlessClient {
 			},
 			BUG_REPORT_WAIT_MS,
 			"the bug report"
+		);
+	}
+
+	/*
+	================
+	aiShared
+
+	Port-only (SRO_AI_SHARED): one call on the AI players' shared board,
+	through the session, which posts it with the control key it signed in
+	with (session.ts postAiShared). Resolves with the Agent's answer.
+	================
+	*/
+	aiShared( entry: {
+		spot?: Readonly<Record<string, number | string>>;
+		seat?: Readonly<Record<string, number>>;
+	} ): Promise<AiSharedResult> {
+		const operationId = Date.now() % 1000000;
+		this.sessionCommand( { kind: "ai-shared", operationId, ...entry } );
+		return this.waitFor(
+			() => {
+				const result = this.session?.aiSharedResult;
+				return result && result.operationId === operationId ? result : undefined;
+			},
+			AI_SHARED_WAIT_MS,
+			"the shared board"
 		);
 	}
 

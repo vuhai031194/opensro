@@ -48,6 +48,18 @@ export interface BugReportResult {
 	readonly code?: string;
 	readonly retryAfter?: number;
 }
+/**
+ * Port-only, not native (SRO_AI_SHARED): the Agent's answer to one call on
+ * the AI players' shared board, by operation. body is the Agent's JSON as
+ * sent; the caller (apps/mcp shared-board.ts) reads it.
+ */
+export interface AiSharedResult {
+	readonly operationId: number;
+	readonly ok: boolean;
+	readonly status: number;
+	readonly code?: string;
+	readonly body?: unknown;
+}
 // Port-only, not native (SRO_CHARACTER_KEYS): a character's control key
 // (for the program that plays it) and view code (for watching).
 export type CharacterKeyRole = "control" | "view";
@@ -154,6 +166,16 @@ export type SessionCommand =
 		readonly mediaField?: "clip" | "screenshot";
 		readonly media?: Blob;
 	}
+	// Port-only, not native (SRO_AI_SHARED): one call on the AI players'
+	// shared board, posted with the control key the session signed in
+	// with; spot and seat are the board's entries (agent/aishared), sent
+	// as given. The answer lands in aiSharedResult below.
+	| {
+		readonly kind: "ai-shared";
+		readonly operationId: number;
+		readonly spot?: Readonly<Record<string, number | string>>;
+		readonly seat?: Readonly<Record<string, number>>;
+	}
 	| {
 		readonly kind: "logout";
 	}
@@ -185,6 +207,8 @@ export type SessionState = Readonly<{
 	characterOperation?: CharacterOperationResult;
 	/** The last filed bug report's answer, matched by operationId. */
 	bugReportResult?: BugReportResult;
+	/** Port-only (SRO_AI_SHARED): the last shared-board call's answer. */
+	aiSharedResult?: AiSharedResult;
 	/** Port-only (SRO_CHARACTER_KEYS): sharing a character. */
 	mirror?: MirrorState;
 	/** Signed in with a character key of this role, not an account. */

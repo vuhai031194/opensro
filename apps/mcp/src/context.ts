@@ -45,6 +45,8 @@ export interface Ctx {
 	keyPlay: KeyPlay | null;
 	// The shard's quest definitions (quests.ts), for the hunt's own errands.
 	readonly quests?: QuestCatalog;
+	// The model's own name for itself, given at sro_connect (telemetry.ts).
+	model?: string;
 }
 
 export type ToolResult = { content: { type: "text"; text: string; }[]; isError?: boolean; };

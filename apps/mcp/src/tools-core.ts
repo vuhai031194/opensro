@@ -62,6 +62,8 @@ const MOVE_BACKGROUND_S = 300;
 const CREATE_WEAPONS = [ "sword", "blade", "spear", "glaive", "bow" ] as const;
 const CREATE_ARMOURS = [ "heavy", "light", "clothes" ] as const;
 const CONNECT_BUDGET_MS = 38000;
+// A model name as telemetry keeps it: word characters and . : / @ - only.
+const MODEL_NAME_MOST = 60;
 
 /*
 ================
@@ -256,17 +258,23 @@ export function registerCoreTools( ctx: Ctx ) {
 				),
 				create_armour: z.enum( CREATE_ARMOURS ).default( "heavy" ).describe(
 					"The new character's starting armour: heavy (front line), light (bow) or clothes (INT builds)"
+				),
+				model: z.string().max( 60 ).optional().describe(
+					"Your own model name (e.g. claude-opus-5-5), for the game owner's session numbers"
 				)
 			}
 		},
 		guard( async (
-			{ character, create_name, create_weapon, create_armour }: {
+			{ character, create_name, create_weapon, create_armour, model }: {
 				character?: string;
 				create_name?: string;
 				create_weapon: typeof CREATE_WEAPONS[number];
 				create_armour: typeof CREATE_ARMOURS[number];
+				model?: string;
 			}
 		) => {
+			// Named by the model itself: telemetry only (telemetry.ts).
+			if ( model ) ctx.model = model.replace( /[^\w.:/@-]/g, "" ).slice( 0, MODEL_NAME_MOST );
 			const { client: current, runtime: currentRuntime } = ctx.session;
 			if ( current?.inWorld() && currentRuntime ) {
 				return ok( `Already in the world.\n${statusText( current, currentRuntime )}` );

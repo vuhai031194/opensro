@@ -26,6 +26,7 @@ import type { NavQuery } from "./nav";
 import { codenameForRef } from "./names";
 import { bodySex, sellJunk, storeAway, wearUpgrades } from "./outfit";
 import { openStorage } from "./storage";
+import { tally } from "./tally";
 
 const MACHINE = "npc_ch_gacha_machine";
 const GUIDE = "npc_ch_gacha_operator";
@@ -230,6 +231,7 @@ async function rollOnce( c: HeadlessClient, entry: number, slot: number ): Promi
 	const gacha = () => c.gameplay?.gacha;
 	const card = () => bagItems( c ).find( i => i.slot === slot )?.codename ?? "";
 	c.command( { kind: "gacha-roll", entry, slot } );
+	tally( c, "gachaDraws" );
 	await c.sleepUntil( () => gacha()?.phase === "rolling" || gacha()?.phase === "waiting", FILTER_WAIT_MS );
 	await c.sleepUntil( () => COUPON.test( card() ), ROLL_WAIT_MS );
 	const coupon = COUPON.exec( card() )?.[1];

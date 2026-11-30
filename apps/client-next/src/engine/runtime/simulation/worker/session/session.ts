@@ -38,6 +38,9 @@ const INCIDENT_TIMEOUT_MS = 5000;
 // A bug report carries a clip on a player's uplink: generous, but a hung
 // connection must still settle the send the window is waiting on (#4109).
 const BUG_REPORT_TIMEOUT_MS = 300000;
+// The shared board answers in well under this (Agent ai_shared.go, one
+// shard question at most).
+const AI_SHARED_TIMEOUT_MS = 15000;
 const INCIDENT_QUEUE_LIMIT = 8;
 // One client report per code per session owner, and at most this many codes:
 // a repeating fault cannot flood the Agent (as DEGRADED_CODES_PER_SESSION).
@@ -324,6 +327,57 @@ time; the report window locks its own send meanwhile.
 			bugReportSending = false;
 		} );
 	}
+	let aiSharedSending = false;
+	let aiSharedResult: import("@/engine/contracts/session").AiSharedResult | undefined;
+	/*
+================
+postAiShared
+
+Port-only, not native (SRO_AI_SHARED): one call on the AI players' shared
+board (Agent ai_shared.go) with the control key this session signed in
+with, which the Agent resolves to the character; the body never names one.
+Only a key session has that credential: an account session hears NO_KEY.
+One call at a time; the answer is published by operation.
+================
+	*/
+	function postAiShared( command: Extract<SessionCommand, { kind: "ai-shared"; }> ) {
+		const answer = ( result: import("@/engine/contracts/session").AiSharedResult ) => {
+			aiSharedResult = result;
+			if ( scope === "world" ) publishWorld();
+			else publish( { ...state, aiSharedResult: result } );
+		};
+		const key = identity?.key;
+		if ( !identity || !key ) {
+			answer( { operationId: command.operationId, ok: false, status: 0, code: "NO_KEY" } );
+			return;
+		}
+		if ( aiSharedSending ) {
+			answer( { operationId: command.operationId, ok: false, status: 0, code: "BUSY" } );
+			return;
+		}
+		aiSharedSending = true;
+		const body = {
+			key: key.key,
+			serverId: key.serverId,
+			...(command.spot ? { spot: command.spot } : {}),
+			...(command.seat ? { seat: command.seat } : {})
+		};
+		http.aiShared( identity.apiBase, body, AbortSignal.timeout( AI_SHARED_TIMEOUT_MS ) ).then(
+			result => {
+				const reply = result.body as { ok?: boolean; code?: string; } | null;
+				answer( {
+					operationId: command.operationId,
+					ok: result.httpOk && reply?.ok === true,
+					status: result.status,
+					...(typeof reply?.code === "string" ? { code: reply.code } : {}),
+					body: result.body
+				} );
+			},
+			() => answer( { operationId: command.operationId, ok: false, status: 0, code: "DELIVERY_FAILED" } )
+		).finally( () => {
+			aiSharedSending = false;
+		} );
+	}
 	const world = createWorldSession( mintWorldToken, http.references, reportIncident );
 	let worldRevision = 0;
 	// Only the active lifecycle may publish session state. Request generations
@@ -460,6 +514,7 @@ publishWorld
 			incidentID: value.incidentID,
 			incidentDelivery: incidentDelivery.get( value.incidentID ),
 			bugReportResult,
+			aiSharedResult,
 			divisionId: identity?.divisionId,
 			characters: state.characters,
 			mirror: value.mirror,
@@ -766,6 +821,10 @@ baseUrl
 			}
 			if ( command.kind === "bug-report" ) {
 				fileBugReport( command );
+				return;
+			}
+			if ( command.kind === "ai-shared" ) {
+				postAiShared( command );
 				return;
 			}
 			if ( command.kind === "gameplay" ) {

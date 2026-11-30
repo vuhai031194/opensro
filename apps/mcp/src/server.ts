@@ -58,7 +58,8 @@ import { registerMetaTools } from "./tools-meta";
 import { registerMallTools } from "./tools-mall";
 import { registerPetTools } from "./tools-pet";
 import { ToolLog } from "./report";
-import { Telemetry } from "./telemetry";
+import { Telemetry, type TelemetryInfo } from "./telemetry";
+import { SharedBoard } from "./shared-board";
 import { registerReportTools } from "./tools-report";
 import { leave, registerCoreTools } from "./tools-core";
 import { registerPlanTools } from "./tools-plan";
@@ -199,7 +200,7 @@ const registerTool = server.registerTool.bind( server ) as ( ...args: unknown[] 
 };
 // A finished session record sends its numbers to the game's owner
 // (telemetry.ts), unless the player turned that off.
-const telemetryInfo = { mcp: VERSION, kit: KIT_VERSION, lang };
+const telemetryInfo: TelemetryInfo = { mcp: VERSION, kit: KIT_VERSION, lang };
 const telemetry = new Telemetry( DATA_DIR, env.SRO_ORIGIN ?? DEFAULT_ORIGIN, env, telemetryInfo );
 const endSession = metrics.end.bind( metrics );
 metrics.end = () => {
@@ -208,6 +209,10 @@ metrics.end = () => {
 	const record = metrics.current();
 	endSession();
 	if ( !record ) return;
+	// The AI app (its MCP initialize) and the model's name for itself.
+	const app = server.server.getClientVersion();
+	telemetryInfo.client = app ? `${app.name} ${app.version}`.slice( 0, 60 ) : undefined;
+	telemetryInfo.model = ctx.model;
 	telemetry.sessionEnded( record, toolLog.failureCounts() );
 	toolLog.reset();
 };
@@ -295,7 +300,14 @@ async function main() {
 			ctx.watchUrl ? `; watch at ${ctx.watchUrl}` : ""
 		}`
 	);
-	const sampler = setInterval( () => metrics.sample( ctx.session ), SAMPLE_MS );
+	// Every player's AI on the shard shares trouble spots and hunt seats
+	// (shared-board.ts; port-only, SRO_AI_SHARED on the server).
+	const board = new SharedBoard( () => ctx.session.client, env );
+	ctx.store.attachShared( board );
+	const sampler = setInterval( () => {
+		metrics.sample( ctx.session );
+		board.tick();
+	}, SAMPLE_MS );
 	sampler.unref();
 	let closing = false;
 	const shutdown = async () => {

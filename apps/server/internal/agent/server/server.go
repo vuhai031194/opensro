@@ -32,6 +32,7 @@ import (
 
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/bcrypt"
+	"opensro.online/server/internal/agent/aishared"
 	agentapi "opensro.online/server/internal/agent/api"
 	"opensro.online/server/internal/agent/bugreport"
 	"opensro.online/server/internal/cluster/shard"
@@ -139,6 +140,9 @@ type Config struct {
 	CharacterKeys bool
 	// BugReports is nil when the operator has not configured bug reports.
 	BugReports *bugreport.Service
+	// AIShared is the AI players' shared board (ai_shared.go); nil is
+	// off. Port-only, not native (SRO_AI_SHARED).
+	AIShared *aishared.Board
 	// BcryptCost is the cost of the unknown-account refusal and of the hashes
 	// a login raises to; zero is auth.AccountBcryptCost. A store that reports
 	// its own cost must agree. Tests pass bcrypt.MinCost.
@@ -200,6 +204,9 @@ type Server struct {
 	registerProbes      *loginLimiter
 	registerCeiling     *loginLimiter
 	bugReports          *bugreport.Service
+	aiShared            *aishared.Board
+	aiSharedMu          sync.Mutex
+	aiSharedKeys        map[string]aiSharedKnown
 	// startedAt is when this Agent was built, for /title/build's uptime.
 	startedAt        time.Time
 	revokedMu        sync.Mutex
@@ -302,6 +309,8 @@ func New(config Config) (*Server, error) {
 		registerProbes:          newRegisterGlobal(now, registerProbeBurst, registerProbeRefill),
 		registerCeiling:         newRegisterGlobal(now, registerCeilingBurst, registerCeilingRefill),
 		bugReports:              config.BugReports,
+		aiShared:                config.AIShared,
+		aiSharedKeys:            make(map[string]aiSharedKnown),
 		startedAt:               now(),
 		revokedNonces:           make(map[string]time.Time),
 		accountMinEpoch:         make(map[string]uint64),
@@ -364,6 +373,7 @@ func (server *Server) Handler() http.Handler {
 	mux.Handle("/title/character-select", releaseprotocol.RequireRetiring(server.retireBrowserCharacter,
 		http.HandlerFunc(server.handleBrowserCharacterSelect)))
 	mux.Handle(bugReportPath, browser(server.requireRunning(http.HandlerFunc(server.handleBugReport))))
+	mux.Handle(aiSharedPath, browser(server.requireRunning(http.HandlerFunc(server.handleAIShared))))
 	mux.Handle(buildPath, browser(http.HandlerFunc(server.handleBuild)))
 	mux.Handle(clientIncidentPath, browser(http.HandlerFunc(server.handleClientIncident)))
 	mux.HandleFunc("/internal/cluster/shards/heartbeat", server.handleHeartbeat)
