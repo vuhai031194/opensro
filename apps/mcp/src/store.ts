@@ -43,6 +43,16 @@ export interface Playbook {
 	home?: { readonly x: number; readonly y: number; };
 	// Where the last return scroll was read (reverse.ts).
 	recall?: { readonly x: number; readonly y: number; };
+	// A full storage's elixirs may enhance the worn gear (runtime-enhance.ts).
+	enhance?: boolean;
+	// Where the character fled from, and when (runtime-escape.ts).
+	dangers?: { x: number; y: number; at: number; species?: number; }[];
+	// The Sun pieces last seen in the account storage (wardrobe.ts).
+	stored?: string[];
+	// A hunt is wanted: it starts again by itself (runtime-watchdog.ts).
+	hunting?: boolean;
+	// The town the return point was set in (recall.ts).
+	appointed?: { readonly x: number; readonly y: number; };
 }
 
 export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window" | "quests";

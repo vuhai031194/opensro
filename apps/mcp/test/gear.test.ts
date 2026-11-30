@@ -101,3 +101,23 @@ test("the planner learns no shield row for a build that cannot hold a shield", (
 	);
 	assert.equal( sword( shieldRow ), true );
 });
+
+test("a custom build led by a bow mastery learns no shield row either", () => {
+	// Play, 2026-11-28: the custom full-INT bow build learned Fire Shield - Phoenix, which a bow never casts.
+	const shieldRow: SkillRowView = {
+		id: 1,
+		name: "SKILL_CH_FIRE_ROW_1",
+		level: 1,
+		spCost: 10,
+		trainable: true,
+		targetRequired: false,
+		masteries: [ { ID: 275, Level: 1 } ],
+		admit: FIRE_SHIELD.admit as SkillRowView["admit"]
+	};
+	const custom = buildRowFilter(
+		{ key: "custom", masteries: [ 259, 275, 273 ] } as never,
+		[ shieldRow ],
+		new Map( [ [ 275, 10 ] ] )
+	);
+	assert.equal( custom( shieldRow ), false );
+});

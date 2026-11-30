@@ -47,8 +47,9 @@ Ordinary hunts skip giants, elites and uniques. Allow them only on purpose.
 2. Use every attack skill; keep buffs up. With a full berserk gauge, `sro_berserk` once the fight is on
    (double damage for 60 s); the hunt reads a 20% damage scroll by itself against giants, uniques and
    titans (sro-mall), and it stacks with berserk.
-3. Leave when your HP is under 40% and potions are gone, or the monster heals faster than you hurt it:
-   return scroll, then tell the player.
+3. Under 50% HP the runtime kites a giant, unique or titan by itself (sro-combat). It fights it again with
+   HP back only when your hunt chose it: start the hunt with `ranks` including giant (or the rank you want),
+   or name it in `targets`. A unique or titan not chosen is got away from once and left (owner, 2026-11-30). Give up when the monster heals faster than you hurt it: step away, then tell the player.
 4. In a party: the melee holds it, ranged and magic attack from distance, support heals (sro-party).
 
 ## After

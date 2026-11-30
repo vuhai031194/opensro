@@ -7,7 +7,7 @@ wave: 2
 priority: P1
 stages: [T1, T2, T3, T4]
 roles: [melee, ranged, magic, support]
-tools: [sro_guide, sro_equip, sro_shop_open, sro_shop_buy, sro_shop_sell, sro_npc, sro_places, sro_repair, sro_inventory, sro_status, sro_build]
+tools: [sro_gacha, sro_storage, sro_guide, sro_equip, sro_shop_open, sro_shop_buy, sro_shop_sell, sro_npc, sro_places, sro_repair, sro_inventory, sro_status, sro_build]
 benchmark: tools/live/wave1.mjs
 ---
 # Wear the best gear
@@ -24,13 +24,41 @@ co-pilot window alike:
   armour whichever is stronger (never clothes beside armour), only what the character can wear now
   ("Equipped X instead of Y");
 - it moves potions, arrows and scrolls the pet picked up into the bag;
-- it sells junk at the NPC it visits (plain gear that would never beat the worn piece; never quest items,
-  elixirs, stones, blue or rare gear, ammo, potions or scrolls) - "Sold N items for G gold";
+- it sells junk at the NPC it visits (plain and blue gear that would never beat the worn piece; seal gear
+  only once it is outgrown: of a lower degree than the worn piece, or never wearable; never quest items,
+  elixirs or stones; buff scrolls above 20 of one kind, weak potions and pills when stronger ones are held,
+  arrows above 5,000) - "Sold N items for G gold";
+- stored Sun pieces are taken out and worn once the level allows them ("wear stored gear": a new weapon,
+  three or more pieces, or any piece while in town); what comes off goes into the storage;
 - once per character level it visits the Blacksmith and the Protector Trader and buys the upgrades the
   character can wear now, weapon first, keeping 25% of the gold plus 20,000 ("Bought and equipped X").
 
+When the player wants armour from drops only, `sro_build action=set shopGear=false` stops the shop buys
+(`shopGear=true` turns them on again).
+
 So use the steps below by hand only for what the runtime does not do: a class switch, a build change, or a
 buy the player asked for.
+
+## Seal of Sun from the Magic POP (owner's rule)
+
+Gear decides how fast you level, so these draws need no question to the player (`sro_gacha`):
+
+- right after a character is created: the full degree-1 set (`degree=1`), before the first hunt;
+- after that, only the weapon, when your level can wear a new degree's: 8 for degree 2, 16 for 3, 24 for 4,
+  32 for 5, 42 for 6, 52 for 7, 64 for 8 (its odds are a tenth). `degree=N` draws the weapon alone from
+  degree 2. Come to town, draw it, go back to the farm.
+
+Armour, shield and jewellery come from better monster drops (and the shop buys below, unless the player
+turned them off). Keep 15 bag slots free before a draw. The tool skips pieces already held. Any other draw
+needs the player's word.
+
+## Gear kept for later levels
+
+For every character the runtime keeps, for each slot, the best plain piece that will beat the worn one once
+its level is reached, and sells the other plain gear (owner, 2026-11-30); do not sell a kept piece by hand.
+A town trip with a tight bag puts the kept pieces still waiting for their level into the storage, and the
+runtime takes stored gear out again once the level allows it ("wear stored gear"). It wears bag and pet-bag
+gear when its level comes.
 
 ## Compare
 

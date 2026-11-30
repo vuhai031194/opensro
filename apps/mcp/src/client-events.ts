@@ -19,6 +19,7 @@ import { MODE_GOLD, petLoots } from "./pets";
 import { parseRefusal, refusalMeaning } from "./refusals";
 import { EXP_GAIN_NOTICE, BERSERK_FULL, chatChannelName, monsterRank } from "./client-shared";
 import type { HeadlessClient } from "./client";
+import { newestSequence, type NumberedNotice } from "./notices";
 
 const CHAT_HISTORY_SLACK_MS = 2000;
 // The notice the client shows for a blocked line of attack (0x3010).
@@ -26,6 +27,11 @@ const BLOCKED_LINE_NOTICE = "UIIT_SKILL_USE_FAIL_PATH_INTERRUPTED";
 // "Cannot find target" (native notice 259): the target is not there for
 // the server any more.
 const INVALID_TARGET_NOTICE = "UIIT_MSG_STRGERR_INVALID_TARGET";
+// The pick-up pet was refused an item, its bag full (pickup result 0xB4).
+const PET_BAG_FULL_NOTICE = "UIIT_MSG_COSPETERR_CANT_PICKITEM1";
+const NOTICE_REPEAT_MS = 60000;
+const NORMAL_KILLS_KEPT = 60;
+const saidNotices = new WeakMap<object, Map<string, number>>();
 const GAIN_NOTICE_KEYS: ReadonlySet<string> = new Set( [ EXP_GAIN_NOTICE, "UIIT_MSG_STATE_GET_SKILL_EXP" ] );
 const GAIN_NATIVE_TYPE = 1;
 // The unique announcements' keys (unique-notices.ts uniqueNotice).
@@ -55,6 +61,27 @@ function gainNotice( notice: unknown ): boolean {
 	if ( !notice || typeof notice !== "object" ) return false;
 	const n = notice as { key?: unknown; nativeType?: unknown; };
 	return n.nativeType === GAIN_NATIVE_TYPE || (typeof n.key === "string" && GAIN_NOTICE_KEYS.has( n.key ));
+}
+
+/*
+================
+justSaid
+
+Whether these notice words were told within NOTICE_REPEAT_MS. A full pet
+bag was refused again at every change of the character's bag, and its line,
+every 2 to 6 s, pushed the rest out of the event log (play, 2026-11-30).
+================
+*/
+function justSaid( client: object, words: string, now: number ): boolean {
+	const rows = saidNotices.get( client ) ?? new Map<string, number>();
+	saidNotices.set( client, rows );
+	const at = rows.get( words );
+	if ( at !== undefined && now - at < NOTICE_REPEAT_MS ) return true;
+	for ( const [line, told] of rows ) {
+		if ( now - told >= NOTICE_REPEAT_MS ) rows.delete( line );
+	}
+	rows.set( words, now );
+	return false;
 }
 
 /*
@@ -108,6 +135,7 @@ export function applyWorldEvent( this: HeadlessClient, event: WorldEvent ) {
 			this.entities.delete( event.gid );
 			this.hp.delete( event.gid );
 			this.dead.delete( event.gid );
+			this.castsOn?.delete( event.gid );
 			break;
 		case "travel":
 			this.travelRevision = event.travel.revision ?? 0;
@@ -134,7 +162,14 @@ export function applyWorldEvent( this: HeadlessClient, event: WorldEvent ) {
 			this.dead.delete( event.gid );
 			break;
 		case "hp-result":
-			if ( event.fatal ) this.noteDeath( event.gid );
+			{
+				// The key is cast token:target:stage; a cast's stages are one hit.
+				const cast = event.key?.split( ":", 1 )[0];
+				if ( cast && this.castsOn ) {
+					this.castsOn.set( event.gid, (this.castsOn.get( event.gid ) ?? new Set()).add( cast ) );
+				}
+				if ( event.fatal ) this.noteDeath( event.gid );
+			}
 			break;
 		default:
 			break;
@@ -278,14 +313,18 @@ export function detectGameplayEvents( this: HeadlessClient, before: GameplayStat
 		);
 	}
 	this.chatSeen = lines.length;
-	const notices = (after as { notices?: readonly unknown[]; }).notices ?? [];
-	if ( notices.length < this.noticeSeen ) this.noticeSeen = 0;
-	for ( const notice of notices.slice( this.noticeSeen ) ) {
+	// By sequence (notices.ts): the kept list stops growing at 100. A newer
+	// session numbers from the start again.
+	const notices = ((after as { notices?: readonly unknown[]; }).notices ?? []) as readonly NumberedNotice[];
+	if ( newestSequence( notices ) < this.noticeSeen ) this.noticeSeen = 0;
+	for ( const notice of notices.filter( n => n.sequence > this.noticeSeen ) ) {
 		const words = noticeText( notice );
 		// What a kill or a pickup paid (EXP, skill EXP, gold) is a gain:
 		// sro_wait counts those instead of listing them.
-		if ( words ) this.note( gainNotice( notice ) ? "gain" : "notice", words );
 		const key = (notice as { key?: unknown; } | null)?.key;
+		if ( key === PET_BAG_FULL_NOTICE ) this.petBagRefusedAt = Date.now();
+		if ( words && gainNotice( notice ) ) this.note( "gain", words );
+		else if ( words && !justSaid( this, words, Date.now() ) ) this.note( "notice", words );
 		if ( key === EXP_GAIN_NOTICE ) {
 			const value = Number( (notice as { value?: unknown; }).value );
 			if ( Number.isFinite( value ) && value > 0 ) this.expGained += value;
@@ -308,7 +347,7 @@ export function detectGameplayEvents( this: HeadlessClient, before: GameplayStat
 			else if ( UNIQUE_KILLED_NOTICE.test( key ) ) this.note( "unique-killed", words );
 		}
 	}
-	this.noticeSeen = notices.length;
+	this.noticeSeen = newestSequence( notices );
 	// The server's unique status feed (port-only, SRO_UNIQUE_STATUS): a
 	// row that turned alive spawned, one that turned dead was killed.
 	const feedBefore = before?.uniqueStatus?.rows, feedAfter = after.uniqueStatus?.rows;
@@ -357,13 +396,48 @@ export function noteRevival( this: HeadlessClient ) {
 	this.wasDead = dead;
 }
 
+// A strong monster this many levels under the character is no threat, and
+// one sighted is not told again this soon (it leaves and re-enters view).
+const OUTGROWN_BY = 6;
+const SIGHTING_AGAIN_MS = 5 * 60000;
+const sighted = new WeakMap<HeadlessClient, Map<number, number>>();
+
+/*
+================
+worthTelling
+
+Whether a strong monster's appearance is news: it can still hurt a
+character of that level, and it was not told lately. A level-11 archer was
+told of the same level-1 giant five times in two minutes (playtest,
+2026-11-29).
+================
+*/
+export function worthTelling( c: HeadlessClient, entity: EntityState, level: number, now = Date.now() ): boolean {
+	if ( entity.level !== undefined && level - entity.level >= OUTGROWN_BY ) return false;
+	const seen = sighted.get( c ) ?? new Map<number, number>();
+	sighted.set( c, seen );
+	for ( const [gid, at] of seen ) {
+		if ( now - at >= SIGHTING_AGAIN_MS ) seen.delete( gid );
+	}
+	if ( seen.has( entity.gid ) ) return false;
+	seen.set( entity.gid, now );
+	return true;
+}
+
+/*
+================
+noteSpawn
+================
+*/
 export function noteSpawn( this: HeadlessClient, entity: EntityState ) {
 	if ( entity.kind === "player" ) {
 		this.note( "player-near", `Player ${entity.name || "?"} appeared nearby` );
 	} else if ( entity.kind === "monster" ) {
 		const rank = monsterRank( entity.rarity );
 		if ( rank === "unique" ) this.note( "unique-near", `Unique ${this.displayName( entity )} appeared nearby` );
-		else if ( rank && rank !== "champion" ) {
+		else if (
+			rank && rank !== "champion" && worthTelling( this, entity, this.gameplay?.progression?.level ?? 0 )
+		) {
 			this.note(
 				"strong-near",
 				`${rank} ${this.displayName( entity )} (Lv${entity.level ?? "?"}) appeared nearby`
@@ -386,7 +460,14 @@ export function noteDeath( this: HeadlessClient, gid: number ) {
 		if ( entity.level ) {
 			this.killLevelSum += entity.level;
 			this.killsLevelled++;
+			const hits = this.castsOn?.get( gid )?.size;
+			if ( hits && !monsterRank( entity.rarity ) ) {
+				this.normalKills.push( { level: entity.level, hits } );
+				this.normalKillCount++;
+				if ( this.normalKills.length > NORMAL_KILLS_KEPT ) this.normalKills.shift();
+			}
 		}
+		this.castsOn?.delete( gid );
 		this.note( "kill", `${this.displayName( entity )} was killed` );
 	}
 }

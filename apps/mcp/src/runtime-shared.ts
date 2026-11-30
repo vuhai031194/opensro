@@ -38,6 +38,8 @@ export const AMMO_SLOT = 7;
 // Automatic supply trips (rules, reflexes) keep this share of the gold for
 // teleports and repairs; an explicit sro_shop_buy spends as asked.
 export const SUPPLY_KEEP_GOLD = 0.25;
+// The Cold force's Snow Shield lines: they pay damage taken with MP.
+export const SNOW_SHIELD = /^SKILL_CH_COLD_SHIELD_/;
 // The task that walks a hunt to its area (startHunt).
 export const WALK_TASK = "walk to the hunting area";
 
@@ -61,6 +63,19 @@ export interface HuntState {
 	readonly skipped: Set<number>;
 	// Attackers already told ("Attacked by X"), once each.
 	readonly defending: Set<number>;
+	// The last target a control skill was cast at (runtime-control.ts).
+	held?: { readonly gid: number; readonly at: number; };
+	// The target a stall already stepped up to (stallTick).
+	steppedTo?: number;
+	// The strong monster being kited (runtime-escape.ts), the rounds each
+	// one has had with its HP then, and when each monster last struck.
+	kite?: Kite;
+	kites?: Map<number, { readonly rounds: number; readonly hp: number | undefined; }>;
+	struck?: Map<number, number>;
+	// When a kite last held the character (runtime-escape.ts).
+	kitedAt?: number;
+	// When HP fell low and has stayed so (runtime-escape.ts swarmed).
+	lowSince?: number;
 	readonly pickupTries: Map<number, number>;
 	picking: number;
 	pickingSince: number;
@@ -91,6 +106,34 @@ export interface HuntState {
 	patrolAt: WorldPoint | null;
 	patrolStillSince: number;
 	patrolSeenAt: number;
+	// The fight's last sign of progress (stallTick).
+	stall: Stall | null;
+}
+
+// A kite under way: getting clear of one monster.
+export interface Kite {
+	// Begun against a crowd: every attacker counts as the chase.
+	swarm?: boolean;
+	readonly gid: number;
+	readonly since: number;
+	// Left for good: only getting clear of it counts.
+	readonly leaving: boolean;
+	// The last cast or dash, and the last dash or walk order.
+	actAt: number;
+	orderAt: number;
+	// Where the character stood at the last order, and the orders that
+	// moved it nowhere.
+	from: WorldPoint;
+	turned: number;
+}
+
+// Where the hunter stood and the target's HP when either last changed.
+export interface Stall {
+	readonly gid: number;
+	readonly hp: number | undefined;
+	readonly at: WorldPoint;
+	readonly since: number;
+	retried: boolean;
 }
 
 // The client's running counts a farm-spot sample is the difference of.

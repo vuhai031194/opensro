@@ -17,7 +17,7 @@ focus from a disabled element and never returns it.
 import type { UiBridge, UiControl, UiEvent, UiSemantics } from "@/engine/contracts/ui";
 import { controlHitRect, rangePressOnThumb } from "@/engine/foundation/ui/hit-test";
 import { createLayoutKeys } from "@/engine/foundation/ui/layout-keys";
-import { configureCredentialHints } from "./credential-hints";
+import { configureCredentialHints, keepsBrowserMenu } from "./credential-hints";
 import { createDragShield } from "./drag-shield";
 import { createTouchInspection } from "./touch-inspect";
 const INPUT_FONT_PIXELS = 12;
@@ -346,7 +346,9 @@ export function createUiBridge(
 	// The semantic controls overlay the canvas, so canvas context-menu handling
 	// cannot see their RMB gestures. Cover editors, disabled controls, regions
 	// and future controls here without consuming the game's pointer events.
-	root.addEventListener( "contextmenu", event => event.preventDefault(), { signal: lifetime.signal, capture: true } );
+	root.addEventListener( "contextmenu", event => {
+		if ( !keepsBrowserMenu( event.target ) ) event.preventDefault();
+	}, { signal: lifetime.signal, capture: true } );
 	root.addEventListener( "compositionstart", () => {
 		composing = true;
 	}, { signal: lifetime.signal } );

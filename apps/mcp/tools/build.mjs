@@ -29,7 +29,9 @@ const APP_ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ),
 const REPOSITORY_ROOT = path.resolve( APP_ROOT, "..", ".." );
 const CLIENT_SOURCE = path.join( REPOSITORY_ROOT, "apps", "client-next", "src" );
 const SERVER_ROOT = path.join( REPOSITORY_ROOT, "apps", "server" );
-const DIST = path.join( APP_ROOT, "dist" );
+// SRO_MCP_DIST builds elsewhere: a test run must not replace the build another
+// session is playing from.
+const DIST = process.env.SRO_MCP_DIST ?? path.join( APP_ROOT, "dist" );
 const NAVQUERY = process.platform === "win32" ? "sro-navquery.exe" : "sro-navquery";
 const QUESTDUMP = process.platform === "win32" ? "sro-questdump.exe" : "sro-questdump";
 const QUESTS = "quests.json";

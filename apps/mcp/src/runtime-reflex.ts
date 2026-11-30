@@ -25,12 +25,18 @@ const FOLLOW_SLACK = 2;
 // The death reflex (reflexes are the runtime's, owner 2026-11-27): a
 // character that dies while hunting revives in town after a moment and
 // goes back to the hunt, stocking up first. A second death in the window
-// still revives it in town but stops there: dying again in the same area
-// is the model's to rethink (a safer area), not a loop to repeat.
+// revives it in town and takes the hunt to an easier area: waiting there for
+// the model left two characters idle (playtest, 2026-11-30). A third, or a
+// second in a hunt pinned to its place or monsters, stays in town for the
+// model to rethink.
 const DEATH_REVIVE_DELAY_MS = 3000;
 const DEATH_REVIVE_RETRY_MS = 10000;
 const DEATH_WINDOW_MS = 30 * 60000;
-const DEATHS_BEFORE_STOPPING = 2;
+const DEATHS_BEFORE_EASIER = 2;
+const DEATHS_BEFORE_STOPPING = 3;
+// No revival where the character fell with a live monster this near: it
+// died again seconds after standing up among them (playtest, 2026-11-30).
+const CORPSE_CLEAR = 20;
 // The rebirth command's town choice (the in-place one is 2).
 const REBIRTH_IN_TOWN = 1;
 const REBIRTH_IN_PLACE = 2;
@@ -47,17 +53,22 @@ const FOLLOW_GAP_MS = 1200;
 deathReflex
 
 A death in the middle of a hunt. Unless the playbook revives on its
-own (a revive rule), the character revives in town and goes back; the
-second death in DEATH_WINDOW_MS revives it but stays in town and asks
-the model for a safer plan.
+own (a revive rule), the character revives and goes back; the second death
+in DEATH_WINDOW_MS moves the hunt to an easier area, and the third stays in
+town and asks the model for a safer plan.
 ================
 */
 export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	const now = Date.now();
+	// A death lifts what was held against the skills: the refusal may have
+	// come with it, before the client knew the character was dead.
+	this.bench.forget( "skill:" );
 	this.deathTimes = [ ...this.deathTimes.filter( t => now - t < DEATH_WINDOW_MS ), now ];
 	if ( this.rules.some( r => r.enabled !== false && r.do.action === "revive" ) ) return;
 	const area = `(${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})`;
-	if ( this.deathTimes.length >= DEATHS_BEFORE_STOPPING ) {
+	const again = this.deathTimes.length >= DEATHS_BEFORE_EASIER;
+	const pinned = !!plan.stay || !!plan.targets?.length;
+	if ( this.deathTimes.length >= DEATHS_BEFORE_STOPPING || again && pinned ) {
 		this.recovery = { plan: null, diedAt: now, askedAt: 0 };
 		this.client.note(
 			"hunt-stopped",
@@ -67,11 +78,26 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 		);
 		return;
 	}
-	this.recovery = { plan, diedAt: now, askedAt: 0 };
+	this.recovery = { plan, diedAt: now, askedAt: 0, easier: again };
 	this.client.note(
 		"task",
-		`Died hunting around ${area}: reviving in town, then stocking up and going back (sro_hunt_stop cancels)`
+		again ?
+			`Died again hunting around ${area}: reviving in town, then hunting an easier area (sro_hunt_stop cancels)` :
+			`Died hunting around ${area}: reviving, then stocking up and going back (sro_hunt_stop cancels)`
 	);
+}
+
+/*
+================
+crowdedCorpse
+
+Whether a live monster stands where the character fell.
+================
+*/
+function crowdedCorpse( rt: Runtime ): boolean {
+	const here = rt.client.localPosition()?.point;
+	return !!here &&
+		rt.client.tracked().some( e => e.kind === "monster" && e.hp !== 0 && distance( here, e.pos ) <= CORPSE_CLEAR );
 }
 
 /*
@@ -89,9 +115,10 @@ export function recoveryTick( this: Runtime ) {
 	if ( c.isDead() ) {
 		if ( now - r.diedAt < DEATH_REVIVE_DELAY_MS ) return;
 		// A death on the way back to a hunt revives where it fell when it
-		// can (a scroll refunds EXP too); a second death goes to town.
+		// can (a scroll refunds EXP too) and nothing waits there; a second
+		// death goes to town.
 		if ( r.scrollAt === undefined && r.plan ) {
-			r.scrollAt = this.resurrectInPlace() ? now : 0;
+			r.scrollAt = !r.easier && !crowdedCorpse( this ) && this.resurrectInPlace() ? now : 0;
 			if ( r.scrollAt ) return;
 		}
 		if ( r.scrollAt && now - r.scrollAt < RESURRECT_WAIT_MS ) return;
@@ -100,7 +127,14 @@ export function recoveryTick( this: Runtime ) {
 	}
 	if ( !c.travelState().settled || !c.localPosition() ) return;
 	this.recovery = null;
-	if ( r.plan && !this.task ) this.startHunt( r.plan );
+	if ( !r.plan || this.task ) return;
+	if ( !r.easier ) {
+		this.startHunt( r.plan );
+		return;
+	}
+	this.watch.reason = "character died";
+	this.watch.wanted = true;
+	void this.moveOn( r.plan, true );
 }
 
 /*

@@ -17,7 +17,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HeadlessClient } from "../src/client";
 import { loadNames } from "../src/names";
-import { fitsBody, junkNow, petSupplies, sellJunk, storeNow, takeFromPet, unloadPet } from "../src/outfit";
+import { repairAll } from "../src/actions";
+import { fitsBody, junkNow, keptGear, petSupplies, sellJunk, storeNow, takeFromPet, unloadPet } from "../src/outfit";
 import { PICKUP_BAND } from "../src/pets";
 
 // typeFlags of plain rows: an expendable (not equipment) and a weapon.
@@ -193,4 +194,121 @@ test("A town sale takes the pet's junk too, each piece through the bag", async (
 	assert.deepEqual( commands.map( c => c.kind ), [ "shop-sell", "cos-transfer", "shop-sell" ] );
 	assert.deepEqual( pet.inventory.map( i => i.codename ), [ "ITEM_ETC_HP_POTION_01" ] );
 	assert.deepEqual( gameplay.inventory, [] );
+});
+
+test("Gear the character never wears is junk with its stats unread; the rest is said why", () => {
+	// Play, 2026-11-29: a repair sold nothing past European pieces and a glaive in an archer's bag.
+	const gear = ( slot: number, codename: string, kind: number ) =>
+		row( slot, codename, 1, 0x2c | (6 << 7) | (kind << 11) );
+	const bag = [
+		gear( 13, "ITEM_EU_TSWORD_06_C", 8 ),
+		gear( 14, "ITEM_CH_TBLADE_07_A", 5 ),
+		gear( 15, "ITEM_CH_BOW_06_A", 6 )
+	];
+	loadPrices( bag.map( i => i.codename ) );
+	const client = {
+		gameplay: { inventory: bag, progression: { level: 55, masteries: [] }, guide: { country: 0 }, localSex: 1 }
+	} as unknown as HeadlessClient;
+	const build = { key: "pacheon", masteries: [], stats: "int" } as unknown as Parameters<typeof junkNow>[1];
+	assert.deepEqual( junkNow( client, build, false ).map( j => j.item.slot ), [ 13, 14 ] );
+	assert.match( keptGear( client, build ).join(), /its stats are not read/ );
+});
+
+test("A sale that finds no shop says so", async () => {
+	const bag = [ row( 13, "ITEM_ETC_ARCHEMY_MATERIAL_CH_TIGER1", 1 ) ];
+	loadPrices( bag.map( i => i.codename ) );
+	const client = {
+		gameplay: { inventory: bag, progression: { level: 20, masteries: [] } },
+		command: () => 0,
+		sleepUntil: async ( p: () => boolean ) => p()
+	} as unknown as HeadlessClient;
+	assert.deepEqual( await sellJunk( client, undefined, false ), {
+		count: 0,
+		gold: 0,
+		refused: "the shop is not open"
+	} );
+});
+
+test("A sale the shop does not answer is tried again with the shop reopened", async () => {
+	const bag = [ row( 13, "ITEM_ETC_ARCHEMY_MATERIAL_CH_TIGER1", 1 ) ];
+	loadPrices( bag.map( i => i.codename ) );
+	let opened = 0;
+	const gameplay = {
+		inventory: bag,
+		progression: { level: 20, masteries: [], gold: "0" },
+		target: 9,
+		shop: { npc: 9, offers: [ {} ] } as { npc: number; offers: unknown[]; error?: string; }
+	};
+	const client = {
+		gameplay,
+		command( command: { kind: string; } ) {
+			if ( command.kind === "shop-open" ) opened++;
+			if ( command.kind === "shop-sell" && opened ) {
+				gameplay.inventory = [];
+				gameplay.progression.gold = "10";
+			}
+			return 0;
+		},
+		sleepUntil: async ( p: () => boolean ) => p()
+	} as unknown as HeadlessClient;
+	assert.deepEqual( await sellJunk( client, undefined, false ), { count: 1, gold: 10 } );
+	assert.equal( opened, 1 );
+});
+
+test("A repair the shop drops is sent once more", async () => {
+	const worn = { slot: 6, quantity: 1, durability: 40, tooltip: { fields: { maxDurability: 50 } } };
+	const gameplay = {
+		inventory: [ worn ],
+		progression: { gold: "1000" },
+		target: 9,
+		targetCapabilities: 0x8,
+		shop: { npc: 9, offers: [ {} ] }
+	};
+	let sent = 0;
+	const client = {
+		gameplay,
+		command( command: { kind: string; } ) {
+			if ( command.kind === "shop-repair" && ++sent === 2 ) {
+				worn.durability = 50;
+				gameplay.progression.gold = "900";
+			}
+			return 0;
+		},
+		sleepUntil: async ( p: () => boolean ) => p()
+	} as unknown as HeadlessClient;
+	assert.equal( await repairAll( client ), 100 );
+	assert.equal( sent, 2 );
+});
+
+test("A refused sale that left no merchant selected selects it again", async () => {
+	const bag = [ row( 13, "ITEM_ETC_ARCHEMY_MATERIAL_CH_TIGER1", 1 ) ];
+	loadPrices( bag.map( i => i.codename ) );
+	const here = { x: 0, y: 0, dungeon: false };
+	const gameplay = {
+		inventory: bag,
+		progression: { level: 20, masteries: [], gold: "0" },
+		target: 9,
+		targetCapabilities: 0x1,
+		shop: { npc: 9, offers: [ {} ] }
+	};
+	let selected = 0;
+	const client = {
+		gameplay,
+		tracked: () => [ { gid: 9, kind: "npc", name: "Smith", search: "smith", pos: here } ],
+		localPosition: () => ({ point: here, height: 0 }),
+		isDead: () => false,
+		note: () => 0,
+		command( command: { kind: string; } ) {
+			if ( command.kind === "select" ) selected++, gameplay.target = 9;
+			else if ( command.kind === "shop-sell" && !selected ) gameplay.target = 0;
+			else if ( command.kind === "shop-sell" ) {
+				gameplay.inventory = [];
+				gameplay.progression.gold = "10";
+			}
+			return 0;
+		},
+		sleepUntil: async ( p: () => boolean ) => p()
+	} as unknown as HeadlessClient;
+	assert.deepEqual( await sellJunk( client, undefined, false ), { count: 1, gold: 10 } );
+	assert.equal( selected, 1 );
 });

@@ -7,6 +7,10 @@ The sources import without extensions (as the client does), so the tests
 are bundled with esbuild into the app's ignored temp/ first instead of
 type-stripped. They need no game server and no game data.
 
+SRO_TEST_CONCURRENCY=1 runs one test file at a time: node starts a process
+a core otherwise, and beside live AI players that ran the machine out of
+memory (2026-11-29).
+
 ===========================================================================
 */
 import { build } from "esbuild";
@@ -31,8 +35,10 @@ await build( {
 	packages: "external",
 	logLevel: "warning"
 } );
+const atOnce = process.env.SRO_TEST_CONCURRENCY;
 const result = spawnSync( process.execPath, [
 	"--test",
+	...(atOnce ? [ `--test-concurrency=${Number( atOnce )}` ] : []),
 	...tests.map( f => path.join( TEST_OUT, f.replace( /\.ts$/, ".mjs" ) ) )
 ], {
 	stdio: "inherit"

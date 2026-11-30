@@ -20,8 +20,11 @@ import { distance, type WorldPoint } from "./geo";
 import { codenameForRef } from "./names";
 
 export const REVERSE_SCROLL = "ITEM_MALL_REVERSE_RETURN_SCROLL";
-// The recall point must lie this close to where the hunt goes back to.
+// A recall point this close to where the hunt goes back to is taken; a
+// farther one, up to NEAR_ENOUGH, when it saves at least half the walk (a
+// recall 264 away left a seven-minute walk from town, play 2026-11-29).
 const NEAR_TARGET = 200;
+const NEAR_ENOUGH = 600;
 // A walk shorter than this is not worth a scroll.
 const WORTH_FROM = 300;
 const CHOICE_WAIT_MS = 3000;
@@ -39,6 +42,25 @@ export function noteRecall( c: HeadlessClient, point: WorldPoint ) {
 // back to the farm (playtest, 2026-11-28).
 export function lastRecall( c: HeadlessClient ): WorldPoint | undefined {
 	return recalls.get( c )?.point;
+}
+
+// The point last written to the playbook.
+const written = new WeakMap<HeadlessClient, WorldPoint>();
+
+/*
+================
+recallMoved
+
+Whether the recall point changed since the last time this was asked: the
+playbook is written then. A point noted just before a disconnect was lost
+and the next session walked back (play, 2026-11-29).
+================
+*/
+export function recallMoved( c: HeadlessClient ): boolean {
+	const point = lastRecall( c );
+	if ( !point || written.get( c ) === point ) return false;
+	written.set( c, point );
+	return true;
 }
 
 export function restoreRecall( c: HeadlessClient, point: WorldPoint ) {
@@ -63,8 +85,9 @@ function bagScroll( c: HeadlessClient ) {
 reverseToSpot
 
 Read a reverse return to the last recall point when a return scroll read
-since `since` left it near target and the walk would be long. True when the
-character arrived near target; false leaves the walk to the caller.
+since `since` left it near target, or much nearer than the character is, and
+the walk would be long. True when the character arrived there; false leaves
+the walk to the caller.
 ================
 */
 export async function reverseToSpot(
@@ -75,7 +98,8 @@ export async function reverseToSpot(
 	const recall = recalls.get( c ), here = c.localPosition()?.point;
 	const goal = { ...target, dungeon: false };
 	if ( !recall || recall.at < since || !here || c.isDead() ) return false;
-	if ( distance( recall.point, goal ) > NEAR_TARGET || distance( here, goal ) < WORTH_FROM ) return false;
+	const off = distance( recall.point, goal ), walk = distance( here, goal );
+	if ( walk < WORTH_FROM || off > NEAR_TARGET && (off > NEAR_ENOUGH || off > walk / 2) ) return false;
 	const premium = premiumReverses( c ) > 0, scroll = bagScroll( c );
 	if ( !premium && !scroll ) return false;
 	const before = c.travelState().revision, seq = c.lastEventSeq();
@@ -96,5 +120,5 @@ export async function reverseToSpot(
 		ARRIVE_WAIT_MS
 	);
 	const at = c.localPosition()?.point;
-	return !c.isDead() && !refused() && !!at && distance( at, goal ) < WORTH_FROM;
+	return !c.isDead() && !refused() && !!at && distance( at, goal ) <= Math.max( WORTH_FROM, off + NEAR_TARGET );
 }

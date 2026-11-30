@@ -45,7 +45,8 @@ hunt by hand (a long walk with no fight is normal).
    potion the bag no longer holds only fails ("no Vạn Linh Dược (nhỏ) in the bag"; that one is a Universal
    Pill, which cures bad states and does not heal). A drink rule you keep names `hp-potion` or `mp-potion`.
 3. `sro_notes` - read the lessons from earlier sessions (stuck spots, good areas, dangers) and use them.
-4. `sro_pet` - if a pick-up pet exists but is not out, summon it (see sro-pet). While it is out with pickup
+4. `sro_pet` - if a pick-up pet exists but is not out, summon it; with none, buy one before the first hunt
+   without waiting to be asked (see sro-pet). While it is out with pickup
    on, the hunt leaves the drops it collects (gold included, when its mode takes gold) to the pet by itself,
    so the character never walks after loot; keep pickup on (`sro_pet`) and the pet out.
 5. Silk (sro-mall), every session before the first hunt, without waiting to be asked (in the player's
@@ -144,6 +145,18 @@ potions or arrows:
 - Do not poll `sro_status` in a loop; `sro_wait` already returns a status.
 - Average at most 2 tool calls a minute while a hunt runs.
 
+## Never leave the character standing
+
+A character that neither fights nor walks has a problem; find it and fix it at once (owner, 2026-11-28).
+
+- Act in the same turn on `Behaviour: idle` while a hunt is planned, and on `hunt-stopped`, `task-failed`
+  or `stuck` (sro-recovery). Nothing restarts a stopped hunt: one stood idle for four hours.
+- Before you end a turn, check that the status shows a hunt or a task running. If it does not, start one or
+  tell the player plainly that the character is idle and why. Never report it as hunting from an older
+  status.
+- The runtime handles the short stalls itself: a target no shot reaches is left after a few seconds ("No
+  damage on X"), a patrol that cannot move walks back, and one stuck twice moves the hunt.
+
 ## The player's window
 
 - `Played:` in the status says where the character is played. While the AI plays in the player's window
@@ -157,7 +170,10 @@ potions or arrows:
   itself after about 15 s, trying again while a restarting server refuses; only when it says it could
   not sign back in, call `sro_connect`). Take the character back only when the player says so
   (`sro_connect take_back=true`; without it `sro_connect` refuses while their window holds the character).
-- `sro_copilot` gives the pairing code if the player asks how to watch.
+- `sro_copilot` gives the pairing code if the player asks how to watch. The window pairs only with an AI on
+  the same computer. Before pairing, check that the window is signed in to the account and character the
+  player named: a saved sign-in may open another one. Never type the player's password; they sign in
+  themselves.
 - With a character's control key (`sro_connect` says "with the character's control key") there is no pairing
   and no window to lose: people watch with the view code, and the owner may join with their own sign-in and
   use every panel. A `control` event "The owner took the controls" means wait with `sro_wait`; "handed the

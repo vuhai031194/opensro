@@ -8,9 +8,11 @@ travel.test.ts - journeys over a ferry
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Walk } from "../src/areas";
-import { distance, type WorldPoint } from "../src/geo";
+import { distance, type WorldPoint, fromWorld, toWorld } from "../src/geo";
 import type { TeleportData, TeleportLink, TeleportPoint } from "../src/teleports";
-import { Journeys } from "../src/travel";
+import { nearestPlace, placePoints } from "../src/actions";
+import { places } from "../src/names";
+import { Journeys, takeLink } from "../src/travel";
 
 const at = ( x: number, y: number ): WorldPoint => ({ x, y, dungeon: false });
 
@@ -67,4 +69,105 @@ test("A goal on this bank is walked; nothing reaches a goal the fee or level bar
 test("Without a route service the journey is unknown", async () => {
 	const journeys = new Journeys( { length: async () => undefined }, () => DATA );
 	assert.equal( await journeys.plan( at( 0, 0 ), at( 300, 0 ), RICH ), undefined );
+});
+
+test("A teleport that lands counts, even when the travel revision reads unchanged", async () => {
+	// Play, 2026-11-28: in the player's window the link re-joined across the gate, the character stood at the
+	// far end, and the walk failed with "the teleport was refused (no answer: the link may not be live)".
+	const [, from] = point( 1, 600, 400 ), [, to] = point( 2, 600, 700 );
+	let here = at( 600, 400 );
+	const gate = { gid: 7, kind: "gate", name: "Ferry", raw: { refObjId: from.ref } };
+	const gameplay = {
+		target: 0,
+		targetPending: false,
+		targetCapabilities: undefined as number | undefined,
+		notices: []
+	};
+	const client = {
+		gameplay,
+		tracked: () => [ gate ],
+		localPosition: () => ({ point: here, height: 0 }),
+		localGid: () => 1,
+		inWorld: () => true,
+		travelState: () => ({ revision: 3, settled: true }),
+		command( command: { kind: string; } ) {
+			if ( command.kind === "select" ) Object.assign( gameplay, { target: 7, targetCapabilities: 0x80 } );
+			if ( command.kind === "travel-gate" ) here = to.arrival;
+		},
+		sleepUntil: async ( predicate: () => boolean ) => predicate()
+	};
+	const taken = await takeLink( client as never, null, { link: link( 1, 2 ), from, to }, 1000 );
+	assert.deepEqual( taken, { arrived: true } );
+});
+
+test("A teleport out of sight from beside it is looked for a few steps around", async () => {
+	// Play, 2026-11-29: from the arrival spot at Donwhang the gate was not tracked until a step north.
+	const [, from] = point( 1, 600, 400 ), [, to] = point( 2, 600, 700 );
+	let here = at( 600, 400 ), stepped = false;
+	const gate = { gid: 7, kind: "gate", name: "Gate", raw: { refObjId: from.ref } };
+	const gameplay = {
+		target: 0,
+		targetPending: false,
+		targetCapabilities: undefined as number | undefined,
+		notices: []
+	};
+	const client = {
+		gameplay,
+		tracked: () => stepped ? [ gate ] : [],
+		localPosition: () => ({ point: here, height: 0, wire: fromWorld( here.x, here.y, 0 ) }),
+		localGid: () => 1,
+		inWorld: () => true,
+		isDead: () => false,
+		travelState: () => ({ revision: 3, settled: true }),
+		command( command: { kind: string; } ) {
+			if ( command.kind === "select" ) Object.assign( gameplay, { target: 7, targetCapabilities: 0x80 } );
+			else if ( command.kind === "travel-gate" ) here = to.arrival;
+			else stepped = true;
+			return 1;
+		},
+		sleepUntil: async ( predicate: () => boolean ) => predicate()
+	};
+	const taken = await takeLink( client as never, null, { link: link( 1, 2 ), from, to }, 1000 );
+	assert.deepEqual( taken, { arrived: true } );
+	assert.equal( stepped, true );
+});
+
+test("A teleport with more to walk than the straight line is not asked about first", async () => {
+	// Play, 2026-11-29: a walk from a farm to its own town's smith asked first how to reach far gates.
+	const asked: string[] = [];
+	const journeys = new Journeys( {
+		length: async ( a, b ) => (asked.push( `${a.x},${a.y}>${b.x},${b.y}` ), 700)
+	}, () => ({
+		points: new Map( [ point( 1, 5000, 0 ), point( 2, 600, 50 ) ] ),
+		links: [ link( 1, 2 ) ]
+	}) );
+	assert.deepEqual( await journeys.plan( at( 0, 0 ), at( 600, 0 ), RICH ), { walk: 700 } );
+	assert.deepEqual( asked, [ "0,0>600,0" ] );
+});
+
+test("Every town's potion seller and smith answer to the role's name", () => {
+	// Play, 2026-11-29: Hotan's seller is "Potion Merchant Manina", and the errand paid a gate to Donwhang.
+	const town = ( codename: string, name: string, regionId: number ) => ({
+		codename,
+		name,
+		search: `${name} ${codename}`.toLowerCase(),
+		regionId,
+		x: 960,
+		z: 960
+	});
+	const before = places.length;
+	places.push(
+		town( "NPC_WC_POTION", "Herbalist Bori", 26265 ),
+		town( "NPC_KT_POTION", "Potion Merchant Manina", 23687 ),
+		town( "NPC_CA_SMITH", "Weapon Trader Tricia", 27499 )
+	);
+	try {
+		const hotan = toWorld( 23687, 960, 960 );
+		const client = { localPosition: () => ({ point: hotan, height: 0 }) } as never;
+		assert.equal( nearestPlace( client, "Herbalist" )?.name, "Potion Merchant Manina" );
+		assert.equal( nearestPlace( client, "Blacksmith" )?.name, "Weapon Trader Tricia" );
+		assert.equal( placePoints( "Herbalist" ).length, 2 );
+	} finally {
+		places.length = before;
+	}
 });

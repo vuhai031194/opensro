@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { HeadlessClient } from "../src/client";
 import { fromWorld, toWorld, type WirePose } from "../src/geo";
-import { walkTo, type NavQuery } from "../src/nav";
+import { walkTo, type NavQuery, newGround } from "../src/nav";
 import { ChatGuard } from "../src/policy";
 import { Runtime, type HuntPlan } from "../src/runtime";
 
@@ -265,6 +265,7 @@ test("A hunt casts the learned level of a skill's line and never presses a skill
 		simTimeMs: 0,
 		lastEventSeq: () => 0,
 		note: () => 0,
+		isDead: () => false,
 		localVitals: () => ({ mp: 100 }),
 		command: ( c: { skillId?: number; } ) => (c.skillId && sent.push( c.skillId ), 1)
 	};
@@ -330,4 +331,31 @@ test("A spot beside an NPC is taken on the walker's side", async () => {
 	const result = await walkTo( client, nav, { x: 6613, y: 1103 }, 30000 );
 	assert.equal( result.arrived, true, result.note ?? "arrived" );
 	assert.ok( result.at.y > 1104, "north of the NPC, where it came from: " + result.at.y.toFixed( 1 ) );
+});
+
+test("A spot with no route is stepped off, then the walk goes on", async () => {
+	const { client, clicks } = scriptedMover( { x: 6300, y: 1140 } );
+	let asked = 0;
+	const nav = {
+		available: () => true,
+		async ask( request: { op: string; to?: { region: number; x: number; y: number; z: number; }; } ) {
+			if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
+			if ( asked++ === 0 ) return { id: 0, ok: false, status: "blocked" };
+			return { id: 0, ok: true, status: "ready", points: [ request.to ] };
+		}
+	} as unknown as NavQuery;
+	const result = await walkTo( client, nav, { x: 6270, y: 1140 }, 30000 );
+	assert.equal( result.arrived, true );
+	assert.equal( asked, 2 );
+	assert.ok( clicks() >= 2, "one click off the spot, then the walk" );
+});
+
+test("A walk to and fro finds no new ground; one that goes on does", () => {
+	// Play, 2026-11-29: out of Hotan a walk went to and fro for five minutes.
+	const ground = { seen: new Set<string>(), at: 0 };
+	newGround( ground, { x: 58, y: 21 }, 1000 );
+	newGround( ground, { x: 15, y: 132 }, 20000 );
+	assert.equal( newGround( ground, { x: 58, y: 21 }, 90000 ), 20000 );
+	assert.equal( newGround( ground, { x: 15, y: 132 }, 150000 ), 20000 );
+	assert.equal( newGround( ground, { x: -205, y: 0 }, 160000 ), 160000 );
 });

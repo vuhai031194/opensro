@@ -1,0 +1,73 @@
+/*
+===========================================================================
+
+stride.test.ts - long routes planned a stride at a time (nav-stride.ts) and
+the teleport that lands far from a far goal (travel.ts)
+
+===========================================================================
+*/
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Walk } from "../src/areas";
+import { distance, fromWorld, toWorld, type WorldPoint } from "../src/geo";
+import type { NavAnswer, NavPose } from "../src/nav";
+import { measureByStrides, strideToward } from "../src/nav-stride";
+import type { TeleportData, TeleportPoint } from "../src/teleports";
+import { Journeys } from "../src/travel";
+
+const at = ( x: number, y: number ): WorldPoint => ({ x, y, dungeon: false });
+const pose = ( p: WorldPoint ): NavPose => {
+	const w = fromWorld( p.x, p.y, 0 );
+	return { region: w.regionId, x: w.x, y: 0, z: w.z };
+};
+
+// A planner that gives up on anything over 1,200 units, as the real one
+// does on long ways; blocked(point) are spots it cannot reach.
+function planner( blocked: ( p: WorldPoint ) => boolean = () => false ) {
+	return {
+		ask: async ( request: Record<string, unknown> ): Promise<NavAnswer> => {
+			if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
+			const from = request.from as NavPose, to = request.to as NavPose;
+			const a = toWorld( from.region, from.x, from.z ), b = toWorld( to.region, to.x, to.z );
+			if ( blocked( b ) || distance( a, b ) > 1200 ) {
+				return { id: 0, ok: false, status: "search-exhausted" };
+			}
+			return { id: 0, ok: true, status: "ready", points: [ to ] };
+		}
+	};
+}
+
+test("A walk too long to plan whole is measured a stride at a time", async () => {
+	const from = at( 6000, 1000 ), goal = at( 3500, 1000 );
+	const length = await measureByStrides( planner(), pose( from ), from, pose( goal ), goal );
+	assert.ok( length !== null && Math.abs( length - 2500 ) < 20, String( length ) );
+});
+
+test("A stride turns aside when straight on has no route; none at all is no walk", async () => {
+	const from = at( 6000, 1000 ), goal = at( 3500, 1000 );
+	const wall = ( p: WorldPoint ) => Math.abs( p.y - 1000 ) < 1;
+	const stride = await strideToward( planner( wall ), pose( from ), from, goal );
+	assert.ok( stride && Math.abs( stride.end.y - 1000 ) > 100 );
+	assert.equal( await measureByStrides( planner( () => true ), pose( from ), from, pose( goal ), goal ), null );
+});
+
+test("A far goal is reached by a gate that still lands far from it", async () => {
+	// Jangan's gate to Donwhang lands 2,030 units from a level-35 field.
+	const point = ( id: number, x: number ): [number, TeleportPoint] => [
+		id,
+		{ id, codename: `G${id}`, ref: id, zoneSymbol: `G${id}`, arrival: at( x, 1000 ) }
+	];
+	const data: TeleportData = {
+		points: new Map( [ point( 1, 6400 ), point( 2, 3500 ) ] ),
+		links: [ { source: 1, target: 2, fee: 5000, noTransport: false } ]
+	};
+	const walks = {
+		length: async ( a: WorldPoint, b: WorldPoint ): Promise<Walk> =>
+			distance( a, b ) > 2600 ? null : distance( a, b )
+	};
+	const found = await new Journeys( walks, () => data ).plan( at( 6400, 1000 ), at( 1500, 1000 ), {
+		level: 35,
+		gold: 100000
+	} );
+	assert.equal( found?.via?.link.target, 2 );
+});

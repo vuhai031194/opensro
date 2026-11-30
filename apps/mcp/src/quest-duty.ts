@@ -45,6 +45,10 @@ export const AUTO_MAX = 3;
 const MIN_DROP_CHANCE = 20;
 // Monsters at most this far above the character.
 const LEVEL_ABOVE = 1;
+// The hunt is not moved to, or held at, monsters further below the character
+// than this: their EXP is not worth the walk (playtest, 2026-11-29: a
+// level-20 archer walked back to level-1 monsters for a 20% drop).
+const FARM_BELOW = 6;
 // Quests more than this many levels below the character pay too little.
 const LEVEL_BELOW = 8;
 // The farthest NPC or spawn a new quest may need.
@@ -65,7 +69,9 @@ const TAKE_EVERY_MS = 20 * 60000;
 // reached, this long.
 const REFUSED_MS = 30 * 60000;
 const UNREACHED_MS = 5 * 60000;
-// A quest no walk reaches is left alone this long.
+// A quest no walk reaches is left alone this long; so is one whose NPC was
+// not reached this many times.
+const UNREACHED_TRIES = 2;
 const NO_ROUTE_MS = 2 * 60 * 60000;
 // Replans while a plan keeps naming unreachable places.
 const REACH_ROUNDS = 3;
@@ -136,17 +142,18 @@ export function effort( q: QuestDef ): number {
 	}, 0 );
 }
 
-// Spawn points of the quest's monsters that are within the character's reach.
-function spawnPoints( facts: QuestFacts, q: QuestDef, level: number ): WorldPoint[] {
+// Spawn points of the quest's monsters that are within the character's reach,
+// none under level least.
+function spawnPoints( facts: QuestFacts, q: QuestDef, level: number, least = 0 ): WorldPoint[] {
 	const refs = new Set(
 		questMonsters( q ).map( facts.refForCodename ).filter( ( r ): r is number => r !== undefined )
 	);
-	return facts.atlas.filter( e => refs.has( e.refObjId ) && e.level <= level + LEVEL_ABOVE )
+	return facts.atlas.filter( e => refs.has( e.refObjId ) && e.level >= least && e.level <= level + LEVEL_ABOVE )
 		.flatMap( e => e.points.map( p => toWorld( p.regionId, p.x, p.z ) ) );
 }
 
-function covers( facts: QuestFacts, q: QuestDef, level: number, center: WorldPoint ): boolean {
-	return spawnPoints( facts, q, level ).some( p => distance( p, center ) <= AREA_RADIUS );
+function covers( facts: QuestFacts, q: QuestDef, level: number, center: WorldPoint, least = 0 ): boolean {
+	return spawnPoints( facts, q, level, least ).some( p => distance( p, center ) <= AREA_RADIUS );
 }
 
 /*
@@ -157,8 +164,14 @@ The nearest spawn of the quest's monsters the character can fight,
 centred on the spawn points around it.
 ================
 */
-export function questArea( facts: QuestFacts, q: QuestDef, level: number, from: WorldPoint ): WorldPoint | undefined {
-	const points = spawnPoints( facts, q, level );
+export function questArea(
+	facts: QuestFacts,
+	q: QuestDef,
+	level: number,
+	from: WorldPoint,
+	least = 0
+): WorldPoint | undefined {
+	const points = spawnPoints( facts, q, level, least );
 	let seed: WorldPoint | undefined;
 	for ( const p of points ) {
 		if ( !seed || distance( from, p ) < distance( from, seed ) ) seed = p;
@@ -281,9 +294,10 @@ export function questPlan( w: QuestWorld, mayTake: boolean ): QuestPlan {
 	const next = [ ...running, ...take.filter( hunting ) ];
 	const movable = next.filter( movesHunt );
 	let area: QuestPlan["area"];
-	if ( !next.some( q => covers( w.facts, q, w.who.level, w.center ) ) ) {
+	const least = w.who.level - FARM_BELOW;
+	if ( !next.some( q => covers( w.facts, q, w.who.level, w.center, least ) ) ) {
 		for ( const q of movable ) {
-			const at = questArea( w.facts, q, w.who.level, w.from );
+			const at = questArea( w.facts, q, w.who.level, w.from, least );
 			if ( at && (!area || distance( w.from, at ) < distance( w.from, area.center )) ) {
 				area = { center: at, quest: q.codename, id: q.id };
 			}
@@ -388,10 +402,37 @@ export function nextStage( w: QuestWorld, was: QuestRecord, records: readonly Qu
 
 /*
 ================
+unreachedWait
+
+How long a quest waits after its NPC was not reached, by the count of such
+failures: the same four-minute walk to a ferry's ticket seller was walked
+again five minutes later (playtest, 2026-11-30).
+================
+*/
+export function unreachedWait( failures: number ): number {
+	return failures < UNREACHED_TRIES ? UNREACHED_MS : NO_ROUTE_MS;
+}
+
+/*
+================
+questMayMove
+
+Whether the quests may take this hunt elsewhere: not when its place or its
+monsters were chosen.
+================
+*/
+export function questMayMove( plan: { readonly targets: readonly string[]; readonly stay?: boolean; } ): boolean {
+	return !plan.stay && !plan.targets.length;
+}
+
+/*
+================
 questHunt
 
 The running hunt moved to a quest's monsters (every ordinary target), and
-with champions among its ranks when a quest asks for them.
+with champions among its ranks when a quest asks for them. A hunt told to
+stay, or given targets, is never moved: the quests took such a hunt away
+three times in ten minutes (playtest, 2026-11-29).
 ================
 */
 export function questHunt<
@@ -400,11 +441,12 @@ export function questHunt<
 		readonly radius: number;
 		readonly targets: readonly string[];
 		readonly ranks: readonly string[];
+		readonly stay?: boolean;
 	}
 >( plan: P, center: WorldPoint | undefined, champion: boolean ): P {
 	return {
 		...plan,
-		...(center ? { center, radius: AREA_RADIUS, targets: [] } : {}),
+		...(center && questMayMove( plan ) ? { center, radius: AREA_RADIUS, targets: [] } : {}),
 		ranks: champion && !plan.ranks.includes( "champion" ) ? [ ...plan.ranks, "champion" ] : plan.ranks
 	};
 }
@@ -453,6 +495,7 @@ refusals and when new quests were last looked for.
 */
 export class QuestDuty {
 	private readonly refused = new Map<number, number>();
+	private readonly unreached = new Map<number, number>();
 	private takeAt = 0;
 
 	constructor(
@@ -526,7 +569,7 @@ export class QuestDuty {
 		return (this.client.gameplay?.quests ?? []).some( r => {
 			const q = cat.byId.get( r.refId );
 			return !!q && !readyToHandIn( r ) && !talking( facts, q, r ) && movesHunt( q ) &&
-				covers( facts, q, level, center );
+				covers( facts, q, level, center, level - FARM_BELOW );
 		} );
 	}
 
@@ -547,7 +590,9 @@ export class QuestDuty {
 				say( step.text );
 				if ( !step.ok ) this.refused.set( id, Date.now() + REFUSED_MS );
 			} catch ( error ) {
-				this.refused.set( id, Date.now() + UNREACHED_MS );
+				const failed = (this.unreached.get( id ) ?? 0) + 1;
+				this.unreached.set( id, failed );
+				this.refused.set( id, Date.now() + unreachedWait( failed ) );
 				say( error instanceof Error ? error.message : String( error ) );
 			}
 		};

@@ -6,6 +6,9 @@ areas.test.ts - hunting areas by the walk there
 ===========================================================================
 */
 import { test } from "node:test";
+import path from "node:path";
+import os from "node:os";
+import { mkdtempSync } from "node:fs";
 import assert from "node:assert/strict";
 import { areaLevel, betterArea, reachableAreas, Walks } from "../src/areas";
 import { toWorld } from "../src/geo";
@@ -89,4 +92,80 @@ test("A better area is the reachable one with the best walk, not the one left", 
 	assert.equal( behind!.walk, 820 );
 	assert.equal( await betterArea( ATLAS, q, { length: async () => null } ), undefined );
 	assert.equal( await betterArea( ATLAS, q, { length: async () => 3600 } ), undefined, "too long a walk" );
+});
+
+test("a no-walk answer is not kept across a restart", async () => {
+	const file = path.join( mkdtempSync( path.join( os.tmpdir(), "sro-walks-" ) ), "walks.json" );
+	let asked = 0;
+	const nav = {
+		available: () => true,
+		ask: async ( q: { op: string; } ) => {
+			if ( q.op !== "route" ) return { ok: true, height: 0 };
+			asked++;
+			return { ok: false, error: "the search timed out" };
+		}
+	} as unknown as NavQuery;
+	const from = { x: 100, y: 100, dungeon: false }, to = { x: 900, y: 100, dungeon: false };
+	const first = await new Walks( nav, file ).length( from, to );
+	const again = await new Walks( nav, file ).length( from, to );
+	assert.equal( again, first );
+	// "No walk" is asked again after a restart: a slow search reads the same.
+	assert.equal( first, null );
+	assert.equal( again, null );
+	assert.equal( asked, 2 );
+});
+
+test("a walk found is read back from the file", async () => {
+	const file = path.join( mkdtempSync( path.join( os.tmpdir(), "sro-walks-" ) ), "walks.json" );
+	let asked = 0;
+	const nav = {
+		available: () => true,
+		ask: async ( q: { op: string; to?: unknown; } ) => {
+			if ( q.op !== "route" ) return { ok: true, height: 0 };
+			asked++;
+			return { ok: true, points: [ q.to ] };
+		}
+	} as unknown as NavQuery;
+	const from = { x: 100, y: 100, dungeon: false }, to = { x: 900, y: 100, dungeon: false };
+	const first = await new Walks( nav, file ).length( from, to );
+	assert.equal( await new Walks( nav, file ).length( from, to ), first );
+	assert.equal( asked, 1 );
+});
+
+test("a thin group nearer than a dense field is passed over for it", async () => {
+	// Play, 2026-11-29: two nests a little nearer were chosen over a field of 27.
+	const field = nest( 4, 20, 8000 );
+	const rich = { ...field, points: [ 0, 1, 2, 3, 4 ].flatMap( () => field.points ) };
+	const found = await betterArea( [ nest( 1, 20, 3000 ), rich ], {
+		level: 20,
+		origin: HOME,
+		current: AT( -2950, 0 ),
+		supply: []
+	}, { length: async ( _, to ) => to.x < AT( 5000, 0 ).x ? 300 : 900 } );
+	assert.equal( Math.round( found!.area.center.x ), Math.round( AT( 8050, 0 ).x ) );
+});
+
+test("a place fled from is taken again when it is the only better one", async () => {
+	const walks = { length: async () => 3000 };
+	const spot = AT( 8050 + 3000, 0 );
+	const found = await betterArea( [ nest( 1, 20, 3000 ) ], {
+		level: 20,
+		origin: AT( 8050, 0 ),
+		current: AT( 100, 0 ),
+		supply: [],
+		fled: [ spot ],
+		avoid: [ spot ]
+	}, walks );
+	assert.ok( found );
+});
+
+test("areas by a fled place or of a species fled twice are passed over while others remain", async () => {
+	const q = { level: 20, origin: HOME, current: AT( -2950, 0 ), supply: [] };
+	const walks = { length: async () => 500 };
+	const shunned = await betterArea( ATLAS, { ...q, shun: new Set( [ 1 ] ) }, walks );
+	assert.equal( shunned!.area.species[0]!.refObjId, 2 );
+	const fled = await betterArea( ATLAS, { ...q, fled: [ AT( 8050 + 3000, 0 ) ] }, walks );
+	assert.equal( fled!.area.species[0]!.refObjId, 1 );
+	const only = await betterArea( ATLAS, { ...q, shun: new Set( [ 1, 2 ] ) }, walks );
+	assert.ok( only, "no other area: the shunned ones still count" );
 });

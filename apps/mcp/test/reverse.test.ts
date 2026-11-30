@@ -8,7 +8,7 @@ reverse.test.ts - back to the farm by reverse return
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { HeadlessClient } from "../src/client";
-import { noteRecall, REVERSE_SCROLL, reverseToSpot } from "../src/reverse";
+import { noteRecall, REVERSE_SCROLL, reverseToSpot, recallMoved } from "../src/reverse";
 
 // A character in town whose command lands it at the farm.
 function scripted( scrolls: number ) {
@@ -57,4 +57,21 @@ test("No reverse return without a scroll, an old recall or a recall elsewhere", 
 	noteRecall( far.client, { x: 3000, y: 100, dungeon: false } );
 	assert.equal( await reverseToSpot( far.client, FARM, 0 ), false );
 	assert.deepEqual( [ ...old.commands, ...far.commands ], [] );
+});
+
+test("A recall well on the way is taken though not at the farm itself", async () => {
+	const near = scripted( 1 );
+	noteRecall( near.client, { x: FARM.x, y: FARM.y + 264 } as never );
+	await reverseToSpot( near.client, FARM, 0 );
+	assert.equal( near.commands.length, 1 );
+});
+
+test("a new recall point is written once", () => {
+	const c = {} as HeadlessClient;
+	assert.equal( recallMoved( c ), false );
+	noteRecall( c, { x: 10, y: 10, dungeon: false } );
+	assert.equal( recallMoved( c ), true );
+	assert.equal( recallMoved( c ), false );
+	noteRecall( c, { x: 90, y: 10, dungeon: false } );
+	assert.equal( recallMoved( c ), true );
 });

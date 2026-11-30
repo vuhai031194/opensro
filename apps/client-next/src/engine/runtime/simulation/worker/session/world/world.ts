@@ -937,6 +937,10 @@ command
 			if ( phase !== "world" || (!ready && command.kind !== "navigation") ) {
 				throw new Error( "World gameplay is not ready" );
 			}
+			// Port-only (SRO_CHARACTER_KEYS): a viewer only watches. The server
+			// drops its requests, and a click predicted here walked the character
+			// on this screen alone (owner, 2026-11-29).
+			if ( mirror.watching() && command.kind !== "navigation" ) return;
 			// The countdown belongs to this session; a ground click cancels it
 			// (CGInterface_MoveToWorldPoint sends 0x731F while +0x39C is set).
 			const admitted = command.kind === "ground-move" && departure.pending() ?

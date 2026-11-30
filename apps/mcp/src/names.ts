@@ -26,6 +26,31 @@ const COL_ID = 1, COL_CODENAME = 2, COL_NAMESTRID = 5;
 const COL_ITEM_PRICE = 26, COL_ITEM_REQ_TYPE = 32, COL_ITEM_REQ_LEVEL = 33;
 const REQ_CHARACTER_LEVEL = 1;
 const COL_EN = 8, COL_VI = 9;
+// skilldata: effect tags and their arguments from column 69 on. "att" is
+// damage; a freeze ("fz"), stun ("st") or frostbite ("fb") without it makes
+// a skill that only holds its target.
+const COL_SKILL_ID = 1, SKILL_PARAMS_FROM = 69;
+const ATTACK_TAG = 0x617474;
+const CONTROL_TAGS = [ [ 0x667a, "freeze" ], [ 0x7374, "stun" ], [ 0x6662, "slow" ] ] as const;
+
+export type ControlKind = (typeof CONTROL_TAGS)[number][1];
+
+const controlById = new Map<number, ControlKind>();
+// itemdata: TypeID1..4 from column 9, Param1..6 at every second column from
+// 118. A character's cures are TypeID 3/3/2: TypeID4 1 treats one state at a
+// grade (Param1 mask, Param2 grade), 6 and the mall's bags (8) remove cure
+// points from states 0..5; 7 is the pet's.
+const COL_ITEM_TYPES = 9, COL_ITEM_PARAMS = 118, PARAM_STRIDE = 2, CURE_STATES = 6;
+const CURE_BY_GRADE = "3,3,2,1";
+const CURE_BY_POINTS: ReadonlySet<string> = new Set( [ "3,3,2,6", "3,3,2,8" ] );
+// A bag's -1 points are the server's largest cure (uint16 of -1).
+const MOST_CURE_POINTS = 0xffff;
+
+export type CureItem =
+	| { readonly kind: "points"; readonly points: readonly number[]; }
+	| { readonly kind: "grade"; readonly mask: number; readonly grade: number; };
+
+const cureByCodename = new Map<string, CureItem>();
 
 const codenameById = new Map<number, string>();
 const idByCodename = new Map<string, number>();
@@ -128,6 +153,7 @@ export function loadNames( dir: string, lang: Language ): string {
 			if ( nameStr && nameStr !== "xxx" ) nameStrByCodename.set( codename, nameStr );
 			const price = Number( row[COL_ITEM_PRICE] );
 			if ( items && price > 0 ) priceByCodename.set( codename, price );
+			if ( items ) noteCure( codename, row );
 			const required = Number( row[COL_ITEM_REQ_LEVEL] );
 			if ( items && Number( row[COL_ITEM_REQ_TYPE] ) === REQ_CHARACTER_LEVEL && required > 1 ) {
 				levelByCodename.set( codename, required );
@@ -135,6 +161,7 @@ export function loadNames( dir: string, lang: Language ): string {
 			refRows++;
 		}
 	}
+	loadControlSkills( dir, files );
 	for ( const file of files ) {
 		if ( !/^text.*\.txt$/i.test( file ) ) continue;
 		for ( const row of readUtf16Rows( join( dir, file ) ) ) {
@@ -178,6 +205,72 @@ export function loadNames( dir: string, lang: Language ): string {
 	}
 	loadedFrom = dir;
 	return `names: ${refRows} reference rows, ${textRows} text rows, ${places.length} NPC places from ${dir}`;
+}
+
+/*
+================
+noteCure
+
+An itemdata row that cures a character's states is remembered.
+================
+*/
+function noteCure( codename: string, row: readonly string[] ) {
+	const types = row.slice( COL_ITEM_TYPES, COL_ITEM_TYPES + 4 ).join( "," );
+	const param = ( i: number ) => Number( row[COL_ITEM_PARAMS + i * PARAM_STRIDE] );
+	if ( types === CURE_BY_GRADE ) {
+		cureByCodename.set( codename, { kind: "grade", mask: param( 0 ), grade: param( 1 ) } );
+	} else if ( CURE_BY_POINTS.has( types ) ) {
+		const points = Array.from( { length: CURE_STATES }, ( _, i ) => param( i ) );
+		cureByCodename.set( codename, {
+			kind: "points",
+			points: points.map( n => n < 0 ? MOST_CURE_POINTS : n )
+		} );
+	}
+}
+
+/*
+================
+cureItem
+
+What an item cures; undefined for anything else.
+================
+*/
+export function cureItem( codename: string ): CureItem | undefined {
+	return cureByCodename.get( codename );
+}
+
+/*
+================
+loadControlSkills
+
+The skills that hold a target and hurt nothing, from skilldata_*.txt (the
+enc copies are skipped).
+================
+*/
+function loadControlSkills( dir: string, files: readonly string[] ) {
+	controlById.clear();
+	for ( const file of files ) {
+		if ( !/^skilldata_\d+\.txt$/i.test( file ) ) continue;
+		for ( const row of readUtf16Rows( join( dir, file ) ) ) {
+			const id = Number( row[COL_SKILL_ID] );
+			if ( row[0] !== "1" || !Number.isInteger( id ) ) continue;
+			const params = new Set( row.slice( SKILL_PARAMS_FROM ).map( Number ) );
+			if ( params.has( ATTACK_TAG ) ) continue;
+			const hit = CONTROL_TAGS.find( ( [tag] ) => params.has( tag ) );
+			if ( hit ) controlById.set( id, hit[1] );
+		}
+	}
+}
+
+/*
+================
+controlSkillKind
+
+How a skill that deals no damage holds its target; undefined for any other.
+================
+*/
+export function controlSkillKind( id: number ): ControlKind | undefined {
+	return controlById.get( id );
 }
 
 /*

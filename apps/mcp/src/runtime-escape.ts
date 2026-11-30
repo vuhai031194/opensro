@@ -1,0 +1,582 @@
+/*
+===========================================================================
+
+runtime-escape.ts - getting out of a fight that is being lost
+
+A strong monster that drains HP is kited, as a full-INT character plays it
+(owner, 2026-11-29): Snow Shield up, a freeze or frostbite on it, a
+Lightning dash or a walk away, a rest until HP is back, then the fight
+again. One that keeps winning is left behind. The return to town is the
+last resort: every one cost the walk back to the field.
+
+Part of the runtime (runtime.ts), split by responsibility: each function
+runs with the Runtime as its this, and the class binds it by name.
+
+===========================================================================
+*/
+import { nearestPlace, recallToTown } from "./actions";
+import type { TrackedEntity } from "./client";
+import { distance, fromWorld, type WorldPoint } from "./geo";
+import { fightsGiants, sturdy } from "./builds";
+import { savedBuild } from "./growth";
+import { walkTo } from "./nav";
+import type { Runtime } from "./runtime";
+import { wornGearCasts } from "./runtime-control";
+import { type HuntState, type Kite, SNOW_SHIELD, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
+
+// A far stronger attacker is kited from this share of HP, and fought again
+// from RECOVERED_HP_PCT.
+const KITE_HP_PCT = 50;
+const RECOVERED_HP_PCT = 85;
+// Under this the dash goes before the freeze, and under LAST_RESORT_PCT
+// with neither ready only the return to town is left.
+const DASH_FIRST_PCT = 25;
+const LAST_RESORT_PCT = 15;
+// A monster fought this many rounds with no ground gained on it is left.
+const KITE_ROUNDS = 3;
+// A blow counts this long: between two casts of its own a monster is in no
+// cast in flight, and one fell from 79% to 10% HP before the kite (play,
+// 2026-11-29).
+const STRUCK_MS = 4000;
+// Still chased after this long, nothing here shakes it off: it is fought
+// where it stands from STAND_HP_PCT up, and fled to town only under that
+// (one at 44% sent the character home, play 2026-11-29).
+const KITE_MAX_MS = 45000;
+const STAND_HP_PCT = 35;
+// A kite still under STAND_HP_PCT this long is not working: the return to
+// town, before it is a death. The count is the character's (a kite begun
+// again, or a new hunt, does not restart it) and lapses after
+// KITE_UNSEEN_MS without a kite looking.
+const KITE_FAILING_MS = 10000;
+const KITE_UNSEEN_MS = 5000;
+const kiteLow = new WeakMap<Runtime, { readonly since: number; readonly seen: number; }>();
+
+/*
+================
+kiteFailing
+
+Whether the kites of this character have held HP under STAND_HP_PCT for
+KITE_FAILING_MS.
+================
+*/
+function kiteFailing( rt: Runtime, low: boolean, now: number ): boolean {
+	if ( !low ) {
+		kiteLow.delete( rt );
+		return false;
+	}
+	const held = kiteLow.get( rt );
+	const since = held && now - held.seen <= KITE_UNSEEN_MS ? held.since : now;
+	kiteLow.set( rt, { since, seen: now } );
+	return now - since >= KITE_FAILING_MS;
+}
+// A sturdy build (builds.ts fightsGiants) kites a giant only under this.
+const LOSING_HP_PCT = 35;
+// A monster left is remembered this long, in case it follows (followedBack).
+const LEFT_MEMORY_MS = 10 * 60000;
+interface Left {
+	readonly at: number;
+	followed: boolean;
+}
+const leftMonsters = new WeakMap<Runtime, Map<number, Left>>();
+const GIANT_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant" ] );
+// HP under this share for this long while struck: a retreat (swarmed).
+const SWARM_HP_PCT = 35;
+const SWARM_LOW_MS = 6000;
+// Since when HP has been that low, across hunts: each fight on the way is a
+// new hunt of a few seconds, and a count held by the hunt never reached six.
+const lowHpSince = new WeakMap<Runtime, number>();
+// Nearer than this, in world units, it is still on the character.
+const CLEAR_DISTANCE = 20;
+// A cast takes this long; a walk order is not repeated sooner than that.
+const KITE_ACT_MS = 1200;
+const KITE_WALK_MS = 1500;
+// Where a step back aims, and how far another monster still counts.
+const STEP_BACK = 30;
+const THREAT_CAP = 40;
+// Moved less than this since the last order, that way is blocked.
+const MOVED = 3;
+const DASHES_BLOCKED = 2;
+// The ways away tried, as turns from straight away, the best first.
+const TURNS_DEG = [ 0, 35, -35, 70, -70, 110, -110 ];
+// A dash is aimed by a pick ray: level and far above the ground it meets
+// nothing, and the destination is then straight along it (position-skill.ts).
+const DASH_RAY = 900;
+const DASH_RAY_HEIGHT = 10000;
+const ESCAPE_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant", "unique", "titan" ] );
+// Runs toward town while something still strikes.
+const ESCAPE_RUNS = 6;
+const DANGER_KEPT_MS = 6 * 60 * 60000;
+const DANGERS_KEPT = 12;
+const SHUN_AFTER = 2;
+// A monster left behind is not fought back for this long.
+const LEFT_MS = 60000;
+
+type Position = NonNullable<ReturnType<Runtime["client"]["localPosition"]>>;
+
+/*
+================
+recentDangers
+
+The places fled from that still count: a strong monster waited at one spot
+through three restarts, and the hunt went back each time (play,
+2026-11-29).
+================
+*/
+export function recentDangers<T extends { readonly at: number; }>( dangers: readonly T[], now: number ): T[] {
+	return dangers.filter( d => now - d.at < DANGER_KEPT_MS );
+}
+
+/*
+================
+areaCaution
+
+What an area search keeps away from: the spots that stuck, the places fled
+from, and the species fled from SHUN_AFTER times (Penon Fighter giants
+drove three escapes in an hour, play 2026-11-29).
+================
+*/
+export function areaCaution( this: Runtime ) {
+	const fled = recentDangers( this.dangers, Date.now() );
+	const times = new Map<number, number>();
+	for ( const d of fled ) if ( d.species ) times.set( d.species, (times.get( d.species ) ?? 0) + 1 );
+	const shun = new Set( [ ...times ].filter( ( [, n] ) => n >= SHUN_AFTER ).map( ( [species] ) => species ) );
+	return { avoid: this.stuckCentres, fled, shun };
+}
+
+/*
+================
+waysAway
+
+Directions to get away from a foe, the best first: straight away from it,
+or turned, whichever ends farthest from every monster around.
+================
+*/
+export function waysAway(
+	me: WorldPoint,
+	foe: WorldPoint,
+	others: readonly WorldPoint[],
+	step: number
+): { x: number; y: number; }[] {
+	const straight = Math.atan2( me.y - foe.y, me.x - foe.x );
+	return TURNS_DEG.map( turn => {
+		const angle = straight + turn * Math.PI / 180;
+		const way = { x: Math.cos( angle ), y: Math.sin( angle ) };
+		const end = { x: me.x + way.x * step, y: me.y + way.y * step, dungeon: me.dungeon };
+		const room = Math.min( THREAT_CAP, ...[ foe, ...others ].map( t => distance( end, t ) ) );
+		return { way, score: room - Math.abs( turn ) / 20 };
+	} ).sort( ( a, b ) => b.score - a.score ).map( w => w.way );
+}
+
+/*
+================
+learnedLines
+
+The learned active skills a filter picks that the worn gear can cast, the
+later line and level first.
+================
+*/
+function learnedLines( rt: Runtime, wanted: ( row: { name: string; groundTarget?: boolean; } ) => boolean ) {
+	const g = rt.client.gameplay, learned = new Set( g?.skills ?? [] );
+	return (g?.skillCatalog ?? [])
+		.filter( s => learned.has( s.id ) && !s.passive && wanted( s ) && wornGearCasts( s, g?.inventory ?? [] ) )
+		.sort( ( a, b ) => b.name.localeCompare( a.name ) )
+		.map( s => s.id );
+}
+
+/*
+================
+raiseShield
+
+Snow Shield, which pays damage with MP, cast when none is on and one is
+ready. True when it was pressed.
+================
+*/
+function raiseShield( rt: Runtime ): boolean {
+	const shields = learnedLines( rt, s => SNOW_SHIELD.test( s.name ) );
+	const on = (rt.client.gameplay?.buffSlots ?? []).some( s =>
+		s.state === "active" && shields.includes( s.effect.skill )
+	);
+	const ready = on ? undefined : rt.readySkill( shields );
+	if ( ready === undefined ) return false;
+	rt.pressSkill( ready );
+	return true;
+}
+
+/*
+================
+rememberDanger
+
+A monster that was too much: no place to come back to for now, nor after a
+restart, and one more scare for the farm window.
+================
+*/
+function rememberDanger( rt: Runtime, foe: TrackedEntity ) {
+	rt.scares.push( Date.now() );
+	rt.stuckCentres.push( foe.pos );
+	rt.dangers = [ ...recentDangers( rt.dangers, Date.now() ), {
+		x: Math.round( foe.pos.x ),
+		y: Math.round( foe.pos.y ),
+		at: Date.now(),
+		species: foe.raw?.refObjId
+	} ].slice( -DANGERS_KEPT );
+	rt.save();
+}
+
+/*
+================
+threatTick
+
+Before anything else a hunt does: go on with a kite, or start one against
+a strong monster that struck of late. True when it holds the character.
+================
+*/
+export function threatTick(
+	this: Runtime,
+	h: HuntState,
+	all: readonly TrackedEntity[],
+	here: Position,
+	level: number,
+	now: number
+): boolean {
+	const struck = h.struck ??= new Map();
+	for ( const gid of this.attackers() ) struck.set( gid, now );
+	if ( h.kite ) return this.kiteTick( h, all, here, level, now );
+	const recent = all.filter( e => e.hp !== 0 && now - (struck.get( e.gid ) ?? -Infinity) < STRUCK_MS );
+	return recent.some( e => this.escapeFrom( e, level ) ) || swarmed( this, h, recent, here, now );
+}
+
+/*
+================
+swarmed
+
+HP held low while monsters of any strength strike: get clear of them all
+and recover (a kite of the nearest). A level-20 archer drank thirteen
+potions for twenty seconds under 35% among ordinary monsters and died
+there (playtest, 2026-11-30): kiting began only against a far stronger one.
+True when the retreat began.
+================
+*/
+function swarmed(
+	rt: Runtime,
+	h: HuntState,
+	attacking: readonly TrackedEntity[],
+	here: Position,
+	now: number
+): boolean {
+	const me = rt.client.localVitals();
+	if ( !me?.maxHp || me.hp === undefined || me.hp * 100 >= me.maxHp * SWARM_HP_PCT || rt.client.isDead() ) {
+		lowHpSince.delete( rt );
+		return false;
+	}
+	const since = lowHpSince.get( rt ) ?? now;
+	lowHpSince.set( rt, since );
+	const foes = attacking.filter( e => e.kind === "monster" );
+	if ( now - since < SWARM_LOW_MS || !foes.length ) return false;
+	const nearest = foes.reduce( ( a, b ) => distance( here.point, a.pos ) <= distance( here.point, b.pos ) ? a : b );
+	lowHpSince.delete( rt );
+	h.kite = {
+		gid: nearest.gid,
+		since: Date.now(),
+		leaving: false,
+		actAt: 0,
+		orderAt: 0,
+		from: here.point,
+		turned: 0,
+		swarm: true
+	};
+	h.target = 0;
+	h.patrolling = false;
+	// A scare keeps the hunt off higher monsters for a while (farm.ts).
+	rt.scares.push( Date.now() );
+	rt.client.note(
+		"hunt",
+		`HP under ${SWARM_HP_PCT}% for ${SWARM_LOW_MS / 1000} s with ${foes.length} monster${
+			foes.length > 1 ? "s" : ""
+		} striking: getting clear to recover`
+	);
+	rt.fireBerserk( "getting clear of a crowd" );
+	return true;
+}
+
+/*
+================
+followedBack
+
+Whether a monster this character got away from has come after it: left
+within LEFT_MEMORY_MS and attacking now. It may be targeted again. A giant
+that followed was left seven times in three minutes, with 6 kills in 140 s;
+fought, it died (playtest, 2026-11-30).
+================
+*/
+function followedBack( rt: Runtime, h: HuntState, attacker: TrackedEntity ): boolean {
+	const row = leftMonsters.get( rt )?.get( attacker.gid );
+	if ( !row ) return false;
+	if ( Date.now() - row.at > LEFT_MEMORY_MS ) {
+		leftMonsters.get( rt )!.delete( attacker.gid );
+		return false;
+	}
+	if ( !row.followed ) {
+		if ( !rt.attackers().has( attacker.gid ) ) return false;
+		row.followed = true;
+		rt.client.note( "hunt", `${attacker.name} came after the character: fighting it instead of leaving it again` );
+	}
+	h.skipped.delete( attacker.gid );
+	rt.walledUntil.delete( attacker.gid );
+	return true;
+}
+
+/*
+================
+leftAtOnce
+
+Whether a monster of the escape ranks is got away from once and left:
+every one the player's own plan did not choose, by its rank or by name
+(owner, 2026-11-30: while levelling, dodge a giant once and leave it; two
+minutes of kiting gave 2 kills where 16 were usual). A fight on the way adds
+the ranks itself, so the plan it hands back to is the one asked. A saved
+build (builds.ts fightsGiants) leaves no giant at once.
+================
+*/
+function leftAtOnce( h: HuntState, attacker: TrackedEntity, takesGiants: boolean ): boolean {
+	if ( !attacker.rank || !ESCAPE_RANKS.has( attacker.rank ) || takesGiants && GIANT_RANKS.has( attacker.rank ) ) {
+		return false;
+	}
+	const chosen = h.returnTo ?? h.plan;
+	const name = attacker.name.toLowerCase();
+	return !chosen.ranks?.includes( attacker.rank ) &&
+		!chosen.targets?.some( t => name.includes( t.toLowerCase() ) );
+}
+
+/*
+================
+escapeFrom
+
+An attacker far too strong while HP runs low: kite it (kiteTick). True
+when the kite began.
+================
+*/
+export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: number ): boolean {
+	const h = this.hunt, me = this.client.localVitals(), here = this.client.localPosition();
+	if ( !h || h.kite || !here || !me?.maxHp ) return false;
+	const pct = ((me.hp ?? me.maxHp) / me.maxHp) * 100;
+	// Left once and striking again: it cannot be left, so it is fought.
+	const followed = followedBack( this, h, attacker );
+	const build = savedBuild( this.deps.store, this.deps.character );
+	// A sturdy build fights a giant on until the fight is being lost.
+	const losing = sturdy( build ) && !!attacker.rank && GIANT_RANKS.has( attacker.rank ) ?
+		LOSING_HP_PCT :
+		KITE_HP_PCT;
+	if ( pct >= losing ) return false;
+	const tooStrong = (!!attacker.rank && ESCAPE_RANKS.has( attacker.rank )) ||
+		(attacker.level ?? 0) >= level + this.strongGap( level );
+	if ( !tooStrong ) return false;
+	// A round that finds it more hurt than the last one gained ground: such
+	// a monster is fought to the end.
+	const last = (h.kites ??= new Map()).get( attacker.gid );
+	const gained = last?.hp !== undefined && attacker.hp !== undefined && attacker.hp < last.hp;
+	const rounds = last && !gained ? last.rounds + 1 : 1;
+	h.kites.set( attacker.gid, { rounds, hp: attacker.hp } );
+	const leaving = !followed &&
+		(rounds > KITE_ROUNDS || h.skipped.has( attacker.gid ) || leftAtOnce( h, attacker, fightsGiants( build ) ));
+	h.kite = {
+		gid: attacker.gid,
+		since: Date.now(),
+		leaving,
+		actAt: 0,
+		orderAt: 0,
+		from: here.point,
+		turned: 0
+	};
+	h.target = 0;
+	h.patrolling = false;
+	if ( leaving ) {
+		rememberDanger( this, attacker );
+		h.skipped.add( attacker.gid );
+		const left = leftMonsters.get( this ) ?? new Map<number, Left>();
+		leftMonsters.set( this, left.set( attacker.gid, { at: Date.now(), followed: false } ) );
+	}
+	this.client.note(
+		"hunt",
+		`${leaving ? "Leaving" : "Kiting"} ${attacker.rank ? `${attacker.rank} ` : ""}${attacker.name} at ${
+			Math.round( pct )
+		}% HP: holding it and getting clear`
+	);
+	this.fireBerserk( `getting clear of ${attacker.name}` );
+	return true;
+}
+
+/*
+================
+fleeToTown
+
+The last resort: stop the hunt and get away (a return scroll, else the
+walk to the nearest Herbalist's town).
+================
+*/
+function fleeToTown( rt: Runtime, h: HuntState, foe: TrackedEntity ) {
+	const plan = workingPlan( h );
+	if ( !h.kite?.leaving ) rememberDanger( rt, foe );
+	h.kite = undefined;
+	rt.stopHunt( `escaping ${foe.rank ? `${foe.rank} ` : ""}${foe.name}: nothing here shakes it off` );
+	rt.lastPlan = plan;
+	rt.runTask( `get away from ${foe.name}`, () => rt.getAway(), false );
+}
+
+/*
+================
+fightAgain
+
+End the kite and take the foe on again.
+================
+*/
+function fightAgain( rt: Runtime, h: HuntState, foe: TrackedEntity, now: number, why: string ) {
+	h.kite = undefined;
+	h.skipped.delete( foe.gid );
+	h.target = foe.gid;
+	h.targetSince = h.lastAttackAt = now;
+	rt.client.note( "hunt", `${why}: fighting ${foe.name} again` );
+	rt.client.command( { kind: "select", gid: foe.gid } );
+	rt.client.command( { kind: "attack", gid: foe.gid } );
+}
+
+/*
+================
+getClear
+
+One step of getting away: a dash when one is ready, else a walk. A way
+that moved the character nowhere is not tried again.
+================
+*/
+function getClear(
+	rt: Runtime,
+	kite: Kite,
+	here: Position,
+	foe: TrackedEntity,
+	all: readonly TrackedEntity[],
+	dash: number | undefined,
+	now: number
+) {
+	const dashing = () => dash !== undefined && kite.turned < DASHES_BLOCKED && !here.point.dungeon;
+	if ( !dashing() && now - kite.orderAt < KITE_WALK_MS ) return;
+	if ( kite.orderAt && distance( here.point, kite.from ) < MOVED ) kite.turned++;
+	const others = all.filter( e => e.kind === "monster" && e.hp !== 0 && e.gid !== foe.gid ).map( e => e.pos );
+	const ways = waysAway( here.point, foe.pos, others, STEP_BACK );
+	const way = ways[kite.turned % ways.length]!;
+	kite.from = here.point;
+	kite.orderAt = now;
+	// A dash the ground keeps refusing gives way to the walk.
+	if ( dashing() ) {
+		rt.pressSkill( dash!, undefined, {
+			originRegion: here.regionId,
+			ray: {
+				start: [ here.wire.x, here.wire.y + DASH_RAY_HEIGHT, here.wire.z ],
+				delta: [ way.x * DASH_RAY, 0, way.y * DASH_RAY ]
+			},
+			terrainDepth: null
+		} );
+		kite.actAt = now;
+		return;
+	}
+	const to = { x: here.point.x + way.x * STEP_BACK, y: here.point.y + way.y * STEP_BACK };
+	rt.client.command( { kind: "move", destination: fromWorld( to.x, to.y, here.height ) } );
+}
+
+/*
+================
+kiteTick
+
+One decision of a kite: shield, hold, dash or walk while the foe is on the
+character; rest once clear, and fight it again with HP back. True while the
+kite holds the character.
+================
+*/
+export function kiteTick(
+	this: Runtime,
+	h: HuntState,
+	all: readonly TrackedEntity[],
+	here: Position,
+	level: number,
+	now: number
+): boolean {
+	const kite = h.kite, me = this.client.localVitals();
+	if ( !kite || !me?.maxHp ) return false;
+	h.kitedAt = now;
+	const foe = all.find( e => e.gid === kite.gid );
+	if ( !foe || foe.hp === 0 || this.client.isDead() ) {
+		h.kite = undefined;
+		return false;
+	}
+	const pct = ((me.hp ?? me.maxHp) / me.maxHp) * 100;
+	const striking = this.attackers();
+	const chased = (kite.swarm ? striking.size > 0 : striking.has( foe.gid )) ||
+		distance( here.point, foe.pos ) < CLEAR_DISTANCE;
+	const dash = this.readySkill( learnedLines( this, s => !!s.groundTarget ) );
+	const stuckWithIt = chased && now - kite.since > KITE_MAX_MS;
+	const cornered = chased && pct < LAST_RESORT_PCT && dash === undefined &&
+		this.readySkill( this.controlSkills() ) === undefined;
+	// Among a pack a kite held a hybrid under 35% for 44 s until it died: it
+	// waited for 15% with nothing ready, or for 45 s (playtest, 2026-11-30).
+	// Chased or not: one held HP at 12 to 30 percent for 77 s, resting and
+	// kiting by turns, to the death.
+	const failing = kiteFailing( this, pct < STAND_HP_PCT, now );
+	if ( cornered || failing || stuckWithIt && pct < STAND_HP_PCT ) {
+		fleeToTown( this, h, foe );
+		return true;
+	}
+	if ( stuckWithIt || chased && !kite.leaving && pct >= RECOVERED_HP_PCT ) {
+		fightAgain( this, h, foe, now, stuckWithIt ? `Still on it at ${Math.round( pct )}% HP` : "HP back" );
+		return true;
+	}
+	if ( now - kite.actAt < KITE_ACT_MS ) return true;
+	if ( raiseShield( this ) ) {
+		kite.actAt = now;
+		return true;
+	}
+	if ( chased ) {
+		const hold = !(dash !== undefined && pct < DASH_FIRST_PCT) && this.controlTick( h, foe, level, now );
+		// A cast stops the walk: the next order does not count it as blocked.
+		if ( hold ) [kite.actAt, kite.orderAt] = [ now, 0 ];
+		else getClear( this, kite, here, foe, all, dash, now );
+		return true;
+	}
+	// Clear of it. Whatever else strikes meanwhile is fought where it stands.
+	const other = this.nearestAttacker( all, here.point );
+	if ( other && other.gid !== foe.gid ) {
+		const skill = this.readySkill( this.attackSkills( h.plan ) );
+		if ( skill !== undefined ) this.pressSkill( skill, other.gid );
+		else this.client.command( { kind: "attack", gid: other.gid } );
+		kite.actAt = now;
+		return true;
+	}
+	if ( kite.leaving ) {
+		h.kite = undefined;
+		this.walledUntil.set( foe.gid, now + LEFT_MS );
+		this.client.note( "hunt", `Clear of ${foe.name}: leaving it behind` );
+		return false;
+	}
+	if ( pct >= RECOVERED_HP_PCT ) fightAgain( this, h, foe, now, "HP back" );
+	return true;
+}
+
+/*
+================
+getAway
+
+A return to town, else a run toward it, again while anything still strikes:
+one run of a few steps left the character standing inside the pack (play,
+2026-11-29).
+================
+*/
+export async function getAway( this: Runtime ): Promise<string> {
+	let where = "";
+	for ( let run = 0; run < ESCAPE_RUNS && !this.taskAborted && !this.client.isDead(); run++ ) {
+		if ( await recallToTown( this.client ) ) return "read a return scroll to town";
+		const town = nearestPlace( this.client, "Herbalist" );
+		if ( !town ) return "no town known to run to";
+		const r = await walkTo( this.client, this.deps.nav, town.at, TRIP_TIMEOUT_MS, () => this.taskAborted );
+		if ( r.arrived ) return `ran to ${town.name}`;
+		where = `ran as far as (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})`;
+		if ( !this.attackers().size ) return `${where}, clear of them`;
+	}
+	return where || "did not get away";
+}

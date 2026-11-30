@@ -158,6 +158,16 @@ test("off, or out of the world, the co-pilot opens nothing and shows nothing", (
 	assert.equal( copilot.view().mode, "off" );
 });
 
+test("a window watching with a view code shows no co-pilot and looks for no AI", () => {
+	const sockets = scriptedSockets();
+	const copilot = pairedCopilot( sockets );
+	copilot.setEnabled( true );
+	copilot.observeSession( { ...IN_WORLD, keySession: "view" } );
+	assert.deepEqual( copilot.frame( 0 ), [] );
+	assert.equal( sockets.opened.length, 0 );
+	assert.equal( copilot.view().mode, "off" );
+});
+
 test("in the world it looks for the MCP on loopback and says which character it plays", () => {
 	const sockets = scriptedSockets();
 	const copilot = pairedCopilot( sockets );

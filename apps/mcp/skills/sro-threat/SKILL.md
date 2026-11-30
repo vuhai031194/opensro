@@ -21,8 +21,9 @@ costs; fighting players is a choice, never a habit.
 
 | Situation | Do |
 | --- | --- |
-| A unique or a giant walks into your area | `sro_hunt_stop`, step away 40+ units, resume when it is gone |
-| HP drops more than half in a few seconds | retreat first (a full berserk gauge: `sro_berserk` doubles your speed; else a return scroll, `sro_use_item name=return`), potions second |
+| A unique or a giant walks into your area | not hunting it: `sro_hunt_stop`, step away 40+ units, resume when it is gone |
+| HP drops fast against a strong monster while hunting | wait: the hunt kites it itself (Snow Shield, freeze, dash or walk away; rest and fight again only if the hunt chose it, else leave it; sro-combat) |
+| HP drops more than half in a few seconds by hand | freeze it (`sro_cast`), dash or walk away, potions; a return scroll (`sro_use_item name=return`) only when nothing else works |
 | Surrounded by more monsters than you can kill | a full berserk gauge (`sro_berserk`) and fight, or retreat to the area's edge and let the runtime take them one by one |
 | A player attacks you and is clearly weaker (lower level, low HP) | fight back: `sro_attack` the player, your attack skills with `sro_cast` |
 | A player attacks you and is stronger or in a group | return scroll, tell your player, save a danger note |

@@ -14,7 +14,12 @@ import { goToNpc } from "./actions";
 import type { HeadlessClient } from "./client";
 import { text } from "./names";
 import type { NavQuery } from "./nav";
+import { noticeMark, noticesSince } from "./notices";
 
+// An errand's walk to the Storage-keeper, and a tool call's: a tool answers
+// within 50 s.
+const ERRAND_WALK_MS = 4 * 60000;
+export const TOOL_WALK_MS = 40000;
 const OPEN_WAIT_MS = 6000;
 const MOVE_WAIT_MS = 8000;
 const CAPABILITY_STORAGE = 0x4;
@@ -35,7 +40,7 @@ export function storage( c: HeadlessClient ): StorageView | undefined {
 }
 
 export function lastNotice( c: HeadlessClient, from: number ): string {
-	const notices = (c.gameplay?.notices ?? []).slice( from ) as unknown as Record<string, unknown>[];
+	const notices = noticesSince( c, from ) as unknown as Record<string, unknown>[];
 	const words = notices.map( n => {
 		const key = typeof n.key === "string" ? n.key : "";
 		return (typeof n.text === "string" && n.text) || (key && (text( key ) ?? key)) || "";
@@ -48,24 +53,28 @@ export function lastNotice( c: HeadlessClient, from: number ): string {
 openStorage
 
 The account storage, open: at once when it already is, else after the walk
-to the Storage-keeper.
+to the Storage-keeper, of at most walkMs. An errand gets the whole walk: at
+45 s the way from a field through a town gate ran out of time and read as a
+walk stuck at the gate (nav trace, 2026-11-30: both "stalls" came 45.0 s
+after their walk began). A tool answering its caller passes less.
 ================
 */
 export async function openStorage(
 	c: HeadlessClient,
 	nav: NavQuery | null,
-	abort?: () => boolean
+	abort?: () => boolean,
+	walkMs = ERRAND_WALK_MS
 ): Promise<StorageView> {
 	const open = storage( c );
 	if ( open?.phase === "open" && !open.guild ) return open;
-	const { npc } = await goToNpc( c, nav, { name: "warehouse" }, undefined, abort );
+	const { npc } = await goToNpc( c, nav, { name: "warehouse" }, walkMs, abort );
 	if ( !((c.gameplay?.targetCapabilities ?? 0) & CAPABILITY_STORAGE) ) {
 		throw new Error( `${npc.name} keeps no storage.` );
 	}
-	const notices = c.gameplay?.notices?.length ?? 0;
+	const notices = noticeMark( c );
 	c.command( { kind: "storage-open", gid: npc.gid } );
 	await c.sleepUntil(
-		() => storage( c )?.phase === "open" || (c.gameplay?.notices?.length ?? 0) > notices,
+		() => storage( c )?.phase === "open" || noticeMark( c ) > notices,
 		OPEN_WAIT_MS
 	);
 	const s = storage( c );
@@ -83,7 +92,7 @@ export async function storageMove(
 	changed: () => boolean
 ): Promise<string | undefined> {
 	await c.sleepUntil( () => !c.gameplay?.inventoryPending, 3000 );
-	const errorBefore = c.gameplay?.error, notices = c.gameplay?.notices?.length ?? 0;
+	const errorBefore = c.gameplay?.error, notices = noticeMark( c );
 	c.command( { kind: "storage-move", move } );
 	await c.sleepUntil(
 		() => !c.gameplay?.inventoryPending && (changed() || c.gameplay?.error !== errorBefore),

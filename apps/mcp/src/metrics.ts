@@ -19,7 +19,8 @@ import type { Store } from "./store";
 
 export const SAMPLE_MS = 10000;
 const SAVE_EVERY_SAMPLES = 6;
-const KEEP_SESSIONS = 50;
+// Enough for a character's whole way to the level cap.
+const KEEP_SESSIONS = 2000;
 // Standing within this of the last sample, with nothing killed or looted
 // for a minute, counts the sample as idle.
 const IDLE_MOVE = 1;
@@ -90,6 +91,8 @@ export class Metrics {
 	private wasHeld = false;
 	private outSamples = 0;
 	private samples = 0;
+	// Idle time of the open record, unrounded.
+	private idleMs = 0;
 	private toolCallsAtStart = 0;
 	toolCalls = 0;
 
@@ -135,7 +138,7 @@ export class Metrics {
 		if ( here && this.lastPos ) {
 			const moved = Math.hypot( here.x - this.lastPos.x, here.y - this.lastPos.y );
 			if ( moved < IDLE_MOVE && now - this.lastActiveMs > IDLE_QUIET_MS && !c.heldByPlayer ) {
-				r.idleMinutes += SAMPLE_MS / 60000;
+				this.idleMs += SAMPLE_MS;
 			}
 			if ( moved >= IDLE_MOVE ) this.lastActiveMs = Math.max( this.lastActiveMs, now - IDLE_QUIET_MS / 2 );
 		}
@@ -152,7 +155,7 @@ export class Metrics {
 		r.goldPerHour = perHour( r.gold - r.goldStart, r.minutes );
 		r.toolCalls = this.toolCalls - this.toolCallsAtStart;
 		r.updatedAt = new Date( now ).toISOString();
-		r.idleMinutes = Math.round( r.idleMinutes * 10 ) / 10;
+		r.idleMinutes = Math.round( this.idleMs / 6000 ) / 10;
 		if ( ++this.samples % SAVE_EVERY_SAMPLES === 0 ) this.save();
 	}
 
@@ -167,6 +170,7 @@ export class Metrics {
 		this.wasHeld = c.heldByPlayer;
 		this.toolCallsAtStart = this.toolCalls;
 		this.samples = 0;
+		this.idleMs = 0;
 		const gold = Number( p.gold ?? 0 );
 		this.record = {
 			character,

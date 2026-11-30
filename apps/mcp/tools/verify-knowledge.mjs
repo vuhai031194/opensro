@@ -25,7 +25,7 @@ import { serverGameDataRoot } from "../../../scripts/build/world/paths.mjs";
 const APP_ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), ".." );
 const REPOSITORY_ROOT = path.resolve( APP_ROOT, "..", ".." );
 const OUT = path.join( APP_ROOT, "temp", "knowledge-cli.mjs" );
-const ANCHORS = path.join( APP_ROOT, "dist", "knowledge-anchors.json" );
+const ANCHORS = path.join( process.env.SRO_MCP_DIST ?? path.join( APP_ROOT, "dist" ), "knowledge-anchors.json" );
 
 await build( {
 	entryPoints: [ path.join( APP_ROOT, "src", "knowledge-cli.ts" ) ],

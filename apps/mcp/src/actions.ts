@@ -12,6 +12,7 @@ message the model can read.
 ===========================================================================
 */
 import { noteRecall } from "./reverse";
+import { POTION_BAG_SIZES } from "./surplus";
 import type { HeadlessClient, TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { closeNpc, type NavQuery, walkTo } from "./nav";
@@ -33,11 +34,14 @@ const NPC_SERVICES: readonly [number, string][] = [
 	[ 0x801, "shop" ],
 	[ 0x2, "talk" ],
 	[ 0x8, "repair" ],
-	[ 0x40, "menu" ],
+	[ 0x40, "return point" ],
 	[ 0x200, "withdraw" ],
 	[ 0x4000, "guild storage" ]
 ];
 const SERVICE_REPAIR = 0x8;
+// Worn gear at this share of its durability or more counts as repaired.
+const REPAIRED_SHARE = 0.85;
+const REPAIR_ATTEMPTS = 2;
 const NPC_REACH = 3;
 // A walk toward an NPC out of sight ends once it is in sight this near.
 const NPC_SIGHT_STOP = 25;
@@ -95,11 +99,19 @@ const DIED_ON_THE_WAY =
 const HP_POTION = /(_HP_(S)?POTION|_ALL_(S)?POTION|_ALL_HERB|HP_RECOVER|_HP_SUPERSET_\d+_BAG)/;
 const MP_POTION = /(_MP_(S)?POTION|_ALL_(S)?POTION|_ALL_HERB|MP_RECOVER|_MP_SUPERSET_\d+_BAG)/;
 export const POTION_BAG = /^ITEM_MALL_(HP|MP)_SUPERSET_(\d+)_BAG$/;
+const GRAIN = /^ITEM_ETC_(HP|MP|ALL)_SPOTION_/;
+// The share of the pool a grain restores (itemdata).
+const GRAIN_SHARE = 0.25;
 // Item queries by kind rather than by name: the cheapest potion of that
 // kind the open shop sells. Names and codenames differ between game
 // versions (on the VSRO base the Herbalist's first herb is the all-round
 // ITEM_ETC_ALL_POTION_01), the kind does not.
-export const POTION_KINDS: Readonly<Record<string, RegExp>> = { "hp-potion": HP_POTION, "mp-potion": MP_POTION };
+export const POTION_KINDS: Readonly<Record<string, RegExp>> = {
+	"hp-potion": HP_POTION,
+	"mp-potion": MP_POTION,
+	// The universal pill against freeze and damage over time (runtime-cure.ts).
+	"cure-pill": /^ITEM_ETC_CURE_ALL_/
+};
 
 export function services( bits: number ): string[] {
 	return NPC_SERVICES.filter( ( [bit] ) => (bits & bit) !== 0 ).map( ( [, name] ) => name );
@@ -112,16 +124,31 @@ export function services( bits: number ): string[] {
 ================
 potionSlot
 
-The bag slot holding a recovery item for kind: a mall potion bag first,
-then the first herb or potion.
+The bag slot holding a recovery item for kind: whichever of a grain and the
+largest mall potion bag restores more of this pool, then any herb or potion.
+================
+
+noHp leaves out whatever restores HP, vigor drinks included: on a zombie a
+heal is damage.
 ================
 */
-export function potionSlot( c: HeadlessClient, kind: "hp" | "mp" ): number | undefined {
+export function potionSlot( c: HeadlessClient, kind: "hp" | "mp", noHp = false ): number | undefined {
 	const pattern = kind === "hp" ? HP_POTION : MP_POTION;
 	const held = (c.gameplay?.inventory ?? []).filter( item =>
-		item.slot >= BAG_FIRST_SLOT && !!item.codename && pattern.test( item.codename ) && item.quantity > 0
+		item.slot >= BAG_FIRST_SLOT && !!item.codename && pattern.test( item.codename ) && item.quantity > 0 &&
+		!(noHp && HP_POTION.test( item.codename ))
 	);
-	return (held.find( item => POTION_BAG.test( item.codename ?? "" ) ) ?? held[0])?.slot;
+	// A gacha grain restores a quarter of HP or MP and frees a slot, so it
+	// goes first while it is worth as much as the bag. In a large pool it is
+	// not: a hybrid drank its grains at 2383 HP beside a bag healing 820 a
+	// drink, and died (playtest, 2026-11-30).
+	const size = ( codename: string | undefined ) => Number( POTION_BAG.exec( codename ?? "" )?.[2] ?? 0 );
+	const bag = [ ...held ].sort( ( a, b ) => size( b.codename ) - size( a.codename ) )[0];
+	const grain = held.find( item => GRAIN.test( item.codename ?? "" ) );
+	if ( !grain ) return bag?.slot;
+	const me = c.localVitals?.(), pool = (kind === "hp" ? me?.maxHp : me?.maxMp) ?? 0;
+	const bagHeals = POTION_BAG_SIZES.find( b => b.size === size( bag?.codename ) )?.heals ?? 0;
+	return (bagHeals > pool * GRAIN_SHARE && pool ? bag : grain)?.slot;
 }
 
 /*
@@ -184,6 +211,15 @@ export function itemCount( c: HeadlessClient, name: string ): number {
 // ============================================================================
 // NPCs
 
+// The town roles errands ask for by name. Hotan's potion seller is no
+// "Herbalist" (Potion Merchant Manina) and the western smiths are weapon
+// traders, so a hunt outside Hotan paid 5,000 gold to shop in Donwhang
+// (play, 2026-11-29). Every town's codename names the role.
+const TOWN_ROLES: Readonly<Record<string, RegExp>> = {
+	herbalist: /^NPC_[A-Z]+_POTION$/i,
+	blacksmith: /^NPC_[A-Z]+_SMITH$/i
+};
+
 /*
 ================
 findNpc
@@ -208,10 +244,12 @@ npcMatches
 A codename asks for that NPC exactly; anything else is part of a name.
 Codenames nest (NPC_CH_GENARAL, the Jangan general, is the start of
 NPC_CH_GENARAL_SW, _SP and _BO), so a part match sent a quest hand-in to
-the nearest of the four (playtest, 2026-11-27).
+the nearest of the four (playtest, 2026-11-27). A town role (TOWN_ROLES) is also any
+town's NPC of that role, whatever its name.
 ================
 */
 function npcMatches( npc: { readonly codename?: string; readonly search: string; }, wanted: string ): boolean {
+	if ( TOWN_ROLES[wanted]?.test( npc.codename ?? "" ) ) return true;
 	return /^npc_[a-z0-9_]+$/.test( wanted ) ? npc.codename?.toLowerCase() === wanted : npc.search.includes( wanted );
 }
 
@@ -411,6 +449,17 @@ export function inTown( c: HeadlessClient ): boolean {
 
 /*
 ================
+holdsReturnScroll
+================
+*/
+export function holdsReturnScroll( c: HeadlessClient ): boolean {
+	return (c.gameplay?.inventory ?? []).some( i =>
+		i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && !!i.codename && RETURN_SCROLL.test( i.codename )
+	);
+}
+
+/*
+================
 wornLow
 
 Whether worn gear has share of its durability or less left.
@@ -455,14 +504,20 @@ export async function recallToTown( c: HeadlessClient ): Promise<boolean> {
 			i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && !!i.codename && RETURN_SCROLL.test( i.codename )
 		);
 		const scroll = scrolls.find( i => i.codename === INSTANT_RETURN ) ?? scrolls[0];
-		if ( !scroll ) return false;
+		// None in the bag: the premium package's daily instant return.
+		const premium = !scroll &&
+			(c.gameplay?.countJobs ?? []).some( j =>
+				j.uses > 0 && codenameForRef( j.itemRefObjId ) === INSTANT_RETURN
+			);
+		if ( !scroll && !premium ) return false;
 		await standDown( c );
 		const from = c.localPosition()?.point;
 		const before = c.travelState().revision, seq = c.lastEventSeq();
 		const refused = () =>
 			c.eventsSince( seq ).some( e => e.kind === "refused" && /Inventory rejected|Item use/.test( e.text ) );
-		c.command( { kind: "item-use", slot: scroll.slot } );
-		c.note( "task", `Reading ${nameForCodename( scroll.codename )} to save the walk` );
+		if ( scroll ) c.command( { kind: "item-use", slot: scroll.slot } );
+		else c.command( { kind: "premium-command", command: "return" } );
+		c.note( "task", `Reading ${nameForCodename( scroll?.codename ?? INSTANT_RETURN )} to save the walk` );
 		const arrived = await c.sleepUntil(
 			() =>
 				c.isDead() || refused() ||
@@ -471,7 +526,11 @@ export async function recallToTown( c: HeadlessClient ): Promise<boolean> {
 		);
 		if ( c.isDead() ) return false;
 		if ( !refused() ) {
-			if ( arrived && from ) noteRecall( c, from );
+			// Noted even when the arrival was not seen: a player's window reloads
+			// on the teleport, the wait ends blind, and the walk back was eleven
+			// minutes with a reverse return in the bag (play, 2026-11-29). A
+			// scroll that never took effect only costs reverseToSpot its check.
+			if ( from ) noteRecall( c, from );
 			return arrived;
 		}
 	}
@@ -739,17 +798,31 @@ export async function repairAll( c: HeadlessClient ): Promise<number> {
 			return i.slot < BAG_FIRST_SLOT && most > 0 && i.durability !== undefined && i.durability < most;
 		} );
 	if ( !worn().length ) return 0;
-	await openShop( c );
 	const gold = Number( c.gameplay?.progression?.gold ?? 0 );
-	c.command( { kind: "shop-repair", mode: REPAIR_ALL_SLOTS, slot: 0 } );
-	await c.sleepUntil( () => Number( c.gameplay?.progression?.gold ?? 0 ) !== gold || !worn().length, REPAIR_WAIT_MS );
-	const cost = gold - Number( c.gameplay?.progression?.gold ?? 0 );
+	const share = ( i: ReturnType<typeof worn>[number] ) => i.durability! / i.tooltip!.fields!.maxDurability!;
+	const lowestNow = () => Math.min( 1, ...worn().map( share ) );
+	const spent = () => gold - Number( c.gameplay?.progression?.gold ?? 0 );
+	// The first command after the shop opens can be dropped unanswered, as a
+	// sale was (play, 2026-11-29): one that changed nothing goes once more.
+	for ( let attempt = 0; attempt < REPAIR_ATTEMPTS; attempt++ ) {
+		await openShop( c );
+		await inventoryIdle( c );
+		c.command( { kind: "shop-repair", mode: REPAIR_ALL_SLOTS, slot: 0 } );
+		await c.sleepUntil( () => spent() !== 0 || !worn().length, REPAIR_WAIT_MS );
+		if ( spent() !== 0 || lowestNow() >= REPAIRED_SHARE ) break;
+	}
+	const cost = spent();
 	const left = worn();
-	if ( cost <= 0 && left.length ) {
+	const lowest = lowestNow();
+	// Nearly full and nothing to pay: the client reads a higher maximum than
+	// the server repairs to, and the repair had worked (play, 2026-11-28/29).
+	if ( cost <= 0 && left.length && lowest < REPAIRED_SHARE ) {
 		throw new Error(
 			`The smith did not repair: gold unchanged, ${left.length} worn item${
 				left.length > 1 ? "s" : ""
-			} still below full durability${gold < 50 ? " (is the gold enough?)" : ""}. Try sro_repair again.`
+			} still below full durability, the lowest at ${Math.round( lowest * 100 )}%${
+				gold < 50 ? " (is the gold enough?)" : ""
+			}. Try sro_repair again.`
 		);
 	}
 	return cost;

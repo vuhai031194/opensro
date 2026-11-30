@@ -20,6 +20,8 @@ import {
 	type LootContext,
 	lootJunk,
 	storeInWarehouse,
+	unusedShieldElixir,
+	wornDegrees,
 	pickupFilter,
 	pickupWanted
 } from "../src/loot";
@@ -101,6 +103,15 @@ test("Herbs and cures are kept whatever the stock; the alchemy goes to storage, 
 	assert.equal( storeInWarehouse( "ITEM_ETC_HP_POTION_01" ), false );
 });
 
+test("Shield elixirs are sold only by a build whose weapons carry no shield", () => {
+	const shield = "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_SHIELD_B";
+	assert.match( lootJunk( shield, ARCHER ) ?? "", /shield the build does not carry/ );
+	assert.equal( unusedShieldElixir( shield, { ...ARCHER, shield: true, weapons: [ 2 ] } ), false, "a sword" );
+	assert.equal( unusedShieldElixir( shield, { ...ARCHER, weapons: undefined } ), false, "no weapon known" );
+	assert.equal( lootJunk( "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_B", ARCHER ), undefined );
+	assert.equal( lootJunk( "ITEM_EVENT_ARCHEMY_REINFORCE_RECIPE_SHIELD_B", ARCHER ), undefined, "an event one" );
+});
+
 test("The pickup list: gold, gear, herbs, elixirs and the worn bow's arrows; nothing else", () => {
 	// Type words: TID1 bits 2-4, TID2 5-6, TID3 7-10, TID4 11 up.
 	const etc = ( tid3: number, tid4: number ) => (tid4 << 11) | (tid3 << 7) | 0x6c;
@@ -130,4 +141,18 @@ test("The pickup list: gold, gear, herbs, elixirs and the worn bow's arrows; not
 test("A light piece is worth a slot in heavy armour: only clothes and armour refuse to mix", () => {
 	assert.equal( lootJunk( "ITEM_CH_M_LIGHT_02_BA_A_DEF", ARCHER ), undefined );
 	assert.match( lootJunk( "ITEM_CH_M_HEAVY_02_BA_A_DEF", { ...ARCHER, armour: "clothes" } ) ?? "", /do not mix/ );
+});
+
+test("A drop below the character's degree is kept when it is above what its slot wears", () => {
+	const worn = wornDegrees( [
+		{ codename: "ITEM_CH_M_HEAVY_01_HA_C_RARE" },
+		{ codename: "ITEM_CH_M_HEAVY_03_BA_A" },
+		{ codename: "ITEM_CH_BOW_03_C_RARE" }
+	] );
+	const late = { ...ARCHER, level: 20, worn };
+	assert.equal( lootJunk( "ITEM_CH_M_HEAVY_02_HA_A", late ), undefined, "above the worn degree 1 hat" );
+	assert.match( lootJunk( "ITEM_CH_M_HEAVY_01_HA_A", late ) ?? "", /below/, "no better than worn" );
+	assert.match( lootJunk( "ITEM_CH_M_HEAVY_02_BA_A", late ) ?? "", /below/, "the chest already wears 3" );
+	assert.match( lootJunk( "ITEM_CH_BOW_02_A", late ) ?? "", /below/ );
+	assert.match( lootJunk( "ITEM_CH_M_HEAVY_02_HA_A", { ...ARCHER, level: 20 } ) ?? "", /below/ );
 });

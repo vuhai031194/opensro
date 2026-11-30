@@ -11,12 +11,14 @@ serves a drop on the ground (the hunt's pickup), the pick-up pet's bag
 
 - ammunition for another weapon (bolts beside a bow);
 - alchemy materials (Turtleback and the like), which the AI never uses;
+- shield elixirs, for a build whose weapons carry no shield (owner,
+  2026-11-29: bows and spears may sell them);
 - gear for the other race or gender, clothes beside armour (or armour
   beside clothes), a weapon the build does not fight with, a shield beside a
   two-handed weapon, or a degree below the character's.
 
 Gold, rare (_RARE) and event items, quest items, potions and cures,
-elixirs, stones, tablets, scrolls and anything unknown are kept. A full
+every other elixir, stones, tablets, scrolls and anything unknown are kept. A full
 bag's town trip puts the alchemy in the account storage (storeInWarehouse).
 
 What is picked up at all is the owner's list (pickupFilter, by the drop's
@@ -60,6 +62,9 @@ const WEAPON_PARTS: Readonly<Record<string, number>> = {
 };
 const ARMOUR_CLASSES: Readonly<Record<string, string>> = { HEAVY: "heavy", LIGHT: "light", CLOTHES: "clothes" };
 
+// The shop's shield elixirs; event and rented ones are not matched.
+const SHIELD_ELIXIR = /^ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_SHIELD_[AB]$/;
+
 export interface LootContext {
 	// The worn shooting weapon's ammunition (undefined: none worn).
 	readonly ammo?: RegExp;
@@ -71,6 +76,9 @@ export interface LootContext {
 	readonly weapons?: readonly number[];
 	readonly shield: boolean;
 	readonly level: number;
+	// The degree worn in each slot (wornSlot), to know a drop that may
+	// still beat it; absent: only the character's degree is asked.
+	readonly worn?: ReadonlyMap<string, number>;
 }
 
 /*
@@ -80,6 +88,52 @@ degreeForLevel
 */
 export function degreeForLevel( level: number ): number {
 	return Math.floor( (Math.max( 1, level ) - 1) / LEVELS_PER_DEGREE ) + 1;
+}
+
+// A weapon is one slot whatever its kind; armour and jewellery go by part.
+const ARMOUR_SLOT = /^ITEM_(?:CH|EU)_[MW]_(?:HEAVY|LIGHT|CLOTHES)_\d{2}_([A-Z]{2})(?:_|$)/;
+const OTHER_SLOT = /^ITEM_(?:CH|EU)_([A-Z]+)_\d{2}(?:_|$)/;
+
+/*
+================
+wornSlot
+
+The slot an equipment codename fills, as LootContext.worn keys it.
+================
+*/
+export function wornSlot( codename: string ): string | undefined {
+	const armour = ARMOUR_SLOT.exec( codename )?.[1];
+	if ( armour ) return armour;
+	const m = /^ITEM_(CH|EU)_(.+?)_\d{2}(?:_|$)/.exec( codename );
+	if ( m && WEAPON_PARTS[`${m[1]}_${m[2]}`] !== undefined ) return "WEAPON";
+	return OTHER_SLOT.exec( codename )?.[1];
+}
+
+/*
+================
+wornDegrees
+================
+*/
+export function wornDegrees( worn: readonly { readonly codename?: string; }[] ): ReadonlyMap<string, number> {
+	const out = new Map<string, number>();
+	for ( const item of worn ) {
+		const slot = wornSlot( item.codename ?? "" );
+		const degree = Number( /^ITEM_(?:CH|EU)_.+?_(\d{2})(?:_|$)/.exec( item.codename ?? "" )?.[1] ?? 0 );
+		if ( slot && degree ) out.set( slot, Math.min( degree, out.get( slot ) ?? degree ) );
+	}
+	return out;
+}
+
+/*
+================
+unusedShieldElixir
+
+A shield elixir the character has no use for: its weapons are known and
+none of them leaves a hand for a shield.
+================
+*/
+export function unusedShieldElixir( codename: string, ctx: LootContext ): boolean {
+	return !ctx.shield && !!ctx.weapons?.length && SHIELD_ELIXIR.test( codename );
 }
 
 /*
@@ -97,6 +151,7 @@ export function lootJunk( codename: string, ctx: LootContext ): string | undefin
 		return ctx.ammo?.test( codename ) ? undefined : "ammunition for another weapon";
 	}
 	if ( /^ITEM_ETC_ARCHEMY_MATERIAL_/.test( codename ) ) return "an alchemy material the AI does not use";
+	if ( unusedShieldElixir( codename, ctx ) ) return "an elixir for a shield the build does not carry";
 	return gearJunk( codename, ctx );
 }
 
@@ -185,7 +240,14 @@ function gearJunk( codename: string, ctx: LootContext ): string | undefined {
 	if ( !m ) return undefined;
 	const [, race, part, degreeText] = m;
 	if ( ctx.race && race !== ctx.race ) return "gear for the other race";
-	if ( Number( degreeText ) < degreeForLevel( ctx.level ) ) return "gear below the character's degree";
+	// Below the character's degree it is still worth picking up when it is
+	// above what the slot wears (owner, 2026-11-30: armour that beats the
+	// worn piece is kept; a level-20 archer in degree 1 left degree 2 lying).
+	const slot = wornSlot( codename );
+	const worn = slot === undefined ? undefined : ctx.worn?.get( slot );
+	if (
+		Number( degreeText ) < degreeForLevel( ctx.level ) && !(worn !== undefined && Number( degreeText ) > worn)
+	) return "gear below the character's degree";
 	const weapon = WEAPON_PARTS[`${race}_${part}`];
 	if ( weapon !== undefined ) {
 		return ctx.weapons?.length && !ctx.weapons.includes( weapon ) ? "a weapon the build does not use" : undefined;

@@ -25,9 +25,13 @@ The runtime casts skills at game speed. You choose the list once and change it o
    `skills` list does not take a new line: after a "Learned <new skill>" note, restart it with the list
    from `sro_guide topic=skills`. Pass `skills` to
    put area attacks first where monsters come in groups, or single-target ones for lone monsters.
-3. Buffs: pass every self buff you want kept up (imbue, speed, defence) as `buffs`, never in `skills`
-   (the hunt drops a buff or imbue found in `skills`). Only one imbue can be up at a time: name one.
-   Leave out heals and resurrection. A skill the server refuses twice in a row rests for 60 s.
+3. Buffs: leave `buffs` out. The hunt then keeps up the build's imbue (pressed again in the middle of a
+   fight, as it lapses after seconds), the learned guard, attack, hit and range buffs and the speed skill.
+   An imbue costs MP every few seconds: keep MP potions up. A `buffs` list replaces all of that, so pass one
+   only for something the automatic set leaves out, with the imbue in it. Never put a buff in `skills` (the
+   hunt drops it there). Only one imbue can be up at a time. Leave out heals and resurrection. A skill the
+   server refuses twice in a row rests for 60 s. A player who says the damage is weak: check the imbue
+   first (the status MP falls steadily in a fight while it is being cast).
 4. Restart the hunt with the new lists (`sro_hunt_stop`, then `sro_hunt_start ... skills=[...] buffs=[...]`).
 
 ## Berserk (the 5-orb gauge)
@@ -35,7 +39,7 @@ The runtime casts skills at game speed. You choose the list once and change it o
 The status shows "Berserk: N/5"; kills fill it (about 8% a kill near your level, a giant or unique much
 more). Fired, it doubles damage and walking speed for 60 s. The hunt fires it by itself with a full gauge
 when 3 or more monsters stand within 15 units of the target, or the target is a champion, giant, elite or
-unique; an escape at low HP fires it to run. Fire it yourself with `sro_berserk` (or a playbook rule
+unique; a kite at low HP fires it too. Fire it yourself with `sro_berserk` (or a playbook rule
 `{action: "berserk"}`) for:
 
 - a party monster or a unique you chose to fight (sro-elite) - right at the start of the fight;
@@ -45,9 +49,56 @@ unique; an escape at low HP fires it to run. Fire it yourself with `sro_berserk`
 ## Monsters that attack you
 
 The hunt fights back first: a monster hitting the character or its pet within 25 units becomes the target
-at once, whatever the area, level or rank filters say ("Attacked by X: fighting back"). Against a giant,
-unique or titan, or one 5+ levels up, with HP under 40%, it stops the hunt and gets away (berserk, a return
-scroll, or a run to the Herbalist); resume the hunt after.
+at once, whatever the area, level or rank filters say ("Attacked by X: fighting back").
+
+## Kiting a monster that is winning
+
+With HP under 50% and a giant, unique or titan striking, or a monster 5+ levels up (6+ with the full Sun
+set), the hunt kites it by itself ("Kiting X"): Snow Shield, a freeze or frostbite on it, a Lightning dash
+(Ghost Walk, Lightning 32+) or a walk away, a rest until HP is back at 85%, then the fight again. After 3
+rounds it leaves the monster behind ("Leaving X") and hunts on. Only a monster nothing shakes off for 45 s,
+or HP under 15% with no dash and no hold ready, sends it back to town. Do not stop the hunt or read a
+return scroll while it kites.
+Every saved build fights giants by default (a new hunt without `ranks` takes them on; owner, 2026-11-30). A
+build with STR kites one only under 35% HP; full INT kites it earlier, as any monster winning the fight. A
+unique or titan the hunt did not choose (by `ranks` or `targets`) is got away from once and left (one that
+comes after the character is fought). HP held under 35% for 6 s while anything strikes also makes the
+character get clear, recover and fight on.
+
+A full-INT character keeps Snow Shield up while it hunts (it pays part of the damage with MP: keep MP
+potions stocked). Cold gives the shield (mastery 20) and the freezes; Lightning 32 gives the dash.
+
+## Buff scrolls
+
+While hunting the runtime keeps every buff scroll effect on that can run beside the others, one read at a
+time: Trigger (or Hit and Evasion together), +20% damage (the bought ones while more than 3 are held),
+damage absorption, max HP, max MP, STR and INT; a held speed scroll before any bought one. More than 20 of
+one kind is sold on a town trip. Do not read or sell them by hand.
+
+## Slow and freeze skills
+
+A skill that only slows, freezes or stuns (Cold wave, the area freeze) deals no damage, so it slows
+training. The hunt leaves it out of the attacks and the buffs, also when `skills` or `buffs` name it, and
+casts it by itself only to defend: a champion, giant, elite, unique or a monster 5+ levels up that is
+striking the character, and again only once the effect has worn off. Do not cast it in ordinary training.
+Cast it yourself with `sro_cast` only to hold off a strong opponent, a player attacking you included.
+
+## Status effects
+
+The runtime drinks cures by itself, hunting or walking. Freeze, frostbite, burn, shock, poison and zombie
+take a universal pill (the Herbalist's, or a mall cure bag): the smallest held pill that ends what is left,
+again until it is gone. Other bad states (sleep, root, fear and the like, not stun) take a held special
+universal pill, once every 20 s. Keep universal pills in the bag: at the Herbalist the runtime tops them up,
+and it says so once when an effect finds none ("buy some at the Herbalist"). Special pills are expensive and
+are not bought by themselves.
+
+## Fire Shield with a two-handed weapon
+
+With a bow, spear or glaive the hunt raises a learned Fire Shield by itself between fights: it puts a shield
+from the bag on, casts, and wears the weapon (and arrows) again; the effect stays for minutes. It needs a
+Chinese shield the character can wear in the bag, which it then never sells or stores, and a free bag slot.
+When it says it needs a shield, buy the cheapest one of your level. A sword or blade with a shield casts it as
+any buff. If it says the weapon could not be worn again, equip it with `sro_equip` before fighting.
 
 ## The quickslot bar
 

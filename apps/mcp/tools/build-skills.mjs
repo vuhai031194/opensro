@@ -20,7 +20,7 @@ import { claudeSkill, lintSkills, loadSkills, registeredTools } from "./skillpac
 
 const APP_ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), ".." );
 const SKILLS = path.join( APP_ROOT, "skills" );
-const OUT = path.join( APP_ROOT, "dist", "skills" );
+const OUT = path.join( process.env.SRO_MCP_DIST ?? path.join( APP_ROOT, "dist" ), "skills" );
 
 const args = process.argv.slice( 2 );
 const skills = loadSkills( SKILLS );

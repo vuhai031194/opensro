@@ -9,15 +9,20 @@ runtime's state stays in one place.
 
 ===========================================================================
 */
+import { PLAIN_WINDOW } from "./farm";
 import { nearestPlace, recallToTown } from "./actions";
+import type { GroundPickQuery } from "@/engine/contracts/navigation";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
+import { skillCooldown } from "@/engine/foundation/gameplay/skill-cooldowns";
 import { BERSERK_FULL, type TrackedEntity } from "./client";
 import { distance, fromWorld, type WorldPoint } from "./geo";
+import { leaveDeadGround } from "./runtime-field";
 import { MODE_EQUIPMENT, ownPets, pickupOn, petLoots } from "./pets";
 import { lineTo, walkTo } from "./nav";
 import { nameForCodename, nameForSkill } from "./names";
 import { GENERIC_BENCH_MS, type Refusal, refusalMeaning, REFUSALS_TO_BENCH } from "./refusals";
 import { pickupFilter, pickupWanted } from "./loot";
+import { STRONG_LEVELS, STRONG_RANKS } from "./runtime-control";
 import { PICKUP_TRIES, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
 import type { HuntState } from "./runtime-shared";
 import type { Runtime } from "./runtime";
@@ -33,7 +38,15 @@ const RARE_GEAR_DROP = /^ITEM_(CH|EU)_.*_RARE/;
 const LEFT_TOLD_MAX = 200;
 // Drops land a moment after the kill: look for them before the next fight.
 const DROP_SETTLE_MS = 1500;
+const IMBUE_SKILL = /_GIGONGTA_/;
 const TARGET_TIMEOUT_MS = 45000;
+// A fight with no step taken (STALL_MOVED) and no HP off the target: after
+// STALL_RETRY_MS, a little over one attack's swing, the hunter steps up to
+// it for a clear shot, once per target, and attacks again; a target already
+// stepped to, or still unhurt after STALL_GIVE_UP_MS, is left (stallTick).
+const STALL_RETRY_MS = 2500;
+const STALL_GIVE_UP_MS = 7000;
+const STALL_MOVED = 1;
 // Another player this close to a monster is taken to be fighting it.
 const CONTESTED_RADIUS = 6;
 // A target this close to a ranked monster the plan does not fight counts
@@ -41,25 +54,13 @@ const CONTESTED_RADIUS = 6;
 const SHUNNED_RANK_RADIUS = 15;
 const SHUNNED_RANK_PENALTY = 1000;
 // Self-defence in a hunt: an attacker this near comes first. One far too
-// strong (a giant or unique, or ESCAPE_LEVELS above) at under
+// strong (a giant or unique, or STRONG_LEVELS above) at under
 // ESCAPE_HP_PCT is escaped instead: Berserk for speed, a return scroll,
 // else the walk to town.
 const SELF_DEFENCE_RADIUS = 25;
-const ESCAPE_LEVELS = 5;
-const ESCAPE_HP_PCT = 40;
-const ESCAPE_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant", "unique", "titan" ] );
 const BERSERK_CROWD = 3;
 const BERSERK_CROWD_RADIUS = 15;
 const BERSERK_GAP_MS = 3000;
-const BERSERK_RANKS: ReadonlySet<string> = new Set( [
-	"champion",
-	"giant",
-	"elite",
-	"strong elite",
-	"party giant",
-	"unique",
-	"titan"
-] );
 // A skill the server refuses this often in a row rests this long: casting
 // it every second only fills the log (playtest, 2026-11-27: a second imbue
 // refused about 30 times a minute). The hunt fights on with the others.
@@ -85,6 +86,8 @@ const NO_AMMO_REFUSAL = 14;
 const BROKEN_WEAPON_REFUSAL = 15;
 const PASSING_CAST_REFUSALS: ReadonlySet<number> = new Set( [ 4, 7, 9, 19 ] );
 const CHANGE_BENCH_MS = 30 * 60000;
+// The server's refusal of an item used again before its cooldown ended.
+const ITEM_COOLING_REFUSAL = 0x5b;
 const OVERLAP_BENCH_MS = 10 * 60000;
 const AMMO_BENCH_MS = 20000;
 // An item's refusal comes this soon after its use ("Inventory rejected:
@@ -111,6 +114,10 @@ const LINE_MOVED = 10;
 const LINE_DETOUR_MAX = 3;
 const WALLED_SKIPS = 3;
 const WALLED_WINDOW_MS = 60000;
+// This many within WALLED_MOVE_MS leave the area: the shots kept hitting
+// walls while the hunt only said so (play, 2026-11-29).
+const WALLED_MOVE_SKIPS = 8;
+const WALLED_MOVE_MS = 3 * 60000;
 // A pressed skill is not pressed again for its cooldown (at most this long)
 // unless the server refuses it: the client drops its cooldown stand-in
 // while the press waits behind an attack, and the second press drew
@@ -132,16 +139,20 @@ export function huntTick( this: Runtime, h: HuntState ) {
 	const c = this.client, now = Date.now();
 	const here = c.localPosition();
 	if ( !here ) return;
+	const level = c.gameplay?.progression?.level;
+	const all = c.tracked();
+	// Out of a fight that is being lost comes before every errand, whoever
+	// the current target is: a giant engaged at full HP was never fled
+	// (review, 2026-11-29).
+	if ( this.threatTick( h, all, here, level ?? 1, now ) ) return;
 	if ( this.supplyTick( h, now ) || this.reloadTick( now ) ) return;
 	this.syncQuickslots( h.plan );
 	if ( !h.target ) this.petTick();
-	const level = c.gameplay?.progression?.level;
 	if ( h.plan.stopAtLevel && level && level >= h.plan.stopAtLevel ) {
 		return this.stopHunt( `reached level ${level}` );
 	}
 	if ( h.plan.maxMinutes && now - h.startedAt > h.plan.maxMinutes * 60000 ) return this.stopHunt( "time limit" );
 
-	const all = c.tracked();
 	let target = all.find( e => e.gid === h.target );
 	if ( h.target && (!target || target.hp === 0) ) {
 		h.target = 0;
@@ -162,7 +173,6 @@ export function huntTick( this: Runtime, h: HuntState ) {
 	// far monsters while one beat on it).
 	const attacker = this.nearestAttacker( all, here.point );
 	if ( attacker && attacker.gid !== h.target && !(target && this.attackers().has( target.gid )) ) {
-		if ( this.escapeFrom( attacker, level ?? 1 ) ) return;
 		if ( !h.defending.has( attacker.gid ) ) {
 			h.defending.add( attacker.gid );
 			c.note( "hunt", `Attacked by ${attacker.name}: fighting back` );
@@ -181,6 +191,7 @@ export function huntTick( this: Runtime, h: HuntState ) {
 	if ( !target ) {
 		this.buildTick( now );
 		this.outfitTick( now );
+		if ( this.wardrobeTick( h, now ) ) return;
 		this.speedTick( now );
 		if ( this.wearTick( now ) ) return;
 		if ( this.bagTick( h, now ) ) return;
@@ -190,6 +201,7 @@ export function huntTick( this: Runtime, h: HuntState ) {
 	if ( !target && h.plan.loot && this.lootTick( h, all, here.point, now ) ) return;
 
 	if ( !target ) {
+		if ( this.fireShieldTick( h, now ) ) return;
 		if ( this.buffTick( h, now ) ) return;
 		this.checkLines( all, here.point, h );
 		const next = this.pickTarget( all, here.point, h, level ?? 1 );
@@ -207,8 +219,11 @@ export function huntTick( this: Runtime, h: HuntState ) {
 		return;
 	}
 
+	if ( this.stallTick( h, target, here.point, now ) ) return;
 	this.berserkTick( target, all );
+	if ( this.imbueTick( h ) ) return;
 	if ( now - h.lastCastAt > CAST_GAP_MS ) {
+		if ( this.controlTick( h, target, level ?? 1, now ) ) return;
 		const skill = this.readySkill( this.attackSkills( h.plan ) );
 		if ( skill !== undefined ) {
 			this.pressSkill( skill, target.gid );
@@ -221,6 +236,59 @@ export function huntTick( this: Runtime, h: HuntState ) {
 		c.command( { kind: "attack", gid: target.gid } );
 		h.lastAttackAt = now;
 	}
+}
+
+/*
+================
+stallTick
+
+The hunter neither moves nor hurts its target: something is wrong (owner,
+2026-11-28: standing still without attacking must be seen and handled at
+once; the hunt waited TARGET_TIMEOUT_MS on a target no shot reached).
+Mostly the shot is blocked with no word from the server: 39 stalls of 7 s
+in half an hour (play, 2026-11-29), so the hunter now closes in first, then
+leaves the target and notes it as stuck. True when it stepped or left.
+================
+*/
+export function stallTick(
+	this: Runtime,
+	h: HuntState,
+	target: TrackedEntity,
+	here: WorldPoint,
+	now: number
+): boolean {
+	const s = h.stall;
+	if ( !s || s.gid !== target.gid || s.hp !== target.hp || distance( here, s.at ) > STALL_MOVED ) {
+		h.stall = { gid: target.gid, hp: target.hp, at: here, since: now, retried: false };
+		return false;
+	}
+	const still = now - s.since;
+	// Closed in on it once already and still no hurt: waiting longer is waste.
+	const stepped = h.steppedTo === target.gid;
+	if ( still >= STALL_GIVE_UP_MS || stepped && still >= STALL_RETRY_MS ) {
+		h.skipped.add( target.gid );
+		this.walledUntil.set( target.gid, now + WALLED_ATTACKER_MS );
+		h.target = 0;
+		h.stall = null;
+		this.client.note(
+			"stuck",
+			`No damage on ${target.name} for ${
+				Math.round( still / 1000 )
+			} s while standing still: taking another target`
+		);
+		leaveDeadGround( this, h, here, now );
+		return true;
+	}
+	if ( !s.retried && still >= STALL_RETRY_MS ) {
+		h.stall = { gid: target.gid, hp: target.hp, at: here, since: now, retried: true };
+		h.steppedTo = target.gid;
+		// The next stall counts from the step; the attack follows when the
+		// walker stands again (huntTick).
+		h.lastAttackAt = 0;
+		void this.stepAround( h, target );
+		return true;
+	}
+	return false;
 }
 
 /*
@@ -245,6 +313,29 @@ export function buffTick( this: Runtime, h: HuntState, now: number ): boolean {
 	if ( ready === undefined ) return false;
 	this.pressSkill( ready );
 	h.lastBuffAt = now;
+	return true;
+}
+
+/*
+================
+imbueTick
+
+An imbue lasts seconds (Fire's runs 5 and is ready again in 5), so it is
+pressed again whenever it lapses, in a fight too: it carries much of an INT
+archer's damage (play, 2026-11-28). True when it pressed.
+================
+*/
+export function imbueTick( this: Runtime, h: HuntState ): boolean {
+	const catalog = this.client.gameplay?.skillCatalog ?? [];
+	const active = new Set(
+		(this.client.gameplay?.buffSlots ?? []).filter( s => s.state === "active" ).map( s => s.effect.skill )
+	);
+	const lapsed = this.usableBuffs( h.plan ).filter( id =>
+		!active.has( id ) && IMBUE_SKILL.test( catalog.find( s => s.id === id )?.name ?? "" )
+	);
+	const ready = this.readySkill( lapsed );
+	if ( ready === undefined ) return false;
+	this.pressSkill( ready );
 	return true;
 }
 
@@ -303,10 +394,21 @@ export function pickTarget(
 		e.kind === "monster" && e.hp !== 0 && !!e.rank && !h.plan.ranks.includes( e.rank )
 	);
 	let best: TrackedEntity | undefined, bestDistance = Infinity;
+	// The Sun set takes stronger monsters than the plan's ceiling (farm.ts).
+	const window = this.farmWindowNow( level );
+	// A full-INT build farms nothing above itself (int-farm.ts); a fight on
+	// the way still answers whatever strikes.
+	const above = window.capped && !h.returnTo ?
+		Math.min( 0, h.plan.maxLevelAbove ) :
+		window.above > PLAIN_WINDOW.above ?
+		Math.max( window.above, h.plan.maxLevelAbove ) :
+		h.plan.maxLevelAbove;
 	for ( const e of all ) {
 		if ( e.kind !== "monster" || e.hp === 0 || h.skipped.has( e.gid ) ) continue;
+		// Left for a wall a moment ago, by this hunt or the one before.
+		if ( (this.walledUntil.get( e.gid ) ?? 0) > Date.now() ) continue;
 		if ( distance( e.pos, h.plan.center ) > h.reach ) continue;
-		if ( e.level !== undefined && e.level > level + h.plan.maxLevelAbove ) continue;
+		if ( e.level !== undefined && e.level > level + above ) continue;
 		if ( e.rank && !h.plan.ranks.includes( e.rank ) ) continue;
 		const label = e.search;
 		if ( want.length && !want.some( w => label.includes( w ) ) ) continue;
@@ -415,7 +517,10 @@ that skill rests for SKILL_REST_MS (readySkill skips it).
 */
 export function skillRefused( this: Runtime, now: number, code: number ) {
 	const id = this.lastCastSkill;
-	if ( !id ) return;
+	// A cast refused as the character dies says nothing of the skill: one
+	// benched the main attack "until the learned skills change" (playtest,
+	// 2026-11-30).
+	if ( !id || this.client.isDead() || this.client.localVitals()?.hp === 0 ) return;
 	if ( code === COOLDOWN_REFUSAL ) {
 		this.pressHeldUntil.set(
 			id,
@@ -507,8 +612,10 @@ export function answerRefusal( this: Runtime, r: Refusal, now: number ): boolean
 itemRefused
 
 An item the runtime used was refused: one whose effect is already on
-waits until the effects change; anything else refused again and again
-is benched (genericBench). Items are asked through useItem, which
+waits until the effects change; one still cooling down is only early and
+never counts (three such refusals benched an HP grain for 10 minutes beside
+a giant: playtest, 2026-11-29); anything else refused again and again is
+benched (genericBench). Items are asked through useItem, which
 reads the bench.
 ================
 */
@@ -521,6 +628,7 @@ export function itemRefused( this: Runtime, codename: string, r: Refusal, now: n
 		const meaning = refusalMeaning( { family: "cast", code: OVERLAP_REFUSAL } );
 		return this.benchAction( key, name, meaning, now + OVERLAP_BENCH_MS, "buffs", "the effects on change" );
 	}
+	if ( r.family === "inventory" && r.code === ITEM_COOLING_REFUSAL ) return;
 	const streak = this.ledger.count( key, `${r.family}:${r.code}`, now );
 	if ( streak >= REFUSALS_TO_BENCH ) this.genericBench( key, name, refusalMeaning( r ), streak, now );
 }
@@ -670,8 +778,14 @@ export function wallSkipped( this: Runtime, h: HuntState, gid: number, name?: st
 	for ( const [walled, until] of this.walledUntil ) if ( until <= now ) this.walledUntil.delete( walled );
 	this.walledUntil.set( gid, now + WALLED_ATTACKER_MS );
 	this.client.note( "hunt", `Something blocks the line to ${name ?? "the target"}: taking another target` );
-	this.wallSkips = [ ...this.wallSkips.filter( t => now - t < WALLED_WINDOW_MS ), now ];
-	if ( this.wallSkips.length >= WALLED_SKIPS && !this.warnedWalled ) {
+	this.wallSkips = [ ...this.wallSkips.filter( t => now - t < WALLED_MOVE_MS ), now ];
+	if ( this.wallSkips.length >= WALLED_MOVE_SKIPS && !h.plan.stay && !h.plan.targets.length && !this.unsticking ) {
+		this.wallSkips = [];
+		this.client.note( "hunt", "The shots keep hitting walls here: leaving the area" );
+		void this.leaveStuckArea( h );
+		return;
+	}
+	if ( this.wallSkips.filter( t => now - t < WALLED_WINDOW_MS ).length >= WALLED_SKIPS && !this.warnedWalled ) {
 		this.warnedWalled = true;
 		this.client.note(
 			"hunt",
@@ -764,34 +878,6 @@ export function nearestAttacker(
 
 /*
 ================
-escapeFrom
-
-An attacker far too strong while HP runs low: stop the hunt and get
-away (Berserk for speed, a return scroll, else the walk to the nearest
-Herbalist's town). True when the escape took over.
-================
-*/
-export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: number ): boolean {
-	const me = this.client.localVitals();
-	if ( !me?.maxHp || ((me.hp ?? me.maxHp) / me.maxHp) * 100 >= ESCAPE_HP_PCT ) return false;
-	const tooStrong = (!!attacker.rank && ESCAPE_RANKS.has( attacker.rank )) ||
-		(attacker.level ?? 0) >= level + ESCAPE_LEVELS;
-	if ( !tooStrong ) return false;
-	const plan = this.hunt ? workingPlan( this.hunt ) : null;
-	this.stopHunt( `escaping ${attacker.rank ? `${attacker.rank} ` : ""}${attacker.name} at low HP` );
-	if ( plan ) this.lastPlan = plan;
-	this.fireBerserk( `escaping ${attacker.name}` );
-	return this.runTask( `get away from ${attacker.name}`, async () => {
-		if ( await recallToTown( this.client ) ) return "read a return scroll to town";
-		const town = nearestPlace( this.client, "Herbalist" );
-		if ( !town ) return "no town known to run to";
-		const r = await walkTo( this.client, this.deps.nav, town.at, TRIP_TIMEOUT_MS, () => this.taskAborted );
-		return r.arrived ? `ran to ${town.name}` : `ran as far as (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})`;
-	}, false );
-}
-
-/*
-================
 fireBerserk
 
 Fire a full Berserk gauge, saying why; false when it is not full (or
@@ -823,7 +909,7 @@ export function berserkTick( this: Runtime, target: TrackedEntity, all: readonly
 			.length;
 	if ( crowd >= BERSERK_CROWD ) {
 		this.fireBerserk( `${crowd} monsters around ${target.name}` );
-	} else if ( target.rank && BERSERK_RANKS.has( target.rank ) ) {
+	} else if ( target.rank && STRONG_RANKS.has( target.rank ) ) {
 		this.fireBerserk( `${target.rank} ${target.name}` );
 	}
 }
@@ -832,12 +918,18 @@ export function berserkTick( this: Runtime, target: TrackedEntity, all: readonly
 ================
 pressSkill
 
-Cast a skill (at gid, or on oneself) and hold it for its cooldown, so
-a press still waiting behind an attack is not sent twice.
+Cast a skill (at gid, at a pick ray's ground point, or on oneself) and
+hold it for its cooldown, so a press still waiting behind an attack is not
+sent twice.
 ================
 */
-export function pressSkill( this: Runtime, id: number, gid?: number ) {
-	this.client.command( gid === undefined ? { kind: "skill", skillId: id } : { kind: "skill", skillId: id, gid } );
+export function pressSkill( this: Runtime, id: number, gid?: number, query?: GroundPickQuery ) {
+	this.client.command( {
+		kind: "skill",
+		skillId: id,
+		...(gid === undefined ? {} : { gid }),
+		...(query ? { query } : {})
+	} );
 	this.lastCastSkill = id;
 	this.lastCastAt = Date.now();
 	const cooldown = this.client.gameplay?.skillCatalog?.find( s => s.id === id )?.cooldownMs ?? 0;
@@ -872,17 +964,15 @@ export function readySkill( this: Runtime, rotation: readonly number[] ): number
 	if ( !g ) return undefined;
 	const learned = new Set( g.skills ?? [] );
 	const now = this.client.simTimeMs;
-	const cooling = new Set(
-		(g.skillCooldowns ?? []).filter( cd => cd.startedAtMs + cd.durationMs > now ).map( cd => cd.skill )
-	);
 	const mp = this.client.localVitals()?.mp ?? Infinity, wallNow = Date.now();
 	for ( const id of rotation ) {
+		const meta = g.skillCatalog?.find( s => s.id === id );
 		if (
-			!learned.has( id ) || cooling.has( id ) || (this.skillRestUntil.get( id ) ?? 0) > wallNow ||
+			!learned.has( id ) || skillCooldown( g.skillCooldowns ?? [], id, meta?.cooldownGroup ?? 0, now ) ||
+			(this.skillRestUntil.get( id ) ?? 0) > wallNow ||
 			(this.pressHeldUntil.get( id ) ?? 0) > wallNow ||
 			this.bench.benched( `skill:${id}`, wallNow, this.fingerprint )
 		) continue;
-		const meta = g.skillCatalog?.find( s => s.id === id );
 		if ( meta?.mp !== undefined && meta.mp > mp ) continue;
 		return id;
 	}

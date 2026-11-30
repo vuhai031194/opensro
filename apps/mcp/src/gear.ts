@@ -68,7 +68,7 @@ export const WEAPON_KINDS: Record<number, string> = {
 const WORN_SOCKETS = 13;
 // A reqi pair of kind 4 names the shield socket (press-admission.ts reqiCase).
 const REQI_SHIELD = 4;
-const TWO_HANDED_KINDS: ReadonlySet<number> = new Set( [ 4, 5, 6, 8, 9, 11, 12, 13, 14, 16 ] );
+export const TWO_HANDED_KINDS: ReadonlySet<number> = new Set( [ 4, 5, 6, 8, 9, 11, 12, 13, 14, 16 ] );
 
 // The weapon kinds each build fights with (guide.ts BUILDS).
 export const BUILD_WEAPONS: Record<string, readonly number[]> = {

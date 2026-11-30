@@ -50,6 +50,25 @@ function offerLine( m: MallState, o: MallOffer ): string {
 	return `#${o.packageId} ${offerName( o )}: ${price( o )} (up to ${o.purchaseLimit} at once) [${tabLabel( m, o )}]`;
 }
 
+// Pet summons wear from level 5 (itemdata's ReqLevel of every COS_P scroll
+// and flute).
+const PET_SUMMON = /_COS_P_(?:[A-Z_]+_SCROLL(?:_SILK)?|FLUTE[A-Z_]*)$/;
+const PET_SUMMON_LEVEL = 5;
+
+/*
+================
+summonsTooEarly
+
+What to say after buying a pet summon the character cannot use yet: a
+level-1 character bought one and learned it only from the refused summon
+(playtest, 2026-11-29).
+================
+*/
+export function summonsTooEarly( codenames: readonly string[], level: number ): string | undefined {
+	if ( level >= PET_SUMMON_LEVEL || !codenames.some( n => PET_SUMMON.test( n ) ) ) return undefined;
+	return `A pet can be summoned from level ${PET_SUMMON_LEVEL}: keep it and use sro_pet action=summon then.`;
+}
+
 export function registerMallTools( ctx: Ctx ) {
 	const { server } = ctx;
 
@@ -124,7 +143,14 @@ export function registerMallTools( ctx: Ctx ) {
 					} is an enhancement good. The AI enhances nothing unless the player asks; if they did, buy with player_asked_alchemy=true.`
 				);
 			}
-			return ok( await purchase( c, m, o, a.quantity ) );
+			const bought = await purchase( c, m, o, a.quantity );
+			const early = summonsTooEarly( codenames, c.gameplay?.progression?.level ?? 0 );
+			return ok(
+				early ?
+					`${bought}
+${early}` :
+					bought
+			);
 		} )
 	);
 }

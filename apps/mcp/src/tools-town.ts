@@ -12,7 +12,7 @@ the background as runtime tasks so the model is not held for minutes.
 import { z } from "zod";
 import { buy, closeNpc, goToNpc, openShop, repairAll, restock, sell, shopText, BAG_FIRST_SLOT } from "./actions";
 import type { HeadlessClient } from "./client";
-import { fail, guard, ok, requireAlive, requireWorld, type Ctx } from "./context";
+import { fail, guard, ok, requireAlive, requireWorld, type Ctx, pauseHunt } from "./context";
 import { itemSearch, text } from "./names";
 
 // A background trip may cross a town and back.
@@ -42,7 +42,8 @@ export function registerTownTools( ctx: Ctx ) {
 			inputSchema: { gid: z.number().int().optional(), name: z.string().optional() }
 		},
 		guard( async ( { gid, name }: { gid?: number; name?: string; } ) => {
-			const { c } = requireAlive( ctx );
+			const { c, rt } = requireAlive( ctx );
+			pauseHunt( rt );
 			const { npc, services } = await goToNpc( c, ctx.nav, { gid, name } );
 			return ok( `Selected ${npc.name} (gid ${npc.gid}). Offers: ${services.join( ", " ) || "nothing"}.` );
 		} )

@@ -14,7 +14,10 @@ move to a better area (runtime areaTick) rank by it.
 
 ===========================================================================
 */
+import { EXHAUSTED, FAR_PLAN, measureByStrides } from "./nav-stride";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fromWorld, type WorldPoint, distance, toWorld } from "./geo";
+import { type FarmWindow, PLAIN_WINDOW } from "./farm";
 import { type AtlasEntry, DISTANCE_SCALE, type HuntArea, huntAreas } from "./guide";
 import type { NavQuery } from "./nav";
 
@@ -22,21 +25,40 @@ import type { NavQuery } from "./nav";
 const ORIGIN_CELL = 200;
 // Spawn points this far past a hunt's radius are still its monsters.
 const LEVEL_MARGIN = 20;
-// A hunt moving itself (betterArea): monsters at most this far above the
-// character, a walk at most this long (12 minutes, a ferry on the way: a
+// A hunt moving itself (betterArea): monsters at most one level above the
+// character without the Sun set (farm.ts), a walk at most this long (12 minutes, a ferry on the way: a
 // reverse return brings it back from town afterwards), an area at least this
 // far from the one it leaves; the first MOVE_CHOICES reached of
 // MOVE_CANDIDATES are compared, asked for at most MOVE_BUDGET_MS.
 const MOVE_ABOVE = 1;
+const CAPPED_BELOW_MOST = 20;
+// Open ground: walks from an area's centre to its farthest nests, this
+// many of them. A walk much longer than the straight line means walls or
+// water inside the area; OPEN_LEAST bounds what that costs its score.
+const OPEN_PROBES = 2;
+const OPEN_LEAST = 0.3;
 const MOVE_MAX_WALK = 3500;
 const MOVE_FAR_ENOUGH = 150;
+// A place fled from is kept farther off: strong monsters roam, and a move
+// 150 units from one escape ran into the same giant (play, 2026-11-29).
+const DANGER_FAR_ENOUGH = 350;
 const MOVE_CANDIDATES = 12;
 const MOVE_CHOICES = 3;
 const MOVE_BUDGET_MS = 120000;
+// A leftover group beside a dense field reads as an area of its own and,
+// being a few steps nearer, was walked and chosen first: one kill in 1.6
+// minutes where 27 nests lay 150 units on (play, 2026-11-29). Areas with
+// under this share of the richest candidate's nests are looked at only when
+// no richer one is reached.
+const DENSE_SHARE = 0.5;
 
 // A walk's length in map units; null when no walk reaches; undefined when
 // the route service cannot be asked.
 export type Walk = number | null | undefined;
+
+interface KeptWalk {
+	readonly walk: number;
+}
 
 /*
 ================
@@ -44,13 +66,40 @@ Walks
 
 Walk lengths from the server's planner, one question per origin cell and
 goal. An unreachable goal costs the planner up to half a minute, so its
-answer (a timeout too) is remembered like any other.
+answer (a timeout too) is remembered like any other. With a file the walks
+found are kept across restarts: the first route across the map held the
+character in town for 106 s after every restart (play, 2026-11-29). "No
+walk" answers are not kept there: a search past its time reads the same,
+and a kept one shut routes for hours (play, same day).
 ================
 */
 export class Walks {
 	private readonly asked = new Map<string, Promise<Walk>>();
+	private readonly kept = new Map<string, KeptWalk>();
 
-	constructor( private readonly nav: NavQuery | null ) {}
+	constructor( private readonly nav: NavQuery | null, private readonly file?: string ) {
+		if ( !file ) return;
+		try {
+			const saved = JSON.parse( readFileSync( file, "utf8" ) ) as Record<string, KeptWalk>;
+			for ( const [key, k] of Object.entries( saved ) ) {
+				if ( typeof k.walk !== "number" ) continue;
+				this.kept.set( key, { walk: k.walk } );
+				this.asked.set( key, Promise.resolve( k.walk ) );
+			}
+		} catch {
+			// None saved yet, or unreadable: asked afresh.
+		}
+	}
+
+	private keep( key: string, walk: number | null ) {
+		if ( !this.file || walk === null ) return;
+		this.kept.set( key, { walk } );
+		try {
+			writeFileSync( this.file, JSON.stringify( Object.fromEntries( this.kept ) ) );
+		} catch {
+			// The answer stays in memory; the next one tries the file again.
+		}
+	}
 
 	length( from: WorldPoint, to: WorldPoint ): Promise<Walk> {
 		const key = `${Math.round( from.x / ORIGIN_CELL )},${Math.round( from.y / ORIGIN_CELL )}>${
@@ -60,6 +109,7 @@ export class Walks {
 		if ( !walk ) {
 			walk = this.ask( from, to ).then( answer => {
 				if ( answer === undefined ) this.asked.delete( key );
+				else this.keep( key, answer );
 				return answer;
 			} );
 			this.asked.set( key, walk );
@@ -76,12 +126,13 @@ export class Walks {
 			const h = await nav.ask( { op: "height", at: pose } );
 			return { ...pose, y: h.ok && h.height !== undefined ? h.height : 0 };
 		};
-		const route = await nav.ask( {
-			op: "route",
-			smooth: true,
-			from: await ground( from ),
-			to: await ground( to )
-		} );
+		const start = await ground( from ), end = await ground( to );
+		// A long walk, and one the search gave up on, is measured a stride at
+		// a time (nav-stride.ts).
+		const far = distance( from, to ) > FAR_PLAN;
+		if ( far ) return await measureByStrides( nav, start, from, end, to );
+		const route = await nav.ask( { op: "route", smooth: true, from: start, to: end } );
+		if ( route.status === EXHAUSTED ) return await measureByStrides( nav, start, from, end, to );
 		if ( route.ok && route.points?.length ) {
 			let length = 0, at = from;
 			for ( const p of route.points ) {
@@ -183,10 +234,32 @@ export function areaLevel( atlas: readonly AtlasEntry[], center: WorldPoint, rad
 
 /*
 ================
+openness
+
+How straight the walks inside an area are, OPEN_LEAST to 1; 1 where the
+route service cannot say.
+================
+*/
+export async function openness( area: HuntArea, walks: Pick<Walks, "length"> ): Promise<number> {
+	const far = [ ...area.points ]
+		.sort( ( a, b ) => distance( b, area.center ) - distance( a, area.center ) )
+		.slice( 0, OPEN_PROBES );
+	let sum = 0, count = 0;
+	for ( const point of far ) {
+		const straight = distance( area.center, point ), walk = await walks.length( area.center, point );
+		if ( walk === undefined || straight < 1 ) continue;
+		sum += walk === null ? OPEN_LEAST : Math.max( OPEN_LEAST, Math.min( 1, straight / Math.max( walk, 1 ) ) );
+		count++;
+	}
+	return count ? sum / count : 1;
+}
+
+/*
+================
 betterArea
 
 The best area for the level that a walk of at most MOVE_MAX_WALK reaches
-from origin, other than the one around current; undefined when none does
+from origin, other than the ones around current and avoid; undefined when none does
 or the route service cannot say.
 ================
 */
@@ -197,22 +270,66 @@ export async function betterArea(
 		readonly origin: WorldPoint;
 		readonly current: WorldPoint;
 		readonly supply: readonly WorldPoint[];
+		// Centres to keep away from too (patrols that stuck there).
+		readonly avoid?: readonly WorldPoint[];
+		// Places fled from, and the species fled from more than once: areas
+		// with those are taken only when there is no other.
+		readonly fled?: readonly { readonly x: number; readonly y: number; }[];
+		readonly shun?: ReadonlySet<number>;
+		// The monster levels to look for first (farm.ts).
+		readonly window?: FarmWindow;
 	},
 	walks: Pick<Walks, "length">
 ): Promise<{ area: HuntArea; walk: number; } | undefined> {
-	const areas = huntAreas( atlas, {
+	const strong = q.window && (q.window.capped || q.window.above > PLAIN_WINDOW.above) ? q.window : undefined;
+	const levels = strong ?
+		{ below: strong.below, above: strong.above, sweet: strong.sweet } :
+		{ above: MOVE_ABOVE };
+	const near = huntAreas( atlas, {
 		level: q.level,
 		from: q.origin,
-		above: MOVE_ABOVE,
+		...levels,
 		limit: MOVE_CANDIDATES,
 		maxDistance: MOVE_MAX_WALK,
 		supply: q.supply
-	} ).filter( a => distance( a.center, q.current ) > MOVE_FAR_ENOUGH );
-	const { reached } = await reachableAreas( areas, q.origin, walks, {
-		want: MOVE_CHOICES,
-		budgetMs: MOVE_BUDGET_MS
-	} );
-	return reached.flatMap( r =>
-		r.walk !== undefined && r.walk <= MOVE_MAX_WALK ? [ { area: r.area, walk: r.walk } ] : []
-	).sort( ( a, b ) => walkScore( b.area, b.walk ) - walkScore( a.area, a.walk ) )[0];
+	} ).filter( a =>
+		[ q.current, ...(q.avoid ?? []) ].every( left => distance( a.center, left ) > MOVE_FAR_ENOUGH ) &&
+		(q.fled ?? []).every( f => Math.hypot( a.center.x - f.x, a.center.y - f.y ) > DANGER_FAR_ENOUGH )
+	);
+	const calm = near.filter( a => !a.species.some( s => q.shun?.has( s.refObjId ) ) );
+	const areas = calm.length ? calm : near;
+	const richest = Math.max( 0, ...areas.map( a => a.anchors ) );
+	const dense = ( a: HuntArea ) => a.anchors >= richest * DENSE_SHARE;
+	const deadline = Date.now() + MOVE_BUDGET_MS;
+	const scored: { area: HuntArea; walk: number; score: number; }[] = [];
+	for ( const group of [ areas.filter( dense ), areas.filter( a => !dense( a ) ) ] ) {
+		const { reached } = await reachableAreas( group, q.origin, walks, {
+			want: MOVE_CHOICES,
+			budgetMs: Math.max( 0, deadline - Date.now() )
+		} );
+		for ( const r of reached ) {
+			if ( r.walk === undefined || r.walk > MOVE_MAX_WALK ) continue;
+			const score = walkScore( r.area, r.walk ) * await openness( r.area, walks );
+			scored.push( { area: r.area, walk: r.walk, score } );
+		}
+		if ( scored.length ) break;
+	}
+	const best = scored.sort( ( a, b ) => b.score - a.score )[0];
+	if ( best ) return { area: best.area, walk: best.walk };
+	// A capped window never goes up: it looks further down instead, once.
+	if ( strong?.capped ) {
+		if ( strong.below < CAPPED_BELOW_MOST ) {
+			return betterArea( atlas, { ...q, window: { ...strong, below: CAPPED_BELOW_MOST } }, walks );
+		}
+		if ( !q.fled?.length ) return undefined;
+	} else if ( strong ) {
+		// Nothing for a strong character within reach: the ordinary window.
+		return betterArea( atlas, { ...q, window: undefined }, walks );
+	}
+	if ( !q.fled?.length ) return undefined;
+	// Nothing clear of every place fled from: those count again, rather than
+	// stay on monsters outgrown (play, 2026-11-29: level 66 stayed on level
+	// 62 with the next field shut by one giant seen there).
+	const fled = ( p: WorldPoint ) => q.fled!.some( f => Math.hypot( p.x - f.x, p.y - f.y ) < 1 );
+	return betterArea( atlas, { ...q, fled: [], avoid: q.avoid?.filter( p => !fled( p ) ) }, walks );
 }

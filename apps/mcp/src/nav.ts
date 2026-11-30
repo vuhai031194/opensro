@@ -15,6 +15,7 @@ short straight steps with detours, which works in the open field only.
 
 ===========================================================================
 */
+import { EXHAUSTED, FAR_PLAN, strideToward } from "./nav-stride";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -45,6 +46,7 @@ const MAX_REPLANS = 6;
 const STALL_PAUSE_MS = 1000;
 // How long a walk waits for an open NPC to close before it sets off.
 const NPC_CLOSE_MS = 2000;
+const NPC_CLOSE_ATTEMPTS = 2;
 const REPLAN_PROGRESS = 8;
 // After two stalls in a row, a short step aside before the next plan:
 // what a player does when the character rubs along a wall or a gate post.
@@ -75,6 +77,9 @@ const NUDGE_TURNS = [ 0, 1, -1, 2, -2, 3, -3, 4 ] as const;
 const MAX_CLICK = 22;
 // A hard route searches from both ends and in full: about 25 s at worst.
 const QUERY_TIMEOUT_MS = 30000;
+// A walk out of time is not a walk stuck: unsaid, "stopped at" sent the
+// search after walls that were not there (playtest, 2026-11-30).
+const TIMED_OUT = "time limit reached while still walking; call again to continue";
 const NAV_DEBUG = process.env.SRO_MCP_NAV_DEBUG === "1";
 
 function trace( ...words: unknown[] ) {
@@ -84,6 +89,21 @@ function trace( ...words: unknown[] ) {
 		...words.map( w => typeof w === "string" ? w : JSON.stringify( w ) )
 	);
 }
+
+// Out of a spot the planner answers "blocked" from: short clicks around it,
+// back the way the walk came first (Earth Ghost Canyon, play, 2026-11-29: a
+// walker 6 units off an open path found no route in any direction). Eighth
+// turns off the heading to the goal, then the same ones farther out.
+const POCKET_TURNS = [ 4, 3, -3, 2, -2, 1, -1, 0, 4, 3, -3, 2 ] as const;
+const POCKET_STEP = 8;
+const POCKET_NEAR_STEPS = 8;
+
+// A walk that sets foot on no new ground (squares of GROUND_CELL) for this
+// long goes nowhere: out of Hotan it paced a corner for its whole time, twice,
+// and later went to and fro over 120 units for five minutes (play,
+// 2026-11-29). A long way round keeps finding new ground.
+const GROUND_CELL = 40;
+const STILL_MS = 2 * 60000;
 
 // Blind fallback walk.
 const STEP = 60;
@@ -100,14 +120,14 @@ export interface WalkResult {
 	readonly note?: string;
 }
 
-interface NavPose {
+export interface NavPose {
 	readonly region: number;
 	readonly x: number;
 	readonly y: number;
 	readonly z: number;
 }
 
-interface NavAnswer {
+export interface NavAnswer {
 	readonly id: number;
 	readonly ok: boolean;
 	readonly error?: string;
@@ -127,7 +147,9 @@ interface NavAnswer {
 NavQuery
 
 One long-lived helper process; requests are answered in order, matched
-by id.
+by id. Given idleMs, the process is let go after that long without a
+question and started again at the next: each holds 60 to 90 MB, and several
+players on one machine ran it out of memory (2026-11-30).
 ================
 */
 export class NavQuery {
@@ -135,8 +157,13 @@ export class NavQuery {
 	private nextId = 0;
 	private readonly pending = new Map<number, ( answer: NavAnswer ) => void>();
 	failure = "";
+	private idle: ReturnType<typeof setTimeout> | undefined;
 
-	constructor( private readonly exe: string, private readonly worldAuthority: string ) {}
+	constructor(
+		private readonly exe: string,
+		private readonly worldAuthority: string,
+		private readonly idleMs?: number
+	) {}
 
 	available(): boolean {
 		return existsSync( this.exe ) && existsSync( this.worldAuthority ) && !this.failure;
@@ -162,6 +189,8 @@ export class NavQuery {
 		} );
 		proc.stderr.on( "data", chunk => console.error( `[sro-navquery] ${String( chunk ).trim()}` ) );
 		proc.on( "exit", code => {
+			// One let go for being idle may end after the next has started.
+			if ( this.proc !== proc && this.proc !== null ) return;
 			if ( code ) this.failure = `sro-navquery exited with code ${code}`;
 			this.proc = null;
 			for ( const done of this.pending.values() ) {
@@ -174,22 +203,36 @@ export class NavQuery {
 	}
 
 	ask( request: Record<string, unknown> ): Promise<NavAnswer> {
+		clearTimeout( this.idle );
 		const proc = this.start();
 		const id = ++this.nextId;
 		return new Promise( resolve => {
 			const timer = setTimeout( () => {
 				this.pending.delete( id );
+				this.rest();
 				resolve( { id, ok: false, error: "route query timed out" } );
 			}, QUERY_TIMEOUT_MS );
 			this.pending.set( id, answer => {
 				clearTimeout( timer );
+				this.rest();
 				resolve( answer );
 			} );
 			proc.stdin.write( `${JSON.stringify( { ...request, id } )}\n` );
 		} );
 	}
 
+	// With nothing asked for idleMs, the process goes.
+	private rest() {
+		if ( this.idleMs === undefined || this.pending.size ) return;
+		clearTimeout( this.idle );
+		this.idle = setTimeout( () => {
+			if ( !this.pending.size ) this.stop();
+		}, this.idleMs );
+		this.idle.unref?.();
+	}
+
 	stop() {
+		clearTimeout( this.idle );
 		this.proc?.kill();
 		this.proc = null;
 	}
@@ -262,7 +305,9 @@ export async function walkTo(
 		const at = c.localPosition()?.point ?? { x: goal.x, y: goal.y, dungeon: false };
 		return { arrived: false, blocked: false, at, legs: 0, note: "dead" };
 	}
-	if ( npcOpen( c ) ) {
+	// The server refuses a walk while an NPC is open: a close lost behind a
+	// sale is sent again.
+	for ( let attempt = 0; attempt < NPC_CLOSE_ATTEMPTS && npcOpen( c ); attempt++ ) {
 		closeNpc( c );
 		await c.sleepUntil( () => !npcOpen( c ), NPC_CLOSE_MS );
 	}
@@ -270,8 +315,9 @@ export async function walkTo(
 		const blind = await walkBlind( c, goal, deadline, abort );
 		return { ...blind, note: blind.note ?? "no route service: walked blind" };
 	}
-	let legs = 0, stalls = 0, plans = 0;
+	let legs = 0, stalls = 0, plans = 0, pocket = 0;
 	let nearest = Infinity;
+	const walked: Ground = { seen: new Set(), at: Date.now() };
 	while ( stalls <= MAX_REPLANS && Date.now() < deadline ) {
 		const here = c.localPosition();
 		if ( !here ) throw new Error( "Own position is not known." );
@@ -280,6 +326,8 @@ export async function walkTo(
 		if ( left <= ARRIVE ) {
 			return { arrived: true, blocked: false, at: here.point, legs };
 		}
+		// Left to the end below, as a walk that kept getting stuck.
+		if ( Date.now() - newGround( walked, here.point, Date.now() ) >= STILL_MS ) break;
 		// Nearer the goal than ever before: the stalls so far were bumps.
 		if ( left < nearest - REPLAN_PROGRESS ) stalls = 0;
 		nearest = Math.min( nearest, left );
@@ -288,8 +336,16 @@ export async function walkTo(
 		const target = fromWorld( goal.x, goal.y, here.height );
 		const ground = await nav.ask( { op: "height", at: navPose( target ) } );
 		const to = { ...navPose( target ), y: ground.ok && ground.height !== undefined ? ground.height : here.height };
-		const route = await nav.ask( { op: "route", smooth: true, from: navPose( here.wire ), to } );
-		trace( "plan", plan, "from", navPose( here.wire ), "to", to, "->", route.status, route.points );
+		// A long way, and one the search gave up on, is walked a stride at a
+		// time (nav-stride.ts).
+		const from = navPose( here.wire );
+		let stride = left > FAR_PLAN ? await strideToward( nav, from, here.point, goal, deadline ) : undefined;
+		let route = stride?.route ?? await nav.ask( { op: "route", smooth: true, from, to } );
+		if ( !stride && route.status === EXHAUSTED ) {
+			stride = await strideToward( nav, from, here.point, goal, deadline );
+			if ( stride ) route = stride.route;
+		}
+		trace( "plan", plan, "from", from, "to", stride?.end ?? to, "->", route.status, route.points );
 		if ( !route.ok || !route.points?.length ) {
 			if ( route.status === "no-geometry" || route.error ) {
 				const blind = await walkBlind( c, goal, deadline, abort );
@@ -298,6 +354,11 @@ export async function walkTo(
 					legs: legs + blind.legs,
 					note: blind.note ?? `route service: ${route.status ?? route.error}; walked blind`
 				};
+			}
+			// A spot the planner finds no way out of: step off it and ask again.
+			if ( pocket < POCKET_TURNS.length ) {
+				await stepOut( c, goal, pocket++, deadline );
+				continue;
 			}
 			return { arrived: false, blocked: true, at: here.point, legs, note: `no route (${route.status})` };
 		}
@@ -313,7 +374,13 @@ export async function walkTo(
 				};
 			}
 			if ( Date.now() > deadline ) {
-				return { arrived: false, blocked: false, at: c.localPosition()?.point ?? here.point, legs };
+				return {
+					arrived: false,
+					blocked: false,
+					at: c.localPosition()?.point ?? here.point,
+					legs,
+					note: TIMED_OUT
+				};
 			}
 			const reached = await walkSegments(
 				c,
@@ -347,13 +414,14 @@ export async function walkTo(
 				break;
 			}
 		}
-		if ( !stalled ) {
+		// A stride's end is on the way, not the goal: plan on from it.
+		if ( !stalled && !stride ) {
 			const at = c.localPosition()?.point ?? here.point;
 			return { arrived: true, blocked: false, at, legs };
 		}
 	}
 	const at = c.localPosition()?.point ?? { x: goal.x, y: goal.y, dungeon: false };
-	if ( Date.now() >= deadline ) return { arrived: false, blocked: false, at, legs };
+	if ( Date.now() >= deadline ) return { arrived: false, blocked: false, at, legs, note: TIMED_OUT };
 	// The session numbers count these, and the model reads where walking
 	// sticks (a note worth keeping with sro_notes tag=stuck).
 	c.note(
@@ -405,6 +473,27 @@ async function sidestep( c: HeadlessClient, goal: { x: number; y: number; }, att
 		here.height
 	);
 	trace( "sidestep", attempt, "from", here.wire, "to", aside );
+	await walkLeg( c, aside, Math.min( deadline, Date.now() + STUCK_MOVING_MS ) );
+}
+
+/*
+================
+stepOut
+
+One short click off a spot with no route, the attempt choosing the way.
+================
+*/
+async function stepOut( c: HeadlessClient, goal: { x: number; y: number; }, attempt: number, deadline: number ) {
+	const here = c.localPosition();
+	if ( !here ) return;
+	const heading = Math.atan2( goal.y - here.point.y, goal.x - here.point.x ) + POCKET_TURNS[attempt]! * Math.PI / 4;
+	const reach = attempt < POCKET_NEAR_STEPS ? POCKET_STEP : POCKET_STEP * 2;
+	const aside = fromWorld(
+		here.point.x + Math.cos( heading ) * reach,
+		here.point.y + Math.sin( heading ) * reach,
+		here.height
+	);
+	trace( "step out", attempt, "from", here.wire, "to", aside );
 	await walkLeg( c, aside, Math.min( deadline, Date.now() + STUCK_MOVING_MS ) );
 }
 
@@ -595,6 +684,28 @@ async function stepTo(
 	await walkSegments( c, fromWorld( x, y, start.height ), deadline, null, abort );
 	const end = c.localPosition();
 	return end ? Math.hypot( end.point.x - start.point.x, end.point.y - start.point.y ) : 0;
+}
+
+export interface Ground {
+	// The squares walked on, and when the last new one was.
+	readonly seen: Set<string>;
+	at: number;
+}
+
+/*
+================
+newGround
+
+Note where the walker stands; when it last set foot on a new square.
+================
+*/
+export function newGround( ground: Ground, point: { x: number; y: number; }, now: number ): number {
+	const cell = `${Math.floor( point.x / GROUND_CELL )},${Math.floor( point.y / GROUND_CELL )}`;
+	if ( !ground.seen.has( cell ) ) {
+		ground.seen.add( cell );
+		ground.at = now;
+	}
+	return ground.at;
 }
 
 /*

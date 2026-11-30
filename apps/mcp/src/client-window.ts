@@ -14,6 +14,7 @@ import type { WorldEvent } from "@/engine/contracts/world";
 import type { SessionState } from "@/engine/contracts/session";
 import type { WindowSnapshot } from "./client";
 import type { HeadlessClient } from "./client";
+import { noticeMark } from "./notices";
 
 /*
 ================
@@ -50,7 +51,7 @@ export function attachWindow(
 	this.setSimTime( snapshot.simTimeMs );
 	this.berserk = snapshot.berserk;
 	this.chatSeen = this.gameplay?.chat?.lines?.length ?? 0;
-	this.noticeSeen = (this.gameplay as { notices?: readonly unknown[]; } | null)?.notices?.length ?? 0;
+	this.noticeSeen = noticeMark( this );
 	this.enteredAt = Date.now();
 	this.lootArmed = true;
 	this.wasDead = this.isDead();

@@ -30,12 +30,29 @@ import { Journeys, traveller } from "./travel";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { BERSERK_FULL, type HeadlessClient } from "./client";
 import { type WorldPoint } from "./geo";
-import { lastRecall, restoreRecall } from "./reverse";
+import { lastRecall, restoreRecall, recallMoved } from "./reverse";
 import { QuestDuty } from "./quest-duty";
 import type { QuestCatalog } from "./quests";
-import { skillGearFits } from "./gear";
 import { type NavQuery } from "./nav";
 import { codenameForRef, nameForCodename, skillSearch } from "./names";
+import { attackSkills, controlSkills, controlTick, strongGap } from "./runtime-control";
+import { cureTick } from "./runtime-cure";
+import { areaCaution, escapeFrom, getAway, kiteTick, recentDangers, threatTick } from "./runtime-escape";
+import { ammoStatus, premiumStatus } from "./runtime-status";
+import { enhanceFromStorage } from "./runtime-enhance";
+import { rememberStorage, wardrobeTick, wardrobeTrip } from "./runtime-wardrobe";
+import { appointedPoint, restoreAppointed } from "./recall";
+import { cleanStorage } from "./runtime-clear";
+import { scrollTick } from "./runtime-scrolls";
+import { moveOn, newWatch, noteStop, stalledHunt, watchdogTick } from "./runtime-watchdog";
+import {
+	borrowedFireShield,
+	fireShieldTick,
+	raiseFireShield,
+	type ShieldSwap,
+	takeWeaponBack,
+	weaponBackTick
+} from "./runtime-fireshield";
 import type { ChatGuard } from "./policy";
 import { type Rule } from "./rules";
 import { Bench, parseRefusal, RefusalLedger } from "./refusals";
@@ -43,9 +60,20 @@ import { type FarmSpot, spotsFor, spotText } from "./spots";
 import type { Playbook, SavedHunt, Store } from "./store";
 import { TICK_MS, PICKUP_TRIES, AMMUNITION, AMMO_SLOT, WALK_TASK, workingPlan } from "./runtime-shared";
 import type { HuntState, AreaSample } from "./runtime-shared";
-import { oneImbue, startHunt, runTask, walkToArea, underAttack, walkThreat, startDefence } from "./runtime-walk";
+import {
+	oneImbue,
+	startHunt,
+	runTask,
+	walkToArea,
+	underAttack,
+	walkThreat,
+	startDefence,
+	trappedAt,
+	hopToward
+} from "./runtime-walk";
 import {
 	leaveTownStock,
+	topUpPills,
 	restockAffordable,
 	supplyPrice,
 	affordableCount,
@@ -86,6 +114,7 @@ import {
 	bagTrip,
 	topUpStock,
 	usableBuffs,
+	autoBuffs,
 	quickslotLayout,
 	syncQuickslots,
 	repairBeforeLeaving,
@@ -101,13 +130,18 @@ import {
 	setReach,
 	thinArea,
 	areaTick,
+	warnStay,
+	paysStill,
 	noteAreaRate,
 	fadedArea,
+	farmWindowNow,
 	leaveArea,
 	spotTick,
 	farmCounters,
 	patrolTick,
-	patrolFrozen
+	patrolFrozen,
+	leaveStuckArea,
+	shiftCentre
 } from "./runtime-field";
 import {
 	deathReflex,
@@ -122,7 +156,9 @@ import {
 } from "./runtime-reflex";
 import {
 	huntTick,
+	stallTick,
 	buffTick,
+	imbueTick,
 	lootTick,
 	pickTarget,
 	nearestLoot,
@@ -140,7 +176,6 @@ import {
 	checkLines,
 	attackers,
 	nearestAttacker,
-	escapeFrom,
 	fireBerserk,
 	berserkTick,
 	pressSkill,
@@ -158,12 +193,6 @@ const PICKUP_REFUSED = /Inventory rejected: (3|18|57)\b/;
 // ranked monster; an escape fires it to get away (owner, 2026-11-27: the
 // AI never used it).
 export { BERSERK_FULL };
-// A skill row's weapon kinds when any weapon will do.
-const ANY_WEAPON = 0xff;
-// The shield (or ammunition) equipment socket.
-const SHIELD_SOCKET = 7;
-// The package installs ITEM_PRE_GOLTAM_4W (its param: UIU1:ITEM_PRE_GOLTAM_4W).
-const PREMIUM_TICKET = /(GOLD_TIME|GOLDTIME|GOLTAM|SILVER_TIME|PREMIUM|^ITEM_PRE_)/;
 // "Cast rejected: 16" is the blocked line (0x3010, "something is in the
 // way"): the spot is at fault, not the skill. Twice on one target and the
 // hunt steps up to it; four times and it takes another (playtest,
@@ -269,6 +298,9 @@ export class Runtime {
 	areaCheckAt = 0;
 	areaSearching = false;
 	areaMovedAt = 0;
+	// The levels at the last area move and check (areaTick).
+	areaMovedLevel = 0;
+	areaCheckedLevel = 0;
 	// The last plan actually hunted: where a failed walk's resume goes.
 	hunted: HuntPlan | undefined;
 	// The EXP samples of the area hunted now (noteAreaRate).
@@ -334,7 +366,18 @@ export class Runtime {
 	resumePlan: HuntPlan | null = null;
 	// Deaths while hunting, and the hunt a death interrupted (deathReflex).
 	deathTimes: number[] = [];
-	recovery: { plan: HuntPlan | null; diedAt: number; askedAt: number; scrollAt?: number; } | null = null;
+	// Escapes and ruinous potion burn: they narrow the farm window (farm.ts).
+	scares: number[] = [];
+	// Where it fled from, kept in the playbook (runtime-escape.ts).
+	dangers: { x: number; y: number; at: number; species?: number; }[] = [];
+	// Where a walk or patrol last stuck (runtime-walk.ts trappedAt).
+	stuckAt: WorldPoint | null = null;
+	// The pinned hunt's centre shifts so far (shiftCentre).
+	centreShifts = 0;
+	readonly shiftCentre = shiftCentre;
+	readonly trappedAt = trappedAt;
+	recovery: { plan: HuntPlan | null; diedAt: number; askedAt: number; scrollAt?: number; easier?: boolean; } | null =
+		null;
 	// A restock the purse could not pay, and the gold then: the restock rule
 	// waits until there is more (restockAffordable).
 	brokeFor: { item: string; gold: number; } | null = null;
@@ -380,15 +423,22 @@ export class Runtime {
 	readonly walledUntil = new Map<number, number>();
 	// The last frozen patrol (patrolFrozen): the centre and when.
 	frozenAt: { centre: WorldPoint; at: number; } | null = null;
+	// The hunt leaving a stuck area (leaveStuckArea), and the centres left.
+	unsticking: HuntState | null = null;
+	readonly stuckCentres: WorldPoint[] = [];
 	// The automatic attack rotation and the learned skills it was built from.
 	autoRotation: readonly number[] = [];
 	autoRotationKey = "";
+	// The buffs a plan without a list keeps up (autoBuffs), the same way.
+	autoBuffList: readonly number[] = [];
+	autoBuffKey = "";
 
 	// runtime-walk.ts: starting a hunt, errands and the walks to an area, defence on the way.
 	readonly oneImbue = oneImbue;
 	readonly startHunt = startHunt;
 	readonly runTask = runTask;
 	readonly walkToArea = walkToArea;
+	readonly hopToward = hopToward;
 	readonly underAttack = underAttack;
 	readonly walkThreat = walkThreat;
 	readonly startDefence = startDefence;
@@ -433,6 +483,7 @@ export class Runtime {
 	readonly bagTrip = bagTrip;
 	readonly topUpStock = topUpStock;
 	readonly usableBuffs = usableBuffs;
+	readonly autoBuffs = autoBuffs;
 	readonly quickslotLayout = quickslotLayout;
 	readonly syncQuickslots = syncQuickslots;
 	readonly repairBeforeLeaving = repairBeforeLeaving;
@@ -447,13 +498,18 @@ export class Runtime {
 	readonly setReach = setReach;
 	readonly thinArea = thinArea;
 	readonly areaTick = areaTick;
+	readonly warnStay = warnStay;
+	readonly paysStill = paysStill;
+	stayWarned = "";
 	readonly noteAreaRate = noteAreaRate;
 	readonly fadedArea = fadedArea;
+	readonly farmWindowNow = farmWindowNow;
 	readonly leaveArea = leaveArea;
 	readonly spotTick = spotTick;
 	readonly farmCounters = farmCounters;
 	readonly patrolTick = patrolTick;
 	readonly patrolFrozen = patrolFrozen;
+	readonly leaveStuckArea = leaveStuckArea;
 	// runtime-reflex.ts: deaths and recovery, the model's rules and goals, following.
 	readonly deathReflex = deathReflex;
 	readonly recoveryTick = recoveryTick;
@@ -466,7 +522,9 @@ export class Runtime {
 	readonly partyMemberAt = partyMemberAt;
 	// runtime-combat.ts: the hunt's fighting: targets, skills, loot, refusals, walls, attackers.
 	readonly huntTick = huntTick;
+	readonly stallTick = stallTick;
 	readonly buffTick = buffTick;
+	readonly imbueTick = imbueTick;
 	readonly lootTick = lootTick;
 	readonly pickTarget = pickTarget;
 	readonly nearestLoot = nearestLoot;
@@ -484,7 +542,55 @@ export class Runtime {
 	readonly checkLines = checkLines;
 	readonly attackers = attackers;
 	readonly nearestAttacker = nearestAttacker;
+	readonly attackSkills = attackSkills;
+	readonly controlSkills = controlSkills;
+	readonly controlTick = controlTick;
+	readonly cureTick = cureTick;
+	readonly ammoStatus = ammoStatus;
+	readonly premiumStatus = premiumStatus;
+	readonly scrollTick = scrollTick;
+	// The stored Sun pieces, as last seen, and the next look for one to wear.
+	stored: string[] = [];
+	storageSeen: unknown = null;
+	storageFullAt = 0;
+	storedOutgrown = 0;
+	readonly cleanStorage = cleanStorage;
+	wardrobeAt = 0;
+	readonly rememberStorage = rememberStorage;
+	readonly wardrobeTick = wardrobeTick;
+	readonly wardrobeTrip = wardrobeTrip;
+	readonly enhanceFromStorage = enhanceFromStorage;
+	// A full storage's elixirs go into the worn gear: off until switched on.
+	autoEnhance = false;
+	readonly strongGap = strongGap;
+	// The next look at the potion bags, and the bag size last asked for.
+	potionCheckAt = 0;
+	readonly bagAsked = new Map<string, { size: number; at: number; }>();
+	// When the next look at the buff scrolls is due, and each effect's clock.
+	scrollCheckAt = 0;
+	readonly scrollUntil = new Map<string, number>();
+	readonly topUpPills = topUpPills;
+	// Whether a hunt is wanted, and what last changed (runtime-watchdog.ts).
+	readonly watch = newWatch();
+	readonly watchdogTick = watchdogTick;
+	readonly stalledHunt = stalledHunt;
+	readonly moveOn = moveOn;
+	// When a cure last went out on each lane, and when one was last missing.
+	readonly curedAt = { points: 0, grade: 0, dot: 0, none: 0 };
+	readonly borrowedFireShield = borrowedFireShield;
+	readonly fireShieldTick = fireShieldTick;
+	readonly raiseFireShield = raiseFireShield;
+	readonly takeWeaponBack = takeWeaponBack;
+	readonly weaponBackTick = weaponBackTick;
+	// The Fire Shield swap under way, the last try, the last "no shield".
+	shieldSwap: ShieldSwap | null = null;
+	shieldTriedAt = 0;
+	noShieldAt = 0;
+	readonly areaCaution = areaCaution;
 	readonly escapeFrom = escapeFrom;
+	readonly getAway = getAway;
+	readonly kiteTick = kiteTick;
+	readonly threatTick = threatTick;
 	readonly fireBerserk = fireBerserk;
 	readonly berserkTick = berserkTick;
 	readonly pressSkill = pressSkill;
@@ -579,7 +685,14 @@ export class Runtime {
 		if ( saved.hunt ) this.lastPlan = { ...saved.hunt, center: { ...saved.hunt.center, dungeon: false } };
 		if ( Array.isArray( saved.spots ) ) this.spots = saved.spots;
 		if ( saved.home ) this.home = { x: saved.home.x, y: saved.home.y, dungeon: false };
+		if ( Array.isArray( saved.stored ) ) this.stored = saved.stored;
+		this.dangers = recentDangers( saved.dangers ?? [], Date.now() );
+		this.stuckCentres.push( ...this.dangers.map( d => ({ x: d.x, y: d.y, dungeon: false }) ) );
+		this.autoEnhance = saved.enhance === true;
 		if ( saved.recall ) restoreRecall( this.client, { x: saved.recall.x, y: saved.recall.y, dungeon: false } );
+		if ( saved.appointed ) restoreAppointed( this.client, { ...saved.appointed, dungeon: false } );
+		// A hunt wanted when the game or this program stopped is wanted still.
+		this.watch.wanted = saved.hunting === true;
 	}
 
 	save() {
@@ -599,14 +712,19 @@ export class Runtime {
 				...(this.lastPlan.stay ? { stay: true } : {})
 			} :
 			undefined;
-		const recall = lastRecall( this.client );
+		const recall = lastRecall( this.client ), town = appointedPoint( this.client );
 		this.deps.store?.savePlaybook( this.deps.character, {
 			rules: this.rules,
 			hunt,
 			potion: this.potion,
 			spots: this.spots,
 			...(this.home ? { home: { x: Math.round( this.home.x ), y: Math.round( this.home.y ) } } : {}),
-			...(recall ? { recall: { x: Math.round( recall.x ), y: Math.round( recall.y ) } } : {})
+			...(recall ? { recall: { x: Math.round( recall.x ), y: Math.round( recall.y ) } } : {}),
+			...(this.watch.wanted ? { hunting: true } : {}),
+			...(this.stored.length ? { stored: this.stored } : {}),
+			...(this.dangers.length ? { dangers: this.dangers } : {}),
+			...(this.autoEnhance ? { enhance: true } : {}),
+			...(town ? { appointed: { x: Math.round( town.x ), y: Math.round( town.y ) } } : {})
 		} );
 	}
 
@@ -624,6 +742,9 @@ export class Runtime {
 	stopHunt( reason: string ) {
 		// The model stopping the hunt also stops a death's way back to it.
 		if ( this.recovery?.plan ) this.recovery = { ...this.recovery, plan: null };
+		const wanted = this.watch.wanted;
+		noteStop( this.watch, reason );
+		if ( wanted !== this.watch.wanted ) this.save();
 		if ( !this.hunt ) return;
 		const minutes = (Date.now() - this.hunt.startedAt) / 60000;
 		const kills = this.client.kills - this.hunt.killsAtStart;
@@ -636,66 +757,6 @@ export class Runtime {
 
 	hunting(): boolean {
 		return this.hunt !== null;
-	}
-
-	/*
-	================
-	attackSkills
-
-	The hunt's rotation: the plan's own list, or, when it names none,
-	every learned attack skill (an active, trainable skill cast at a
-	target), the highest level first. Reflexes are the runtime's (owner,
-	2026-11-27): a hunt does not fall back to bare normal attacks while the
-	character knows better. Rebuilt only when the learned skills change.
-	================
-	*/
-	attackSkills( plan: HuntPlan ): readonly number[] {
-		const g = this.client.gameplay;
-		const learned = g?.skills ?? [];
-		const weapon = equippedWeaponKind( g?.inventory ?? [] );
-		const shield = g?.inventory?.find( i => i.slot === SHIELD_SOCKET )?.typeFlags ?? 0;
-		const key = `${weapon}|${shield}|${plan.skills.join( "," )}|${learned.join( "," )}`;
-		if ( key === this.autoRotationKey ) return this.autoRotation;
-		const catalog = g?.skillCatalog ?? [];
-		// Only skills the worn weapon can cast, by the rule the client's own
-		// basic-attack pick uses (weapon kinds against the primary weapon):
-		// a new Heuksal still holding the starter sword had every spear skill
-		// refused and died (playtest, 2026-11-27). With none left the hunt
-		// fights with normal attacks.
-		// An attack is cast at a target; a buff or an imbue named among the
-		// skills belongs in the plan's buffs (a second imbue is refused).
-		const fits = ( id: number ) => {
-			const row = catalog.find( s => s.id === id );
-			if ( row && (!row.targetRequired || row.targetSelf) ) return false;
-			const kinds = row?.admit?.weaponKinds;
-			const weaponFits = !kinds || kinds[0] === ANY_WEAPON && kinds[1] === ANY_WEAPON || kinds.includes( weapon );
-			// The row's item pairs too, such as a shield (gear.ts skillGearFits).
-			return weaponFits && skillGearFits( row, g?.inventory ?? [] );
-		};
-		const known = new Set( learned );
-		const named = plan.skills.length ?
-			plan.skills :
-			catalog
-				.filter( s =>
-					known.has( s.id ) && s.trainable && !s.passive && s.targetRequired && !s.targetSelf &&
-					!s.groundTarget
-				)
-				.sort( ( a, b ) => b.level - a.level )
-				.map( s => s.id );
-		// Each line once, at the level learned.
-		const wanted = [ ...new Set( named.map( id => this.currentSkill( id ) ) ) ];
-		this.autoRotation = wanted.filter( fits );
-		const dropped = wanted.filter( id => !fits( id ) );
-		if ( dropped.length && plan.skills.length ) {
-			this.client.note(
-				"hunt",
-				`Skipping skills that are not attacks the worn weapon can use (buffs and imbues go in buffs): ${
-					dropped.join( ", " )
-				}${this.autoRotation.length ? "" : " (fighting with normal attacks)"}`
-			);
-		}
-		this.autoRotationKey = key;
-		return this.autoRotation;
 	}
 
 	huntSummary(): string {
@@ -836,6 +897,11 @@ export class Runtime {
 		}
 		if ( this.recovery ) this.recoveryTick();
 		this.drinkPotions();
+		this.cureTick( Date.now() );
+		this.rememberStorage();
+		if ( recallMoved( c ) ) this.save();
+		if ( !this.task && this.weaponBackTick( Date.now() ) ) return;
+		if ( this.watchdogTick( Date.now() ) ) return;
 		if ( this.task ) {
 			// On an errand's walk the speed is kept up too: the skill, or an
 			// item without it.
@@ -845,49 +911,10 @@ export class Runtime {
 			}
 			return;
 		}
-		if ( this.hunt ) this.huntTick( this.hunt );
-		else if ( this.follow ) this.followTick( this.follow );
-	}
-
-	/*
-	================
-	ammoStatus
-
-	The status line for a shooting weapon: what is loaded and what the
-	bag holds (arrows, or a mall quiver). Undefined for other weapons.
-	================
-	*/
-	ammoStatus(): string | undefined {
-		const inventory = this.client.gameplay?.inventory ?? [];
-		const ammo = AMMUNITION[equippedWeaponKind( inventory )];
-		if ( !ammo ) return undefined;
-		const loaded = inventory.find( i => i.slot === AMMO_SLOT && ammo.codename.test( i.codename ?? "" ) );
-		const spare = inventory.filter( i => i.slot >= BAG_FIRST_SLOT && ammo.codename.test( i.codename ?? "" ) );
-		const inBag = spare.reduce( ( sum, i ) => sum + i.quantity, 0 );
-		return `Ammunition: ${loaded?.quantity ?? 0} ${ammo.item}s loaded${
-			loaded ? ` (${nameForCodename( loaded.codename )})` : ""
-		}, ${inBag} in the bag${
-			Date.now() < this.mallRefusedUntil ? "" : "; in the field a quiver comes from the Item Mall"
-		}`;
-	}
-
-	/*
-	================
-	premiumStatus
-
-	The premium ticket running on the board and its time left, or none.
-	================
-	*/
-	premiumStatus(): string {
-		const c = this.client, rows = c.gameplay?.paramJobs ?? [];
-		const ticket = rows.find( r => PREMIUM_TICKET.test( codenameForRef( r.itemRefObjId ) ?? "" ) );
-		if ( !ticket ) return "Premium: none";
-		const left = Math.max( 0, ticket.remainingSec - Math.max( 0, (c.simTimeMs - ticket.receivedAtMs) / 1000 ) );
-		const name = ticket.reference.name || nameForCodename( codenameForRef( ticket.itemRefObjId ) );
-		const days = Math.floor( left / 86400 ),
-			hours = Math.floor( (left % 86400) / 3600 ),
-			minutes = Math.floor( (left % 3600) / 60 );
-		return `Premium: ${name}, ${days ? `${days} d ` : ""}${hours}:${String( minutes ).padStart( 2, "0" )} left`;
+		if ( this.hunt ) {
+			this.scrollTick( Date.now() );
+			this.huntTick( this.hunt );
+		} else if ( this.follow ) this.followTick( this.follow );
 	}
 
 	/*

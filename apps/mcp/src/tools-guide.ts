@@ -13,6 +13,7 @@ facts about this shard rather than from memories of other versions.
 import { z } from "zod";
 import { placePoints, walkOrigin } from "./actions";
 import { reachableAreas, walkScore } from "./areas";
+import type { FarmWindow } from "./farm";
 import { Journeys, traveller, viaText } from "./travel";
 import { MODE_GOLD, PICKUP_BAND, pickupOn } from "./pets";
 import type { HeadlessClient } from "./client";
@@ -134,14 +135,16 @@ async function huntGuide(
 		level?: number;
 		x?: number;
 		y?: number;
-		below: number;
-		above: number;
+		below?: number;
+		above?: number;
 		limit: number;
 		check_routes: boolean;
 		max_distance?: number;
 	},
 	// The town last stood in, where walks to areas start (runtime).
-	home: WorldPoint | undefined
+	home: WorldPoint | undefined,
+	// The monster levels the character's gear allows (farm.ts).
+	windowFor: ( level: number ) => FarmWindow
 ): Promise<string> {
 	const here = c.localPosition();
 	const level = a.level ?? c.gameplay?.progression?.level ?? c.localEntity()?.level;
@@ -154,13 +157,16 @@ async function huntGuide(
 	const maxDistance = a.max_distance ?? DEFAULT_MAX_DISTANCE;
 	const skipped: HuntSkips = { stronger: 0, sparse: 0, far: 0 };
 	const origin = a.x !== undefined ? from : walkOrigin( c, home ) ?? from;
+	const window = windowFor( level );
+	const below = a.below ?? window.below, above = a.above ?? window.above;
 	const ranked = huntAreas(
 		atlas,
 		{
 			level,
 			from: origin,
-			below: a.below,
-			above: a.above,
+			below,
+			above,
+			sweet: window.sweet,
 			limit: Math.max( a.limit, GUIDE_CANDIDATES ),
 			maxDistance,
 			supply: placePoints( SUPPLY_NPC )
@@ -201,13 +207,13 @@ async function huntGuide(
 			reach.unreached.map( x => fmtPoint( x.center ) ).join( ", " )
 		}.` :
 		"";
-	const lo = Math.max( 1, level - a.below );
+	const lo = Math.max( 1, level - below );
 	if ( !areas.length && unreached ) {
 		return `No hunting area for level ${level} that a walk reaches from ${fmtPoint( origin )}. ${unreached}`;
 	}
 	if ( !areas.length ) {
 		return `No hunting area within ${maxDistance} units holds monsters of level ${lo}-${
-			level + a.above
+			level + above
 		} without stronger ones beside them (left out: ${skipped.stronger} beside stronger monsters, ${skipped.sparse} lone spawn points, ${skipped.far} too far). Widen below/above or max_distance (0 = anywhere), or search from another town (x, y).`;
 	}
 	// A grab pet that loots gold takes every drop: the character walking
@@ -216,7 +222,7 @@ async function huntGuide(
 		r.band === PICKUP_BAND && pickupOn( r.commandMode ) && ((r.commandMode ?? 0) & MODE_GOLD) !== 0
 	);
 	const lines = [
-		`Hunting areas for level ${level} (monsters ${lo}-${level + a.above}) within ${maxDistance || "any"} units of ${
+		`Hunting areas for level ${level} (monsters ${lo}-${level + above}) within ${maxDistance || "any"} units of ${
 			fmtPoint( from )
 		}. Source: the shard's spawn atlas (${atlas.length} species). Best first:`
 	];
@@ -270,8 +276,8 @@ skillsGuide
 
 The learned skills sorted for a hunt: attacks (area ones marked, the
 highest level first), buffs to keep up, passives (nothing to do), with
-the hunt call that uses them. The runtime already fights with the attacks
-when no list is given; the buffs it only keeps up when named.
+the hunt call that uses them. With no list given the runtime fights with
+the attacks and keeps up the learned imbue and buffs by itself.
 ================
 */
 function skillsGuide( c: HeadlessClient ): string {
@@ -311,7 +317,7 @@ function skillsGuide( c: HeadlessClient ): string {
 		`Hunt with them: sro_hunt_start ... skills=[${attacks.map( r => r.id ).join( ", " )}] buffs=[${
 			buffs.map( r => r.id ).join( ", " )
 		}]`,
-		"Leave out a buff that is a heal or a resurrection: the runtime casts buffs whenever they lapse."
+		"Both lists may be left out: the runtime picks the attacks and keeps one imbue and the other buffs up. A list you give is used as it is, so leave out heals and resurrections."
 	);
 	return lines.join( "\n" );
 }
@@ -336,7 +342,9 @@ function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 	}
 	const def = buildByKey( build.key );
 	lines.push(
-		`Build: ${def?.name ?? `custom (${build.masteries.map( masteryName ).join( " > " )}, ${build.stats})`}.`,
+		`Build: ${def?.name ?? `custom (${build.masteries.map( masteryName ).join( " > " )}, ${build.stats})`}.${
+			build.stats === "hybrid" ? ` STR : INT ${(build.ratio ?? [ 1, 1 ]).join( " : " )}.` : ""
+		}${build.shopGear === false ? " Shop gear buying is off." : ""}`,
 		`Level ${p?.level ?? "?"}, SP ${p?.skillPoints ?? 0}, stat points ${p?.statPoints ?? 0}. Masteries: ${
 			build.masteries.map( id => `${masteryName( id )} ${p?.masteries.find( m => m.id === id )?.level ?? 0}` )
 				.join(
@@ -346,10 +354,12 @@ function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 	);
 	const steps = planFor( c, build );
 	if ( !steps.length ) {
-		lines.push(
-			"Nothing to spend now. The SP is saved on purpose, and the hunt spends it by itself once it is enough; do not spend it by hand with sro_train."
-		);
 		const wait = waitFor( c, build );
+		lines.push(
+			wait.next ?
+				"Nothing to spend now. The SP is saved on purpose, and the hunt spends it by itself once it is enough; do not spend it by hand with sro_train." :
+				"Nothing to spend now: no skill or mastery of the build opens at this level. SP builds up until one does, and the hunt spends it by itself; do not spend it by hand with sro_train."
+		);
 		if ( wait.next ) {
 			const { mastery, skill, cost } = wait.next;
 			const goal = [
@@ -362,7 +372,11 @@ function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 			lines.push(
 				`  - ${
 					masteryName( wait.held.id )
-				} ${wait.held.toLevel} waits for character level ${wait.held.fromLevel}: from level 9 the build keeps every mastery at least 5 levels below the character.`
+				} ${wait.held.toLevel} waits for character level ${wait.held.fromLevel}: ${
+					build.gap === undefined ?
+						"every mastery goes up to the higher of 8 and your level less 5 below level 64, and 7 from there." :
+						`this build holds every mastery at the higher of 8 and your level less ${build.gap}.`
+				}`
 			);
 		}
 	} else {
@@ -482,11 +496,11 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 				),
 				x: z.number().optional().describe( "hunt: search from here (default your position)" ),
 				y: z.number().optional(),
-				below: z.number().int().min( 0 ).max( 10 ).default( 2 ).describe(
-					"hunt: lowest monster level = level - below"
+				below: z.number().int().min( -5 ).max( 10 ).optional().describe(
+					"hunt: lowest monster level = level - below (default by gear: 2, or -1 with the full Sun set)"
 				),
-				above: z.number().int().min( 0 ).max( 6 ).default( 2 ).describe(
-					"hunt: highest monster level = level + above"
+				above: z.number().int().min( 0 ).max( 6 ).optional().describe(
+					"hunt: highest monster level = level + above (default by gear: 2, or 5 with the full Sun set)"
 				),
 				limit: z.number().int().min( 1 ).max( 10 ).default( 5 ),
 				check_routes: z.boolean().default( true ).describe(
@@ -502,14 +516,16 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 			level?: number;
 			x?: number;
 			y?: number;
-			below: number;
-			above: number;
+			below?: number;
+			above?: number;
 			limit: number;
 			check_routes: boolean;
 			max_distance?: number;
 		} ) => {
 			const { c, rt } = requireWorld( ctx );
-			if ( a.topic === "hunt" ) return ok( await huntGuide( ctx, c, a, rt.home ) );
+			if ( a.topic === "hunt" ) {
+				return ok( await huntGuide( ctx, c, a, rt.home, level => rt.farmWindowNow( level ) ) );
+			}
 			if ( a.topic === "skills" ) return ok( skillsGuide( c ) );
 			if ( a.topic === "gear" ) return ok( gearGuide( c, savedBuild( ctx.store, rt.character ) ) );
 			if ( a.topic === "quest" ) return ok( await questGuide( c, quests, a.limit ) );
@@ -530,7 +546,16 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 				masteries: z.array( z.union( [ z.number().int(), z.string() ] ) ).max( 3 ).optional().describe(
 					"set: a custom build's masteries, most important first"
 				),
-				stats: z.enum( [ "str", "int", "hybrid" ] ).optional().describe( "set: how stat points are spent" )
+				stats: z.enum( [ "str", "int", "hybrid" ] ).optional().describe( "set: how stat points are spent" ),
+				ratio: z.array( z.number().int().min( 0 ).max( 9 ) ).length( 2 ).optional().describe(
+					"set, hybrid only: STR and INT points, e.g. [2,1] = two STR for each INT (default [1,1])"
+				),
+				shopGear: z.boolean().optional().describe(
+					"set: false stops the runtime buying gear at the shops (only when the player asks); alone it changes the saved build"
+				),
+				gap: z.number().int().min( 0 ).max( 9 ).optional().describe(
+					"set: only when the player asks for one fixed mastery gap; leave out for the owner's schedule (5 below level 64, 7 from there)"
+				)
 			}
 		},
 		guard(
@@ -541,12 +566,18 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 					build?: string;
 					masteries?: (number | string)[];
 					stats?: StatStyle;
+					ratio?: number[];
+					shopGear?: boolean;
+					gap?: number;
 				}
 			) => {
 				const { c, rt } = requireWorld( ctx );
 				if ( a.action === "set" ) {
+					const before = savedBuild( ctx.store, rt.character );
 					let next: SavedBuild;
-					if ( a.build ) {
+					if ( !a.build && !a.masteries?.length && a.shopGear !== undefined && before ) {
+						next = before;
+					} else if ( a.build ) {
 						const def = buildByKey( a.build );
 						if ( !def ) {
 							return fail( `No build "${a.build}". Keys: ${BUILDS.map( b => b.key ).join( ", " )}.` );
@@ -566,6 +597,16 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 						next = { key: "custom", masteries: ids, stats: a.stats ?? "str" };
 					} else {
 						return fail( "Give build=<key> or masteries=[...]." );
+					}
+					if ( a.gap !== undefined ) next = { ...next, gap: a.gap };
+					// Kept across a new build until it is set again.
+					const shopGear = a.shopGear ?? before?.shopGear;
+					if ( shopGear !== undefined ) next = { ...next, shopGear };
+					if ( a.ratio ) {
+						if ( next.stats !== "hybrid" || a.ratio[0]! + a.ratio[1]! <= 0 ) {
+							return fail( "ratio is for stats=hybrid, and one of its numbers must be above 0." );
+						}
+						next = { ...next, ratio: [ a.ratio[0]!, a.ratio[1]! ] };
 					}
 					ctx.store.saveRecord( "builds", rt.character, next );
 					return ok( `Saved.\n${buildText( c, next )}` );

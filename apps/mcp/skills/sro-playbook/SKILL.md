@@ -22,21 +22,17 @@ rules, not something you remember to do.
    game speed, picks the right potion and respects its cooldown; a `use_item` rule does none of that, and
    both drink at once (a drink rule beside auto-potion took a character from 11 potions to 2).
    Everything else goes to rules.
-3. Keep the base rules (below) unless the player removes them on purpose.
+3. Add no supply, bag or revive rules of your own (see "No base rules" below).
 4. `sro_rules_set` with the whole list (it replaces the playbook). Give each rule a short name.
 5. Read the result back in one line per rule, in the player's words, and say which old rule was replaced.
 
-## Base rules every character keeps
+## No base rules
 
-| Name | When | Do |
-| --- | --- | --- |
-| restock | `hp_potions_below: 3` and `gold_at_least: <quantity x price>`; `cooldown_s: 600` | `restock` at the Herbalist, item `hp-potion` (the cheapest HP potion it sells), as many as the gold buys, 20-50 |
-| restock-mp | `mp_potions_below: 3`, `mp_below: 50` and `gold_at_least: <quantity x price>`; `cooldown_s: 600`. Only once the character fights with skills that cost MP: a level-6 nuker with full MP and only buffs was sent to town after 3 kills | `restock` at the Herbalist, item `mp-potion`, 20-50 |
-| bag-full | `free_slots_below: 3` | `stop_hunt`, then sro-town-trip |
-
-No revive rule: the runtime already revives in town after a death while hunting, walks back, and stays in
-town after a second death within 30 minutes. A playbook revive rule overrides that reflex ("revive here,
-resume" killed a character twice in 30 s); add one only when the player asks, and then `where: town`.
+The runtime keeps the character supplied by itself: it buys potion bags from the mall with silk between
+fights, walks for potions only when it must, goes to town with a full bag, repairs, drinks, revives and
+restarts a stopped hunt. A restock, bag or revive rule of your own fights these: it can walk the character
+to town for potions the mall would have sent, and a `stop_hunt` rule leaves it standing. So an empty
+playbook is right; add a rule only for what the player asks for.
 
 ## Translation examples
 

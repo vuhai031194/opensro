@@ -27,13 +27,14 @@ benchmark: tools/live/grind.mjs
    - magic: `nuker` (Heuksal + Fire + Cold, pure INT: the community's spear nuker). Heuksal gives its
      attacks from mastery 5; Fire's imbue and nukes (Flame Wave from 30) carry the damage later.
    Every Chinese build trains three masteries - a weapon mastery and two elements - because the mastery
-   total is 300 with each mastery capped at the character level, so all three keep up. A build saved with
+   total is 300 with each mastery held a few levels under the character (below), so all three keep up. A build saved with
    two masteries gains its third by itself; to change a build's masteries, `sro_build action=set` again.
    The elements' own attacks open late (Fire's Flame Wave at 30, Lightning's Shock Lion Shout at 17,
    Cold Wave at 12): a build without a weapon mastery has nothing to fight with early.
    A new character is created with the build's weapon (`create_weapon`, see sro-play "New character").
 3. `sro_build action=set build=<key>`. It is kept across sessions; change it only when the player asks.
    A custom build: `sro_build action=set masteries=[...] stats=str|int|hybrid`.
+   A catalogue build with other stats keeps its key (a full INT bow: `build=pacheon stats=int`).
 
 ## Spend points (the SP economy of this server)
 
@@ -50,9 +51,11 @@ session start or out of a hunt. It spends in this order:
 
 1. stat points by the build's style;
 2. new skill lines open now (a first heal, the next attack, the imbue) - the most value per SP;
-3. the first mastery up to its cap: the character level up to level 8, and from level 9 on always 5 levels
-   below it (the owner's rule: from level 9 every mastery, weapon and force alike, stays at least 5 levels
-   under the character - half the EXP for half again the SP, the owner's choice);
+3. the first mastery up to its cap: the character level up to level 8; then every mastery, weapon and force
+   alike, trails the character by 5 below level 64 and by 7 from there (never under 8). The owner's schedule
+   (2026-11-29): each level of gap costs 10% of the EXP for 10% more SP. A gap of 5 is the narrowest whose
+   kill SP buys three masteries and every skill up to 64, with 40% fewer kills than 7; after 64 the gap of 7
+   saves the SP that masteries of 90 take. A mastery already above the cap stays;
 4. keeps a reserve: the price of the first mastery's next level, paid when the cap rises at the next
    level-up. A first mastery further above the cap (raised before the rule) keeps no reserve, and the SP
    goes to the steps below;
@@ -60,12 +63,17 @@ session start or out of a hunt. It spends in this order:
    as far as the line or tier they open (never past the same cap), learned at once;
 6. passives last.
 
-A Chinese build without Lightning still raises Lightning to 12 for its running buff (Ghost Walk,
+A Chinese build without Lightning still raises Lightning to 12 for its running buff (Grass Walk,
 Gyeonggong A, a timed speed buff: speed scrolls cost 20 silk an hour). The plan buys it once the cap allows
-(level 17 on), right after the first mastery and before any upgrade, and keeps its price (about 50 SP
-with the row) back until then: "Saving for: Lightning to level 12, then learn Ghost Walk". It never
-raises Lightning further for speed. Until the skill is learned the hunt keeps a speed scroll running
+(level 19 on), right after the first mastery and before any upgrade, and keeps its price (about 50 SP
+with the row) back until then: "Saving for: Lightning to level 12, then learn Grass Walk". An STR or
+hybrid build never raises Lightning further. Until the skill is learned the hunt keeps a speed scroll running
 (silk pays); after that it keeps the buff up by itself, casts it before every walk, and buys no scroll.
+
+A full-INT Chinese build without Lightning also takes the dash (owner, 2026-11-29): Lightning to 32 and
+Ghost Walk (Phantom), which the hunt casts to get away from a monster that is winning (sro-combat), and the
+better Grass Walk levels that Lightning opens. The mastery total is 300, so the build's last mastery (Cold
+in Pacheon + Fire + Cold) stops at 88 and the other two still reach 90. The plan does both by itself.
 
 - Know the SP ahead, not after the level-up: `sro_build action=forecast` (levels=10 by default, up to 30)
   replays this plan level by level with each level's kill SP - what each level-up buys, what waits, and
@@ -74,7 +82,7 @@ raises Lightning further for speed. Until the skill is learned the hunt keeps a 
 - When it shows skills waiting, add SP without losing EXP first: quests (their skill EXP rewards),
   champions, giants and party monsters when safe (x2 / x15 / x7.5 SP a kill). Premium Gold Time already
   gives +100% skill EXP with its +100% EXP (3 hours of play a day); a skill-only ticket cannot run beside it.
-  The owner's 5-level gap is already in the plan; do not widen it further on your own.
+  The owner's gap schedule is already in the plan; do not change it on your own.
 - What pays more SP per kill here (checked in the server's reward code; the community's SP guides agree):
   monsters up to 10 levels above you (+3% EXP and SP per level, at most +39%) - but solo stay within +2;
   champions x2, elites x4, giants x15, party monsters x7.5 (hunt them when safe, sro-elite); quests pay
@@ -86,16 +94,21 @@ raises Lightning further for speed. Until the skill is learned the hunt keeps a 
 - "Nothing to spend now" names what the SP is saved for: "Saving for: learn X lv3 (41 SP); SP 15 of 41"
   and, when the gap holds the first mastery, "Pacheon 19 waits for character level 24". Tell the player
   that line; the hunt buys the step by itself once the SP reaches the price.
+- "Nothing to spend now: no skill or mastery of the build opens at this level" means just that: the SP is
+  not being saved for anything. Say which level opens the next thing.
+- A player who asks to raise a secondary mastery anyway: raise it with `sro_train` up to the cap, and say
+  truthfully what it opens there (`sro_train` lists the next unlocks). A second element's imbue cannot run
+  beside the first, and a skill past the cap waits for the character level.
 - `sro_train` refuses a mastery raise past the gap ("... is at its cap"). Pass `past_gap=true` only when the
   player asked for exactly that. A free pile of SP is not such a request.
-- The 5-level gap is the owner's rule; tell the player when it holds a raise back ("Pacheon waits at 15
-  until level 21") rather than spending around it by hand.
+- The gap schedule is the owner's rule; tell the player when it holds a raise back ("Pacheon waits at 15
+  until level 23") rather than spending around it by hand.
 - `sro_build` (show) lists what it would do; `sro_train` shows every learnable skill.
 
 ## Use what you learn
 
 - New attack skills join the hunt's automatic rotation by themselves.
-- New buffs: restart the hunt with `buffs=[...]` so the runtime keeps them up.
+- New buffs join too, when the hunt names no `buffs`; a hunt with a list needs a restart with the new one.
 - Read the role module for the build (`build` argument, or the roles folder) for the rotation and the
   points style.
 
@@ -108,4 +121,4 @@ Levels 1-4 have nothing to learn: every Chinese mastery's first skill opens at m
 Smash, Heuksal's Pierce, Pacheon's Critical shot, each element's imbue, Force's self heal), and a mastery
 cannot pass the character level. Until level 5 the hunt fights with plain weapon hits and `apply` only
 raises masteries ("Nothing to spend now" is expected). At level 5 `apply` learns the first attack (or
-the Force's heal); an element's imbue goes in the hunt's `buffs` (sro-combat).
+the Force's heal); a hunt with no `buffs` list keeps the element's imbue up by itself (sro-combat).

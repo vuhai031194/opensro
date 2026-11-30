@@ -17,8 +17,8 @@ import { equipmentSocket } from "@/engine/foundation/gameplay/item-activation";
 import { BAG_FIRST_SLOT } from "./actions";
 import type { HeadlessClient } from "./client";
 import { fail, guard, ok, requireWorld, type Ctx } from "./context";
-import { BUILD_WEAPONS, findUpgrades, gearScore, SOCKET_NAMES } from "./gear";
-import type { SavedBuild } from "./guide";
+import { findUpgrades, gearScore, SOCKET_NAMES } from "./gear";
+import { buildWeapons, type SavedBuild } from "./guide";
 import { itemSearch } from "./names";
 import { buildStyle, itemLabel, judge, moveAndWait, wearNeeds } from "./outfit";
 
@@ -43,7 +43,7 @@ export function gearGuide( c: HeadlessClient, build: SavedBuild | undefined ): s
 	}
 	const empty = [ 0, 1, 2, 3, 4, 5, 6 ].filter( s => !worn.some( i => i.slot === s ) );
 	if ( empty.length ) lines.push( `  empty: ${empty.map( s => SOCKET_NAMES[s] ).join( ", " )}` );
-	const kinds = build ? BUILD_WEAPONS[build.key] : undefined;
+	const kinds = build ? buildWeapons( build ) : undefined;
 	// The runtime's rules: the client's wear rules within the worn armour class.
 	const wearable = judge( c, build ).wearable;
 	const bag = g.inventory.filter( i => i.slot >= BAG_FIRST_SLOT );

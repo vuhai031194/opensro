@@ -17,9 +17,10 @@ import type { CosRecord, InventoryItem } from "@/engine/contracts/gameplay";
 import { itemEquipmentOverlay } from "@/engine/foundation/ui/item-equipment-overlay";
 import { BAG_FIRST_SLOT, closeNpc, goToNpc, openShop } from "./actions";
 import type { HeadlessClient } from "./client";
-import { fail, guard, ok, requireWorld, type Ctx } from "./context";
+import { fail, guard, ok, requireWorld, type Ctx, pauseHunt } from "./context";
 import { distance, toWorld } from "./geo";
 import { codenameForRef, nameForCodename, places, text } from "./names";
+import { noticeMark, noticesSince } from "./notices";
 
 const JOBS = { trader: 1, thief: 2, hunter: 3 } as const;
 type JobName = keyof typeof JOBS;
@@ -53,7 +54,7 @@ function nearestOf( c: HeadlessClient, codenames: readonly string[] ): string | 
 }
 
 function lastNotice( c: HeadlessClient, from: number ): string {
-	const rows = (c.gameplay?.notices ?? []).slice( from ) as unknown as Record<string, unknown>[];
+	const rows = noticesSince( c, from ) as unknown as Record<string, unknown>[];
 	const words = rows.map( n => {
 		const key = typeof n.key === "string" ? n.key : "";
 		return (typeof n.text === "string" && n.text) || (key && (text( key ) ?? key)) || "";
@@ -89,6 +90,7 @@ function jobText( c: HeadlessClient ): string {
 async function talkReady( ctx: Ctx, c: HeadlessClient, codenames: readonly string[] ): Promise<number> {
 	const code = nearestOf( c, codenames );
 	if ( !code ) throw new Error( "No such NPC is known on this map." );
+	pauseHunt( requireWorld( ctx ).rt );
 	const { npc } = await goToNpc( c, ctx.nav, { name: code.toLowerCase() } );
 	return npc.gid;
 }
@@ -120,7 +122,7 @@ export function registerJobTools( ctx: Ctx ) {
 				const g = () => c.gameplay!;
 				if ( a.action === "status" ) return ok( jobText( c ) );
 				const current = g().job?.type ?? 0;
-				const notices = g().notices?.length ?? 0;
+				const notices = noticeMark( c );
 
 				if ( a.action === "join" ) {
 					if ( !a.job ) return fail( "Name the job: trader, hunter or thief." );
@@ -138,7 +140,7 @@ export function registerJobTools( ctx: Ctx ) {
 						c.command( { kind: "job-join", gid, job: JOBS[a.job] } );
 						await waitFor(
 							c,
-							() => g().job?.type === JOBS[a.job!] || (g().notices?.length ?? 0) > notices
+							() => g().job?.type === JOBS[a.job!] || noticeMark( c ) > notices
 						);
 						if ( g().job?.type !== JOBS[a.job] ) {
 							return fail(
@@ -148,7 +150,7 @@ export function registerJobTools( ctx: Ctx ) {
 						c.command( { kind: "job-alias", gid, mode: 0, alias } );
 						await waitFor(
 							c,
-							() => g().jobAliasChecked?.alias === alias || (g().notices?.length ?? 0) > notices + 1
+							() => g().jobAliasChecked?.alias === alias || noticeMark( c ) > notices + 1
 						);
 						c.command( { kind: "job-alias", gid, mode: 1, alias } );
 						await waitFor( c, () => g().job?.alias === alias );
@@ -209,7 +211,7 @@ export function registerJobTools( ctx: Ctx ) {
 					// A 10-second dress bar, then the character reloads in place.
 					await waitFor( c, () =>
 						!!suitWorn( c ) && !g().inventoryPending && c.travelState().settled ||
-						(g().notices?.length ?? 0) > notices, DRESS_WAIT_MS );
+						noticeMark( c ) > notices, DRESS_WAIT_MS );
 					return suitWorn( c ) ?
 						ok( `Suit on: job PvP is on.\n${jobText( c )}` ) :
 						fail( `The suit did not go on${
@@ -230,7 +232,7 @@ export function registerJobTools( ctx: Ctx ) {
 					c.command( { kind: "inventory-move", source: SUIT_SLOT, destination: dest, quantity: 1 } );
 					await waitFor(
 						c,
-						() => !suitWorn( c ) && !g().inventoryPending || (g().notices?.length ?? 0) > notices,
+						() => !suitWorn( c ) && !g().inventoryPending || noticeMark( c ) > notices,
 						DRESS_WAIT_MS
 					);
 					return !suitWorn( c ) ?
@@ -248,7 +250,7 @@ export function registerJobTools( ctx: Ctx ) {
 				const gid = await talkReady( ctx, c, GUILD_NPCS[job] );
 				try {
 					c.command( { kind: "job-withdraw", gid } );
-					await waitFor( c, () => !g().job?.type || (g().notices?.length ?? 0) > notices );
+					await waitFor( c, () => !g().job?.type || noticeMark( c ) > notices );
 					return !g().job?.type ?
 						ok( `Left the ${job}s.` ) :
 						fail( `Not left: ${lastNotice( c, notices ) || "no answer"}.` );
@@ -278,7 +280,7 @@ export function registerJobTools( ctx: Ctx ) {
 			if ( a.action !== "dismiss" && (job !== JOBS.trader && job !== JOBS.thief || !suitWorn( c )) ) {
 				return fail( "Trade runs need the trader or thief suit on (sro_job)." );
 			}
-			const notices = g().notices?.length ?? 0;
+			const notices = noticeMark( c );
 
 			if ( a.action === "cart" ) {
 				if ( transport( c ) ) return ok( jobText( c ) );
@@ -310,7 +312,7 @@ export function registerJobTools( ctx: Ctx ) {
 					}
 				}
 				c.command( { kind: "item-use", slot: item.slot } );
-				await waitFor( c, () => !!transport( c ) || (g().notices?.length ?? 0) > notices, 8000 );
+				await waitFor( c, () => !!transport( c ) || noticeMark( c ) > notices, 8000 );
 				return transport( c ) ?
 					ok( `Transport out.\n${jobText( c )}` ) :
 					fail(
@@ -359,7 +361,7 @@ export function registerJobTools( ctx: Ctx ) {
 						} );
 						const done = await waitFor(
 							c,
-							() => g().progression?.gold !== gold || (g().notices?.length ?? 0) > notices
+							() => g().progression?.gold !== gold || noticeMark( c ) > notices
 						);
 						if ( !done || g().progression?.gold === gold ) break;
 						bought += n;
@@ -402,7 +404,7 @@ export function registerJobTools( ctx: Ctx ) {
 						c.command( { kind: "cos-shop-sell", gid: cart.gid, slot: q.slot, quantity: n } );
 						const done = await waitFor(
 							c,
-							() => g().progression?.gold !== gold || (g().notices?.length ?? 0) > notices
+							() => g().progression?.gold !== gold || noticeMark( c ) > notices
 						);
 						if ( !done || g().progression?.gold === gold ) break;
 						left -= n;

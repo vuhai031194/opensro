@@ -14,9 +14,11 @@ then wait for the world to come back at the destination.
 import { z } from "zod";
 import type { InventoryItem } from "@/engine/contracts/gameplay";
 import { BAG_FIRST_SLOT } from "./actions";
+import { itemLabel, outgrownStored } from "./outfit";
+import { savedBuild } from "./growth";
 import type { HeadlessClient } from "./client";
-import { openStorage, storage, storageMove, type StorageView } from "./storage";
-import { fail, fmtPoint, guard, ok, requireAlive, requireWorld, type Ctx } from "./context";
+import { openStorage, storage, storageMove, type StorageView, TOOL_WALK_MS } from "./storage";
+import { fail, fmtPoint, guard, ok, requireAlive, requireWorld, type Ctx, pauseHunt } from "./context";
 import { distance } from "./geo";
 import { itemSearch, nameForCodename, namesLoaded } from "./names";
 import { pointName, takeLink } from "./travel";
@@ -69,9 +71,9 @@ export function registerTravelTools( ctx: Ctx ) {
 		{
 			title: "Storage",
 			description:
-				"The account's storage at the nearest Storage-keeper (walks there). action=list (default): what is stored. action=deposit item=<slot or name>: put a bag item (the whole stack) in storage (a small fee for some goods). action=withdraw item=<storage slot or name>: take it back. action=gold_in / gold_out amount=<n>.",
+				"The account's storage at the nearest Storage-keeper (walks there). action=list (default): what is stored, and which stored seal gear is outgrown. action=clean: take the outgrown gear out, sell it at the smith and store what the bag holds (a background task; elixirs and gear for later levels stay). action=deposit item=<slot or name>: put a bag item (the whole stack) in storage (a small fee for some goods). action=withdraw item=<storage slot or name>: take it back. action=gold_in / gold_out amount=<n>.",
 			inputSchema: {
-				action: z.enum( [ "list", "deposit", "withdraw", "gold_in", "gold_out" ] ).default( "list" ),
+				action: z.enum( [ "list", "clean", "deposit", "withdraw", "gold_in", "gold_out" ] ).default( "list" ),
 				item: z.union( [ z.number().int(), z.string() ] ).optional(),
 				amount: z.number().int().positive().optional()
 			}
@@ -79,13 +81,20 @@ export function registerTravelTools( ctx: Ctx ) {
 		guard(
 			async (
 				a: {
-					action: "list" | "deposit" | "withdraw" | "gold_in" | "gold_out";
+					action: "list" | "clean" | "deposit" | "withdraw" | "gold_in" | "gold_out";
 					item?: number | string;
 					amount?: number;
 				}
 			) => {
-				const { c } = requireWorld( ctx );
-				let s = await openStorage( c, ctx.nav );
+				const { c, rt } = requireWorld( ctx );
+				if ( a.action === "clean" ) {
+					return rt.runTask( "clear the storage", () => rt.cleanStorage() ) ?
+						ok( "Selling the outgrown gear in the storage; watch for task-done." ) :
+						fail( `Busy with ${rt.task?.name}.` );
+				}
+				pauseHunt( rt );
+				let s = await openStorage( c, ctx.nav, undefined, TOOL_WALK_MS );
+				rt.rememberStorage();
 				const g = () => c.gameplay!;
 				const pick = ( pool: readonly InventoryItem[] ) =>
 					typeof a.item === "number" ?
@@ -93,7 +102,16 @@ export function registerTravelTools( ctx: Ctx ) {
 						a.item ?
 						pool.find( i => itemSearch( i.codename ).includes( String( a.item ).toLowerCase() ) ) :
 						undefined;
-				if ( a.action === "list" ) return ok( storageText( s ) );
+				if ( a.action === "list" ) {
+					const old = outgrownStored( c, savedBuild( ctx.store, rt.character ) );
+					return ok(
+						old.length ?
+							`${storageText( s )}\nOutgrown gear (action=clean sells it): ${
+								old.map( itemLabel ).join( ", " )
+							}` :
+							storageText( s )
+					);
+				}
 				if ( a.action === "gold_in" || a.action === "gold_out" ) {
 					if ( !a.amount ) return fail( "Give the amount of gold." );
 					const before = s.gold;
@@ -188,6 +206,7 @@ export function registerTravelTools( ctx: Ctx ) {
 				return fail( `Not enough gold for ${linkText( data, l )}.` );
 			}
 			const target = data.points.get( l.target )!;
+			pauseHunt( requireWorld( ctx ).rt );
 			const taken = await takeLink( c, ctx.nav, { link: l, from: s.point, to: target }, WALK_BUDGET_MS );
 			if ( taken.arrived ) {
 				return ok( `Arrived at ${pointName( target )} ${fmtPoint( c.localPosition()!.point )}.` );

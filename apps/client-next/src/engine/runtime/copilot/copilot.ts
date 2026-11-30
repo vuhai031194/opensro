@@ -522,8 +522,9 @@ export function createCopilot(
 		}
 	}
 
+	// A window watching with a view code plays no character an AI could take.
 	function inWorld(): boolean {
-		return session?.phase === "world" && !!session.character;
+		return session?.phase === "world" && !!session.character && session.keySession !== "view";
 	}
 
 	return {

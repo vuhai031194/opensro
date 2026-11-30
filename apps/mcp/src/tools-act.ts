@@ -20,6 +20,7 @@ import { chatChannelName, type HeadlessClient } from "./client";
 import { fail, guard, ok, requireAlive, requireWorld, statusText, type Ctx } from "./context";
 import { distance } from "./geo";
 import { masteryCap } from "./guide";
+import { savedBuild } from "./growth";
 import {
 	itemSearch,
 	masteryCost,
@@ -311,17 +312,17 @@ export function registerActionTools( ctx: Ctx ) {
 		{
 			title: "Masteries and skills",
 			description:
-				"Without arguments: list masteries (with the SP price of the next level), the skills learnable now, or the next unlocks. With mastery: raise that mastery one level. With skill: learn that skill. Mastery 0->1 is free; a mastery cannot pass the character level, and from level 9 it stays 5 levels below it (the owner's rule).",
+				"Without arguments: list masteries (with the SP price of the next level), the skills learnable now, or the next unlocks. With mastery: raise that mastery one level. With skill: learn that skill. Mastery 0->1 is free; a mastery cannot pass the character level, and past mastery 8 it trails it by the build's gap: 5 below level 64, 7 from there (the owner's rule), or the build's own.",
 			inputSchema: {
 				mastery: z.union( [ z.number().int(), z.string() ] ).optional(),
 				skill: z.union( [ z.number().int(), z.string() ] ).optional(),
 				past_gap: z.boolean().default( false ).describe(
-					"Only when the player explicitly asks to raise a mastery past the 5-level gap"
+					"Only when the player explicitly asks to raise a mastery past the build's mastery gap"
 				)
 			}
 		},
 		guard( async ( a: { mastery?: number | string; skill?: number | string; past_gap?: boolean; } ) => {
-			const { c } = requireWorld( ctx );
+			const { c, rt } = requireWorld( ctx );
 			if ( a.mastery === undefined && a.skill === undefined ) return ok( trainingView( c ) );
 			const p = c.gameplay?.progression;
 			if ( !p ) return fail( "Progression is not known yet." );
@@ -333,12 +334,12 @@ export function registerActionTools( ctx: Ctx ) {
 				const before = p.masteries.find( m => m.id === id )?.level ?? 0;
 				// The planner keeps this gap; a raise by hand went past it
 				// (playtest 2026-11-27: Pacheon 19 at level 19).
-				const cap = masteryCap( p.level ?? 1 );
+				const cap = masteryCap( p.level ?? 1, savedBuild( ctx.store, rt.character )?.gap );
 				if ( before >= cap && !a.past_gap ) {
 					return fail(
 						`${
 							masteryName( id )
-						} ${before} is at its cap ${cap} for level ${p.level}: from level 9 every mastery stays at least 5 levels below the character, so do not raise it (sro_build applies the plan). Only if the player explicitly asks, call sro_train again with past_gap=true.`
+						} ${before} is at its cap ${cap} for level ${p.level}: the build holds every mastery that far under the character (sro-build), so do not raise it (sro_build applies the plan). Only if the player explicitly asks, call sro_train again with past_gap=true.`
 					);
 				}
 				c.command( { kind: "mastery-train", id } );

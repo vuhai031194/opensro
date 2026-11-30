@@ -18,13 +18,17 @@ benchmark: tools/live/grind.mjs
 
 0. Quests first (sro-quest): when a quest you hold names monsters in your level window, hunt at the spawn
    it names (`sro_hunt_start targets=[...]` there): the kills pay twice. Otherwise:
-1. Monsters from level - 2 to level + 2 are the window; slightly above your level pays more EXP a kill,
-   and EXP falls off fast below it. `sro_guide topic=hunt` ranks areas from the shard's spawn atlas for
-   exactly this window, and offers only areas within reach, ranked by the walk there: an area across the
+1. The window follows the gear (owner's rule): with the weapon and all six armour pieces Seal of Sun of
+   the level's degree (1, 8, 16, 24, 32, 42, 52, 64, 76, 90), monsters from level + 1 to level + 5, best
+   around + 4; otherwise level - 2 to level + 2. Two deaths in half an hour put it back near the level.
+   Monsters above you pay more EXP a kill, and EXP falls off fast below it. Among areas of the same level
+   prefer wide, open ground with higher fields nearby. `sro_guide topic=hunt` ranks areas from the
+   shard's spawn atlas for exactly this window (leave `below` and `above` unset), and offers only areas within reach, ranked by the walk there: an area across the
    river or in another town says which ferry or gate it goes by (the hunt takes it itself; its fee is
    paid in gold). It names the areas out of reach. Take the first area unless `sro_notes` says it is
-   bad. The guide also weighs the walk to the nearest Herbalist (printed per area): every supply trip
-   pays it.
+   bad. An area printed "walk not checked yet" may not be walkable: ask the guide again and hunt only
+   where a walk is given. The guide also weighs the walk to the nearest Herbalist (printed per area): every
+   supply trip pays it.
 2. The status line "Farm spots for level L: ..." lists where this character earned the most EXP a minute
    lately ("N EXP/min, K kills/min, monsters Lv M over the last T min"). It leaves out spots whose monsters
    are 3 or more levels below you. Prefer the guide's first area when its monsters are higher in the window;
@@ -43,8 +47,15 @@ benchmark: tools/live/grind.mjs
 
 - Never start a hunt in town or at the revive point: take the centre from `sro_guide topic=hunt`. Start
   with the call `sro_guide` printed, e.g. `sro_hunt_start center_x=... center_y=... radius=... loot=false`.
-  Without a skill list the runtime fights with the learned attack skills; pass `skills` and `buffs` only
-  to override (see sro-build for the build's rotation).
+  Without lists the runtime fights with the learned attack skills and keeps one imbue (again in the middle
+  of a fight, as it lapses after seconds) and the other learned buffs up; pass `skills` and `buffs` only to
+  override (see sro-build for the build's rotation). A `buffs` list replaces the automatic one: leaving the
+  imbue out of it costs most of an INT build's damage.
+- A full-INT build farms monsters at or below its level, never above, where a normal one dies to one cast
+  (owner, 2026-11-30). The runtime counts the casts per kill and aims 2 levels lower when too many take a
+  second one ("Only N of M normal monsters ... died to one cast"), and one level higher again after 3
+  level-ups. Take areas from `sro_guide topic=hunt` (it applies the same ceiling) and leave out `stay` so the
+  hunt can move.
 - Level with the hunt, not with `sro_attack` one monster at a time, above all at levels 1-5: the hunt
   loots, rests between fights and skips a target that stands near a champion or giant it does not fight
   (champions raise no strong-near event, and one 2 levels up kills a level-1 character with no potions).
@@ -83,7 +94,8 @@ benchmark: tools/live/grind.mjs
   "Cannot attack due to an obstacle" keeps coming: the area is walled - temple and tomb courtyards,
   ledges, stairs. The hunt already prefers monsters it can reach, but a walled area leaves few of them.
   Move to open ground; `sro_guide topic=hunt` says when an area's spawn points are behind walls and ranks
-  such areas lower.
+  such areas lower. For a bow, the entrance of the Qin-Shi tomb was one: stuck twice in an afternoon, while the
+  grassland west of Jangan ran at 9 kills a minute (level 11, 2026-11-28).
 - The hunt says "This area stays thin even at radius 100": it moves to a remembered farm spot, or looks
   for another area a walk reaches, by itself; only when it ends with "choose another area for level L
   (sro_guide topic=hunt)" (a plan with `stay` or `targets`) do that yourself.
@@ -104,3 +116,11 @@ Then `sro_hunt_stop`, `sro_guide topic=hunt` again, and walk to the next area.
 
 At the target level: `sro_hunt_stop`, report the time from `sro_goal` and the session numbers, save a
 `sro_notes tag=hunt` line for areas that paid well.
+
+## Moving on by itself
+
+The hunt changes area by itself: when the monsters are outgrown (3 or more levels under, or at or below the
+level with the full Sun set), when kills stop for 4 minutes, after 3 level-ups (otherwise at most every 15
+minutes), or when it sticks. Naming `targets` or `stay=true` pins the area: use them only for a purpose,
+and drop them afterwards. In a new town it sets the return point at the gate.
+

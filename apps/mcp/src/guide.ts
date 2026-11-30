@@ -126,6 +126,8 @@ export interface HuntQuery {
 	// Monster levels admitted: level - below .. level + above.
 	readonly below?: number;
 	readonly above?: number;
+	// The gap above the level an area scores best at (farm.ts), 1 by default.
+	readonly sweet?: number;
 	readonly limit?: number;
 	// Areas farther than this are left out (map units); 0 = no limit.
 	readonly maxDistance?: number;
@@ -160,6 +162,11 @@ const MAX_RADIUS = 120;
 // out of potions, died to a level-7 swamp the old upward bonus ranked first).
 const LEVEL_GAIN = 0.08;
 const LEVEL_RISK = 0.12;
+// Higher fields this near an area are where the hunt goes next (owner,
+// 2026-11-29): each of their nests adds CHAIN_GAIN, up to CHAIN_MOST.
+const CHAIN_RANGE = 800;
+const CHAIN_GAIN = 0.01;
+const CHAIN_MOST = 0.2;
 // The walk to the nearest Herbalist, paid on every supply trip (every 10-15
 // minutes at low level, where herbs cost 60 gold and a trip buys few). A
 // level-3 nuker sent to Trì Lâm, 523 units out, spent 3-4 minutes a trip
@@ -288,14 +295,17 @@ export function huntAreas( atlas: readonly AtlasEntry[], q: HuntQuery, skipped?:
 			.sort( ( a, b ) => b.anchors - a.anchors );
 		const meanLevel = species.reduce( ( s, x ) => s + x.level * x.anchors, 0 ) / members.length;
 		const gap = meanLevel - q.level;
+		const sweet = q.sweet ?? 1;
 		const levelFit = Math.min(
-			1.3,
-			Math.max( 0.6, 1 + LEVEL_GAIN * Math.min( gap, 1 ) - LEVEL_RISK * Math.max( 0, gap - 1 ) )
+			Math.max( 1.3, 1 + LEVEL_GAIN * sweet ),
+			Math.max( 0.6, 1 + LEVEL_GAIN * Math.min( gap, sweet ) - LEVEL_RISK * Math.max( 0, gap - sweet ) )
 		);
+		const higher = anchorsNear( dangerGrid, center, CHAIN_RANGE ).length;
+		const chain = 1 + Math.min( CHAIN_MOST, CHAIN_GAIN * higher );
 		const supplyDistance = q.supply?.length ?
 			Math.min( ...q.supply.map( s => distance( s, center ) ) ) :
 			undefined;
-		const score = Math.pow( members.length, 0.8 ) * levelFit / (1 + far / DISTANCE_SCALE) /
+		const score = Math.pow( members.length, 0.8 ) * levelFit * chain / (1 + far / DISTANCE_SCALE) /
 			(1 + (supplyDistance ?? 0) / SUPPLY_SCALE);
 		areas.push( {
 			center,

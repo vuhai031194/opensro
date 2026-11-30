@@ -35,6 +35,8 @@ default output folder, <repo>/temp/playtest, is ignored by git):
 
 "create" makes a missing character with that name, the weapon and armour
 given (sro_connect create_weapon / create_armour) and the build set.
+"goal" adds a line to the player's brief; "buildSaved" says its build is
+already in the MCP's store and is not to be set again.
 "env" adds variables to that player's MCP, e.g. { "SRO_MCP_NAV_DEBUG": "1" }.
 The MCP runs through stderr-to-file.mjs, so its own stderr (traces such
 as that one) lands beside the session's stream as session-<n>.mcp.err.
@@ -52,7 +54,7 @@ import { fileURLToPath } from "node:url";
 
 const APP_ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), "..", ".." );
 const REPO_ROOT = path.resolve( APP_ROOT, "..", ".." );
-const DIST = path.join( APP_ROOT, "dist" );
+const DIST = process.env.SRO_PLAYTEST_DIST ?? path.join( APP_ROOT, "dist" );
 
 const rosterFile = process.argv[2];
 const hours = Number( process.argv[3] ?? 2 );
@@ -124,6 +126,7 @@ function playerPrompt( player, session ) {
 		`You are ${player.character}, one of ${roster.length} AI players in a playtest of the Silkroad MCP on a local test server.`,
 		`Your build: ${player.build}. Your focus this session: ${player.focus}`,
 		`The other AI players on the server are ${mates}. They are AIs like you, owned by the same person; treat them as friendly.`,
+		...(player.goal ? [ player.goal ] : []),
 		`This is session ${session}. Play for about ${sessionMinutes} minutes of real time, the way the sro-* skills say (start with sro-play; enter with sro_connect${
 			player.create ?
 				`; if the account has no character yet, create_name=${player.character}${
@@ -132,7 +135,7 @@ function playerPrompt( player, session ) {
 					player.createArmour ?
 						` create_armour=${player.createArmour}` :
 						""
-				}, then sro_build action=set build=${player.build}` :
+				}${player.buildSaved ? "" : `, then sro_build action=set build=${player.build}`}` :
 				""
 		}). Play to make the character stronger, not to test tools one by one.`,
 		"",
@@ -222,6 +225,14 @@ function runSession( player, session, dist ) {
 		"--strict-mcp-config",
 		"--allowedTools",
 		"mcp__silkroad__*,Skill",
+		// A player reads chat from other people: it gets the game and nothing
+		// else, with none of the owner's own settings, hooks or allow rules.
+		// Of the built-in tools only these two exist for it: no files (the
+		// rosters hold passwords), no messages to other sessions, no pages.
+		"--tools",
+		"Skill,ToolSearch",
+		"--setting-sources",
+		"project",
 		"--max-turns",
 		MAX_TURNS,
 		"--model",

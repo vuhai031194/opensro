@@ -344,6 +344,8 @@ function rebuild(
 		case "pickup":
 		case "mount":
 		case "shop-open":
+		// The AI keeps the return point at its farm's town.
+		case "recall-appoint":
 		case "cos-select":
 		case "cos-follow":
 		case "cos-attack":

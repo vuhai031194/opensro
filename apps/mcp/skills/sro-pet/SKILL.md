@@ -42,6 +42,16 @@ items into the pet's bag. It never hungers and monsters ignore it. It needs leve
 - Gear the pet brings in is checked between fights and worn at once when it fits the build and beats the
   worn piece ("Wore ..."); the rest sells on the full-bag trip.
 
+## "The pet picks up junk" / "the pet picks nothing up"
+
+- Materials are already left on the ground, and plain gear the pet brings is sold on the full-bag trip. Tell
+  the player that first.
+- Switch gear pickup off only when they say they want no gear picked up at all, and say what it costs: rare
+  drops stay on the ground too. Switching it off for a "junk" complaint made the player report that the pet
+  had stopped picking up (2026-11-28).
+- "Picks nothing up": `sro_pet` shows the mode; `equipment` off or pickup OFF is the usual cause
+  (`sro_pet action=pickup equipment=true`).
+
 ## Upkeep
 
 | Sign in `sro_pet` | Do |

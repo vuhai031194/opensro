@@ -17,12 +17,16 @@ benchmark: tools/live/wave1.mjs
 | Kind | Examples | Do |
 | --- | --- | --- |
 | Use | potions, scrolls, arrows, gear you wear or will wear soon | keep in the bag |
-| Sell | every normal piece of gear not worn now (plussed, blue and for-later ones too), other weapons' ammunition, alchemy materials | the full-bag trip sells them, the pet's too |
+| Sell | every normal piece of gear not worn now (plussed and blue ones too) except the best piece for a slot that will beat the worn one at its level, other weapons' ammunition, alchemy materials | the full-bag trip sells them, the pet's too |
 | Store | seal gear (Star, Moon, Sun) not worn now, alchemy stones, tablets, powder, elixirs (owner: kept in storage, never left in the bags) | the full-bag trip stores them by itself |
 | Leave | nothing that sells: when the bag and the pet bag fill, go to town, sell and repair, then hunt on | sro-town-trip |
 
-Owner's rule (2026-11-28): the only gear worth keeping is Seal of Star, Moon or Sun. Do not sell seal gear or
-elixirs by hand; never keep normal gear "for later".
+Owner's rule (2026-11-28): the only gear worth keeping is Seal of Star, Moon or Sun. Seal gear outgrown
+(a lower degree than the worn piece, or never wearable) is sold by the runtime to make storage room
+(`sro_storage action=list` names it, `action=clean` sells it now). Never sell elixirs, except shield elixirs for a build that carries no shield
+(bow, spear, glaive: the runtime sells them; owner, 2026-11-29). Normal gear is kept "for later" only when it will beat what is worn: the best one for each slot, which the
+runtime wears at its level (owner, 2026-11-30). The bag's weak potions and pills (stronger ones held) and arrows above 5,000 are sold on
+town trips.
 
 ## Keep space
 

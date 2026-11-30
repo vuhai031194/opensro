@@ -233,30 +233,35 @@ export const FACTS: readonly FactDef[] = [
 	{
 		id: "progression.rates",
 		topic: "progression",
-		// What the local shard runs: config/local.env names none of these, so
-		// they stay native. config/shard-settings.json (beta growth on, drops
-		// x20, gold x100) is the release profile for a Nomad deploy, which
-		// the local runner does not read; the GameWorld reads only its env.
+		// What the local shard runs: config/local.env (the flat EXP and SP
+		// rates and the drop-only rate). config/shard-settings.json (beta growth
+		// on, drops x20, gold x100) is the release profile for a Nomad deploy,
+		// which the local runner does not read; the GameWorld reads only its env.
 		server: [
 			setting( "SRO_BETA_GROWTH" ),
 			setting( "SRO_BETA_SKILL_EXP_RATE" ),
 			setting( "SRO_BETA_DROP_RATE" ),
 			setting( "SRO_BETA_GOLD_RATE" ),
-			setting( "SRO_BETA_RARE_RATE" )
+			setting( "SRO_BETA_RARE_RATE" ),
+			setting( "SRO_EXP_RATE" ),
+			setting( "SRO_SP_RATE" ),
+			setting( "SRO_DROP_RATE" )
 		],
 		tell: v => {
 			const rate = ( env: string ) => Number( v.s[env] || "1" ) || 1;
 			const growth = (v.s.SRO_BETA_GROWTH ?? "").toLowerCase() === "on";
-			const drop = rate( "SRO_BETA_DROP_RATE" ),
+			// The drop-only rate is not read while the beta growth is on.
+			const drop = rate( growth ? "SRO_BETA_DROP_RATE" : "SRO_DROP_RATE" ),
 				gold = rate( "SRO_BETA_GOLD_RATE" ),
 				rare = rate( "SRO_BETA_RARE_RATE" );
-			const sp = rate( "SRO_BETA_SKILL_EXP_RATE" );
-			if ( !growth && drop === 1 && gold === 1 && rare === 1 && sp === 1 ) {
+			const exp = rate( "SRO_EXP_RATE" ),
+				sp = rate( "SRO_BETA_SKILL_EXP_RATE" ) * rate( "SRO_SP_RATE" );
+			if ( !growth && [ exp, sp, drop, gold, rare ].every( r => r === 1 ) ) {
 				return "This shard runs the original rates: EXP, SP, item drops, gold and rare drops are all x1. Advice written for the original game (iSRO, x1 vSRO) fits; advice from high-rate private servers (racing to the cap, skipping quests, buying gear instead of finding it) does not.";
 			}
-			return `This shard runs its own rates: EXP growth ${
-				growth ? "raised by level band" : "x1"
-			}, SP x${sp}, item drops x${drop}, gold x${gold}, rare drops x${rare}.`;
+			return `This shard runs its own rates: EXP ${
+				growth ? `raised by level band, then x${exp}` : `x${exp}`
+			}, SP x${sp}, item drops x${drop}, gold x${gold}, rare drops x${rare}. Job EXP stays original.`;
 		},
 		wiki: {
 			says: "private servers on vSRO files usually raise the rates (x10 to x100 EXP, SP, gold and drops)",
@@ -265,7 +270,8 @@ export const FACTS: readonly FactDef[] = [
 			agreement: "several"
 		},
 		holds: v =>
-			(v.s.SRO_BETA_GROWTH ?? "").toLowerCase() === "on" || [ "SRO_BETA_DROP_RATE", "SRO_BETA_GOLD_RATE" ]
+			(v.s.SRO_BETA_GROWTH ?? "").toLowerCase() === "on" ||
+			[ "SRO_EXP_RATE", "SRO_SP_RATE", "SRO_BETA_DROP_RATE", "SRO_BETA_GOLD_RATE" ]
 				.some( env => Number( v.s[env] || "1" ) >= 10 )
 	},
 	{

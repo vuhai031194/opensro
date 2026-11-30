@@ -9,15 +9,16 @@ runtime's state stays in one place.
 
 ===========================================================================
 */
-import { closeNpc, inTown, potionCount } from "./actions";
+import { closeNpc, holdsReturnScroll, inTown, potionCount, recallToTown } from "./actions";
 import { crossToward } from "./travel";
+import { appointRecall } from "./recall";
 import { fmtPoint } from "./context";
 import { distance, type WorldPoint } from "./geo";
 import { reverseToSpot } from "./reverse";
 import { savedBuild } from "./growth";
 import { walkTo } from "./nav";
 import { nameForSkill } from "./names";
-import { TRIP_TIMEOUT_MS, WALK_TASK, workingPlan } from "./runtime-shared";
+import { LEAVE_TOWN_DEFAULT, TRIP_TIMEOUT_MS, WALK_TASK, workingPlan } from "./runtime-shared";
 import type { HuntPlan } from "./runtime";
 import type { Runtime } from "./runtime";
 
@@ -39,6 +40,16 @@ const HIT_RECENT_MS = 2500;
 // walked through while HP stays above WALK_FIGHT_HP of the maximum.
 const WALK_IGNORE_BELOW = 4;
 const WALK_FIGHT_HP = 0.7;
+// A walk to an area that got nowhere goes on in HOPS short walks of HOP map
+// units toward it: by hand such hops passed at once where the one long route
+// paced a corner (play, 2026-11-29).
+const HOP = 80;
+const HOPS = 5;
+const HOP_MS = 30000;
+// An errand or a walk back that failed is tried once more after
+// RETRY_PAUSE_MS, while the bag holds a usual trip's HP potions (mayRetry).
+const RETRY_PAUSE_MS = 2000;
+const RETRY_POTIONS = LEAVE_TOWN_DEFAULT.quantity;
 // The imbues (skill codenames *_GIGONGTA_*), and the element each element
 // mastery imbues with (guide.ts MASTERY: cold 273, lightning 274, fire 275).
 const IMBUE = /_(FIRE|COLD|LIGHTNING)_GIGONGTA_/;
@@ -98,18 +109,27 @@ the way (startDefence): the plan kept and saved stays returnTo.
 export function startHunt( this: Runtime, request: HuntPlan, approach = true, returnTo: HuntPlan | null = null ) {
 	let plan = this.oneImbue( request );
 	this.recovery = null;
+	this.watch.wanted = true;
 	const here = this.client.localPosition()?.point;
 	if ( approach && here && distance( here, plan.center ) > plan.radius + APPROACH_SLACK ) {
 		this.lastPlan = plan;
 		this.save();
 		const stock = this.leaveTownStock();
+		// A walk the character was walled in on: the reverse return would
+		// lead straight back there.
+		let walledIn = false;
+		// The shopping is done once: a retry of a failed walk bought the pills
+		// again (play, 2026-11-29).
+		let due = stock;
 		this.runTask(
 			stock ? `stock up on potions, then ${WALK_TASK}` : WALK_TASK,
 			async () => {
 				// Short of potions is no reason to stay in town: say so and go.
-				if ( stock ) {
+				if ( due ) {
+					const { npc, item, quantity } = due;
 					try {
-						this.client.note( "task", await this.restockTrip( stock.npc, stock.item, stock.quantity ) );
+						this.client.note( "task", await this.restockTrip( npc, item, quantity ) );
+						due = null;
 					} catch ( error ) {
 						const why = error instanceof Error ? error.message : String( error );
 						this.client.note( "task", `Leaving without potions: ${why}` );
@@ -122,8 +142,13 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 				// The quests' NPCs first, while still in town.
 				plan = await this.townQuests( plan );
 				if ( this.taskAborted ) return "cancelled";
-				// Back to a farm the last recall left: by reverse return.
-				if ( inTown( this.client ) ) await reverseToSpot( this.client, plan.center, 0 );
+				if ( inTown( this.client ) ) {
+					// This town serves the farm: deaths come back here.
+					const set = await appointRecall( this.client, this.deps.nav, plan.center, () => this.taskAborted );
+					if ( set ) this.client.note( "task", set );
+					// Back to a farm the last recall left: by reverse return.
+					if ( !walledIn ) await reverseToSpot( this.client, plan.center, 0 );
+				}
 				const r = await this.walkToArea( plan );
 				if ( this.taskAborted ) return "cancelled";
 				if ( r.attacked ) {
@@ -131,6 +156,15 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 					return "attacked on the way: fighting back first";
 				}
 				if ( !r.reached ) {
+					// No route leads off this spot: only a return scroll does
+					// (Earth Ghost Canyon, play, 2026-11-29: idle until moved
+					// by hand). The task's retry walks out from town.
+					if ( this.trappedAt( r.at, r.note ) && !inTown( this.client ) ) {
+						walledIn = true;
+						if ( await recallToTown( this.client ) ) {
+							this.client.note( "task", "Walled in: back to town by return scroll" );
+						}
+					}
 					throw new Error(
 						`stopped at (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})${r.note ? `: ${r.note}` : ""}`
 					);
@@ -180,7 +214,8 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 		spotFrom: this.farmCounters( Date.now() ),
 		patrolAt: null,
 		patrolStillSince: 0,
-		patrolSeenAt: 0
+		patrolSeenAt: 0,
+		stall: null
 	};
 	void this.ensurePremium().then( () => this.ensureStock() );
 	// A fight on the way is no plan of its own: the plan to resume, to
@@ -205,12 +240,68 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 // ============================================================================
 // tasks
 
+// The route service's answer for a spot nothing leads off (nav.ts).
+const NO_ROUTE = /^no route \(blocked\)/;
+// What an errand fails with while the character changes hands (client.ts),
+// and how long it may take to be back.
+const NOT_IN_WORLD = /^Not in the world/;
+const AWAY_WAIT_MS = 60000;
+// Struck on the way this hurt, the character goes to town (tooHurtToFight)
+// and sets out again from HEALED_PCT, or after HEAL_WAIT_MS.
+const HURT_PCT = 35;
+const HEALED_PCT = 80;
+const HEAL_WAIT_MS = 60000;
+const HURT_TRIP_GAP_MS = 2 * 60000;
+const hurtTripAt = new WeakMap<Runtime, number>();
+// Errands the hunt can do without: each is tried again at its next check.
+const OPTIONAL_ERRANDS: ReadonlySet<string> = new Set( [ "wear stored gear", "quests" ] );
+// A walk or patrol stuck again this near the last place one stuck is trapped.
+const STUCK_FOR_GOOD = /^kept getting stuck/;
+const TRAPPED_NEAR = 20;
+
+/*
+================
+trappedAt
+
+Whether a failed walk says the character cannot leave this spot: no route
+from it, or stuck again where it stuck before (Ravine of Death, play,
+2026-11-29: every move failed at one spot, the patrol with them). The spot
+is remembered.
+================
+*/
+export function trappedAt( this: Runtime, at: WorldPoint, note: string | undefined ): boolean {
+	if ( NO_ROUTE.test( note ?? "" ) ) return true;
+	if ( !STUCK_FOR_GOOD.test( note ?? "" ) ) return false;
+	const before = this.stuckAt;
+	this.stuckAt = at;
+	return !!before && distance( before, at ) <= TRAPPED_NEAR;
+}
+
+/*
+================
+mayRetry
+
+Whether a failed errand or walk back may be tried once more (owner,
+2026-11-28: a town trip stuck at a gate once left the hunt stopped and the
+character idle). Not without potions for the way: walking back short of
+them killed characters (playtest, 2026-11-27).
+================
+*/
+function mayRetry( rt: Runtime ): boolean {
+	return !rt.taskAborted && !rt.holds.size && rt.client.inWorld() && !rt.client.isDead() &&
+		potionCount( rt.client, "hp" ) >= RETRY_POTIONS;
+}
+
 /*
 ================
 runTask
 
 Run a long errand in the background. The hunt it interrupts resumes
-afterwards, back at its centre, unless the errand itself ended it.
+afterwards, back at its centre, unless the errand itself ended it. A
+failed errand with a hunt to go back to is tried once more (mayRetry), and
+so is the walk back. One the hunt can do without (OPTIONAL_ERRANDS) never
+leaves it waiting while the potions for the way are held: a failed fetch
+of stored gear left an archer standing in town (playtest, 2026-11-29).
 ================
 */
 export function runTask(
@@ -224,32 +315,59 @@ export function runTask(
 	const walkTask = name.endsWith( WALK_TASK );
 	const plan = after ?? (resumeHunt && this.hunt ? workingPlan( this.hunt ) : null);
 	this.hunt = null;
-	this.task = { name, startedAt: Date.now(), plan };
+	// This errand's own record: nothing that replaces this.task takes the way
+	// back with it.
+	const mine = { name, startedAt: Date.now(), plan };
+	this.task = mine;
 	this.taskAborted = false;
 	this.client.note( "task", `${name} started` );
 	void (async () => {
-		let failed = false;
-		try {
-			const summary = await work();
-			this.client.note( "task-done", `${name}: ${summary}` );
-		} catch ( error ) {
-			failed = true;
-			closeNpc( this.client );
-			this.client.note(
-				"task-failed",
-				`${name} failed: ${error instanceof Error ? error.message : String( error )}`
-			);
+		// away: it failed because the character was not there to act (a
+		// hand-over to the player's window, a lost link, a hold).
+		let failed = false, away = false;
+		// The record of the walk back, and whether it ended by saying why the
+		// hunt waits.
+		let back: Runtime["task"] = null, waits = false;
+		for ( let attempt = 1;; attempt++ ) {
+			try {
+				const summary = await work();
+				this.client.note( "task-done", `${name}: ${summary}` );
+				failed = false;
+			} catch ( error ) {
+				failed = true;
+				const why = error instanceof Error ? error.message : String( error );
+				away = !this.client.inWorld() || this.holds.size > 0 || NOT_IN_WORLD.test( why );
+				if ( !away ) closeNpc( this.client );
+				this.client.note( "task-failed", `${name} failed: ${why}` );
+			}
+			if ( !failed || attempt > 1 || !mine.plan || !mayRetry( this ) ) break;
+			await this.client.sleepUntil( () => this.taskAborted, RETRY_PAUSE_MS );
+			if ( !mayRetry( this ) ) break;
+			this.client.note( "task", `${name}: trying once more` );
 		}
-		// Back to work after an errand that did its job. One that failed
-		// (no potions bought, an NPC unreached) is the model's to rethink:
+		if ( failed && !away && mine.plan && OPTIONAL_ERRANDS.has( name ) && mayRetry( this ) ) {
+			this.client.note( "hunt", `${name} can wait: hunting on, it is tried again later` );
+			failed = false;
+		}
+		// Back to work after an errand that did its job. One that failed twice,
+		// or short of potions (none bought, an NPC unreached), is the model's to
+		// rethink:
 		// walking back to the hunt without what it went for killed
 		// characters (playtest, 2026-11-27). Under a hold the plan waits
 		// for the release instead.
 		try {
 			// The errand may have moved the area it leads back to (townQuests).
-			const plan = this.task?.plan ?? null;
+			const plan = mine.plan ?? null;
 			if ( this.taskAborted ) {
 				// Cancelled: the character stays where the walk stopped.
+			} else if ( plan && this.holds.size ) this.resumePlan = plan;
+			else if ( plan && away ) {
+				// Back in the world, the hunt goes on: opening the window
+				// stopped it for good (play, 2026-11-29).
+				this.client.note( "hunt", `${name} was interrupted: hunting again once back in the world` );
+				await this.client.sleepUntil( () => this.client.inWorld() || this.taskAborted, AWAY_WAIT_MS );
+				failed = false;
+				if ( this.holds.size ) this.resumePlan = plan;
 			} else if ( failed && plan ) {
 				// A walk that failed is not tried again by resume: resume goes
 				// to the area hunted before (playtest, 2026-11-28: the same
@@ -265,34 +383,50 @@ export function runTask(
 						}, or start another area` :
 						`${name} failed, so the hunt waits here: fix it, then sro_hunt_start resume=true`
 				);
-			} else if ( plan && this.holds.size ) this.resumePlan = plan;
-			else if ( plan && this.defendPending ) {
+			} else if ( plan && this.defendPending ) {
 				this.defendPending = false;
 				this.startDefence( plan );
 			} else if ( plan && this.client.inWorld() && !this.client.isDead() ) {
-				const errandAt = this.task?.startedAt ?? Date.now();
-				this.task = { name: "walk back to the hunting area", startedAt: Date.now() };
-				await reverseToSpot( this.client, plan.center, errandAt );
-				const r = await this.walkToArea( plan );
+				back = { name: "walk back to the hunting area", startedAt: Date.now() };
+				this.task = back;
+				await reverseToSpot( this.client, plan.center, mine.startedAt );
+				let r = await this.walkToArea( plan );
+				if ( !r.reached && !r.attacked && mayRetry( this ) ) {
+					this.client.note( "task", "walk back to the hunting area: trying once more" );
+					r = await this.walkToArea( plan );
+				}
 				if ( this.taskAborted ) return;
 				if ( r.attacked ) this.startDefence( plan );
 				else if ( r.reached ) this.startHunt( plan, false );
-				else {this.client.note(
+				else {
+					waits = true;
+					this.client.note(
 						"hunt-stopped",
 						`Could not get back to the hunting area: stopped at (${r.at.x.toFixed( 0 )}, ${
 							r.at.y.toFixed( 0 )
 						})${r.note ? ` (${r.note})` : ""}`
-					);}
+					);
+				}
 			}
 		} catch ( error ) {
 			// The way back can be cut by a hold or a lost connection.
+			waits = true;
 			if ( plan && this.holds.size ) this.resumePlan ??= plan;
 			this.client.note(
 				"hunt-stopped",
 				`Could not get back to the hunting area: ${error instanceof Error ? error.message : String( error )}`
 			);
 		} finally {
-			this.task = null;
+			if ( this.task === mine || this.task === back ) this.task = null;
+		}
+		// A hunt this errand interrupted, that nothing took up and nothing
+		// explains, is taken up again at once: one stood idle a minute after
+		// the Fire Shield was raised, with no word why (play, 2026-11-29).
+		const lost = !failed && !waits && !this.taskAborted && !this.task && !this.hunt && !this.holds.size &&
+			!this.defendPending && this.client.inWorld() && !this.client.isDead();
+		if ( mine.plan && lost ) {
+			this.client.note( "hunt", `Nothing took the hunt up again after ${name}: starting it` );
+			this.startHunt( mine.plan );
 		}
 	})();
 	return true;
@@ -319,7 +453,7 @@ export async function walkToArea( this: Runtime, plan: HuntPlan ): Promise<{
 		const at = c.localPosition()?.point;
 		return !!at && distance( at, plan.center ) <= plan.radius;
 	};
-	let best = Infinity;
+	let best = Infinity, hopped = false;
 	await this.speedUp( plan.center );
 	// Over the river or in another town: the ferry or gate first.
 	const crossing = await crossToward(
@@ -347,6 +481,10 @@ export async function walkToArea( this: Runtime, plan: HuntPlan ): Promise<{
 		if ( !this.taskAborted && !c.isDead() && this.walkThreat() ) {
 			return { reached: false, attacked: true, at: r.at };
 		}
+		if ( !hopped && !this.taskAborted && !c.isDead() && (r.blocked || left > best - AREA_WALK_PROGRESS) ) {
+			hopped = true;
+			if ( await this.hopToward( plan.center ) ) continue;
+		}
 		if (
 			this.taskAborted || c.isDead() || r.blocked || walk + 1 >= AREA_WALKS ||
 			left > best - AREA_WALK_PROGRESS
@@ -359,18 +497,46 @@ export async function walkToArea( this: Runtime, plan: HuntPlan ): Promise<{
 
 /*
 ================
+hopToward
+
+Short walks toward goal, one after another while each arrives. True when
+the character got nearer by them.
+================
+*/
+export async function hopToward( this: Runtime, goal: WorldPoint ): Promise<boolean> {
+	const c = this.client, from = c.localPosition()?.point;
+	if ( !from || distance( from, goal ) <= HOP ) return false;
+	c.note( "task", `The long way got nowhere: going toward ${fmtPoint( goal )} in short walks` );
+	for ( let hop = 0; hop < HOPS && !this.taskAborted && !c.isDead() && !this.walkThreat(); hop++ ) {
+		const at = c.localPosition()?.point;
+		if ( !at ) break;
+		const share = Math.min( 1, HOP / Math.max( distance( at, goal ), 1 ) );
+		const next = { x: at.x + (goal.x - at.x) * share, y: at.y + (goal.y - at.y) * share };
+		const r = await walkTo( c, this.deps.nav, next, HOP_MS, () => this.taskAborted || this.walkThreat() );
+		if ( !r.arrived ) break;
+	}
+	const now = c.localPosition()?.point;
+	return !!now && distance( now, goal ) < distance( from, goal ) - HOP / 2;
+}
+
+/*
+================
 underAttack
 
-HP fell within HIT_RECENT_MS and a live monster stands within
-DEFEND_RADIUS.
+HP fell within HIT_RECENT_MS and a live monster that can be fought stands
+within DEFEND_RADIUS. One left for a wall (walledUntil) does not count: a
+walk past monsters behind a ledge stopped for them every second and never
+moved, while potions ran down (play, 2026-11-29).
 ================
 */
 export function underAttack( this: Runtime ): boolean {
-	if ( Date.now() - this.hitAt > HIT_RECENT_MS ) return false;
+	const now = Date.now();
+	if ( now - this.hitAt > HIT_RECENT_MS ) return false;
 	const here = this.client.localPosition()?.point;
 	return !!here &&
 		this.client.tracked().some( e =>
-			e.kind === "monster" && e.hp !== 0 && distance( e.pos, here ) <= DEFEND_RADIUS
+			e.kind === "monster" && e.hp !== 0 && distance( e.pos, here ) <= DEFEND_RADIUS &&
+			(this.walledUntil.get( e.gid ) ?? 0) <= now
 		);
 }
 
@@ -395,6 +561,44 @@ export function walkThreat( this: Runtime ): boolean {
 
 /*
 ================
+tooHurtToFight
+
+Struck on the way with HP under HURT_PCT and a return scroll held: back to
+town to heal, then on to the plan, instead of a fight there. An archer
+walked, defended and walked again under a quarter of its HP for half a
+minute and died; no retreat watches a walk (playtest, 2026-11-30). True
+when the trip to town began.
+================
+*/
+function tooHurtToFight( rt: Runtime, plan: HuntPlan ): boolean {
+	const me = rt.client.localVitals();
+	if ( !me?.maxHp || me.hp === undefined || me.hp * 100 >= me.maxHp * HURT_PCT || inTown( rt.client ) ) {
+		return false;
+	}
+	// Once in a while only: a scroll that does not take must not stop the
+	// character defending itself.
+	if ( !holdsReturnScroll( rt.client ) || Date.now() - (hurtTripAt.get( rt ) ?? -Infinity) < HURT_TRIP_GAP_MS ) {
+		return false;
+	}
+	hurtTripAt.set( rt, Date.now() );
+	rt.client.note( "hunt", `Attacked on the way under ${HURT_PCT}% HP: back to town to heal first` );
+	return rt.runTask(
+		"back to town: too hurt to fight on the way",
+		async () => {
+			if ( !await recallToTown( rt.client ) ) return "the return scroll did not take: going on";
+			await rt.client.sleepUntil( () => {
+				const now = rt.client.localVitals();
+				return rt.taskAborted || !!now?.maxHp && (now.hp ?? 0) * 100 >= now.maxHp * HEALED_PCT;
+			}, HEAL_WAIT_MS );
+			return "in town and healed";
+		},
+		true,
+		plan
+	);
+}
+
+/*
+================
 startDefence
 
 Hit on the way to a hunt: hunt whatever is around the character for
@@ -405,6 +609,7 @@ nothing is left to fight (patrolTick).
 export function startDefence( this: Runtime, plan: HuntPlan ) {
 	const here = this.client.localPosition()?.point;
 	if ( !here || this.client.isDead() ) return;
+	if ( tooHurtToFight( this, plan ) ) return;
 	this.client.note( "hunt", "Attacked on the way: fighting back, then walking on" );
 	this.startHunt(
 		{

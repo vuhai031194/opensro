@@ -13,8 +13,13 @@ import { z } from "zod";
 import { fail, fmtPoint, guard, ok, requireAlive, requireWorld, type Ctx } from "./context";
 import { describeRule, validateRules, type Rule } from "./rules";
 import { describeGoal, formatDuration, type HuntPlan } from "./runtime";
+import { inTown } from "./actions";
+import { fightsGiants } from "./builds";
+import { savedBuild } from "./growth";
+import { resumedPlan } from "./runtime-field";
 import { distance } from "./geo";
 import { zoneName } from "./names";
+import { noticeMark } from "./notices";
 
 // Ranks a hunt may take on besides ordinary monsters.
 const RANKS = [
@@ -113,15 +118,15 @@ export function registerPlanTools( ctx: Ctx ) {
 					"Attack skills in priority order, by id or name"
 				),
 				buffs: z.array( z.union( [ z.number().int(), z.string() ] ) ).default( [] ).describe(
-					"Self buffs to keep active between fights"
+					"Self buffs to keep active, by id or name. Empty (the default): the learned imbue and buffs are kept up"
 				),
 				loot: z.boolean().default( true ),
 				loot_radius: z.number().positive().max( 100 ).default( 25 ),
 				max_level_above: z.number().int().min( 0 ).max( 20 ).default( 3 ).describe(
 					"Skip monsters more than this many levels above you"
 				),
-				ranks: z.array( z.enum( RANKS ) ).default( [ "champion" ] ).describe(
-					"Monster ranks allowed besides ordinary ones"
+				ranks: z.array( z.enum( RANKS ) ).optional().describe(
+					"Monster ranks allowed besides ordinary ones. Left out: champion, and for a build with STR (str or hybrid) giant and party giant too"
 				),
 				avoid_contested: z.boolean().default( true ).describe( "Leave monsters another player is fighting" ),
 				stay: z.boolean().default( false ).describe(
@@ -143,7 +148,7 @@ export function registerPlanTools( ctx: Ctx ) {
 			loot: boolean;
 			loot_radius: number;
 			max_level_above: number;
-			ranks: string[];
+			ranks?: string[];
 			avoid_contested: boolean;
 			stay: boolean;
 			stop_at_level?: number;
@@ -159,13 +164,23 @@ export function registerPlanTools( ctx: Ctx ) {
 			}
 			if ( a.resume ) {
 				if ( !rt.lastPlan ) return fail( "There is no saved hunt plan yet." );
-				rt.startHunt( rt.lastPlan );
+				const saved = await resumedPlan( c, rt.lastPlan, c.gameplay?.progression?.level ?? 1 );
+				rt.startHunt( saved.plan );
 				return ok(
-					`Resumed the last hunt around ${fmtPoint( rt.lastPlan.center )}, radius ${rt.lastPlan.radius}.`
+					`Resumed the last hunt around ${fmtPoint( saved.plan.center )}, radius ${saved.plan.radius}.${
+						saved.note ? ` ${saved.note}.` : ""
+					}`
 				);
 			}
 			const here = c.localPosition();
 			if ( !here ) return fail( "Own position is not known yet." );
+			// A hunt around the town spawn walked its 50 units for four
+			// minutes and met nothing (playtest, 2026-11-29).
+			if ( a.center_x === undefined && !a.targets.length && inTown( c ) ) {
+				return fail(
+					"You are in a town: there is nothing to hunt around you. Take center_x, center_y and radius from sro_guide topic=hunt (or name targets, or resume=true for the saved hunt)."
+				);
+			}
 			const unknown: string[] = [];
 			const resolve = ( list: (number | string)[] ) =>
 				list.flatMap( s => {
@@ -174,6 +189,10 @@ export function registerPlanTools( ctx: Ctx ) {
 					return id === undefined ? [] : [ id ];
 				} );
 			const skills = resolve( a.skills ), buffs = resolve( a.buffs );
+			const ranks = a.ranks ??
+				(fightsGiants( savedBuild( ctx.store, rt.character ) ) ?
+					[ "champion", "giant", "party giant" ] :
+					[ "champion" ]);
 			const center = a.center_x !== undefined && a.center_y !== undefined ?
 				{ x: a.center_x, y: a.center_y, dungeon: false } :
 				here.point;
@@ -189,7 +208,7 @@ export function registerPlanTools( ctx: Ctx ) {
 				stopAtLevel: a.stop_at_level,
 				maxMinutes: a.max_minutes,
 				maxLevelAbove: a.max_level_above,
-				ranks: a.ranks,
+				ranks,
 				avoidContested: a.avoid_contested,
 				stay: a.stay
 			};
@@ -204,7 +223,7 @@ export function registerPlanTools( ctx: Ctx ) {
 						`, buffs [${buffs.join( ", " )}]` :
 						""
 				}; up to ${a.max_level_above} levels above you; ranks: ordinary${
-					a.ranks.length ? `, ${a.ranks.join( ", " )}` : ""
+					ranks.length ? `, ${ranks.join( ", " )}` : ""
 				}${unknown.length ? `. Unknown skills ignored: ${unknown.join( ", " )}` : ""}.`
 			);
 		} )
@@ -218,14 +237,17 @@ export function registerPlanTools( ctx: Ctx ) {
 				"Stop the hunting (or following) behaviour. The plan stays saved for sro_hunt_start resume=true.",
 			inputSchema: {}
 		},
-		guard( () => {
+		guard( async () => {
 			const { rt } = requireWorld( ctx );
 			rt.stopHunt( "asked to stop" );
-			const cancelled = rt.cancelTask( "asked to stop" ) ?
-				` The walk (${rt.task?.name}) stops at its next leg.` :
-				"";
+			const name = rt.task?.name;
+			const cancelled = rt.cancelTask( "asked to stop" );
 			rt.follow = null;
-			return ok( `Stopped.${cancelled}` );
+			// The next call finds the character free: a repair asked right after
+			// was refused as busy with the walk just stopped (play, 2026-11-29).
+			if ( cancelled ) await rt.settleCancelled( CANCEL_WAIT_MS );
+			const running = cancelled && rt.task ? ` The walk (${name}) stops at its next leg.` : "";
+			return ok( `Stopped.${running}` );
 		} )
 	);
 
@@ -358,8 +380,7 @@ export function registerPlanTools( ctx: Ctx ) {
 							`Forming a party needs level ${PARTY_FORM_LEVEL} (you are ${level}). Ask a higher-level player to invite you instead.`
 						);
 					}
-					const noticesBefore = (c.gameplay as { notices?: readonly unknown[]; } | null)?.notices?.length ??
-						0;
+					const noticesBefore = noticeMark( c );
 					c.command( {
 						kind: "party-invite-named",
 						name: a.name,
@@ -368,8 +389,7 @@ export function registerPlanTools( ctx: Ctx ) {
 					await c.sleepUntil(
 						() =>
 							!!c.gameplay?.social?.error ||
-							((c.gameplay as { notices?: readonly unknown[]; } | null)?.notices?.length ?? 0) >
-								noticesBefore,
+							noticeMark( c ) > noticesBefore,
 						2000
 					);
 					const refusal = c.gameplay?.social?.error;

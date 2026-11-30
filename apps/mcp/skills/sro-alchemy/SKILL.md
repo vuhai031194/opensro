@@ -15,6 +15,17 @@ benchmark: tools/live/wave1.mjs
 Owner rule: the AI enhances nothing unless the player asks. Elixirs that drop go to storage (sro-inventory)
 until then.
 
+## When the storage runs full
+
+Elixirs are kept, with one exception (owner, 2026-11-29): a build whose weapons carry no shield (bow,
+spear, glaive) sells its shield elixirs, from the bags and the storage. The player may allow them to be used up instead: with the storage at 15 free slots
+or fewer, or 20 or more elixirs of one family stored, town trips then enhance each worn piece under +5, the
+weapon first, with a stored lucky powder of its degree, and wear it again (rolls up to +5 only reset the
+plus on failure; nothing is destroyed). Above +5 a failed roll can destroy the item: only by hand, with the
+player's word and protective stones. It is off until switched on:
+`sro_alchemy player_asked=true auto_when_full=true` (false switches it off). Switch it on only when the
+player of this session said so.
+
 ## Before
 
 1. Repeat the request back with the risk: on this server a failed roll resets the item to +0, and from +5 a

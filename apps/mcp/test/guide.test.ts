@@ -13,6 +13,7 @@ import {
 	buildWait,
 	forecastBuild,
 	masteryCap,
+	masteryLimit,
 	huntAreas,
 	levelSkillPoints,
 	lineGeneration,
@@ -201,6 +202,25 @@ test("The build plan spends stats, then the first mastery, then skills of the bu
 	assert.ok( !order.includes( "skill:12" ) && !order.includes( "skill:13" ) );
 });
 
+test("A full-INT build takes Ghost Walk and leaves its last mastery at 88", () => {
+	const masteries = [ MASTERY.pacheon, MASTERY.fire, MASTERY.cold ];
+	const build = { key: "custom", masteries, stats: "int" as const };
+	const walk: SkillRowView = { ...row( 114, MASTERY.lightning, 32, 400, "buff" ), groundTarget: true };
+	const state = {
+		level: 66,
+		skillPoints: 100000,
+		statPoints: 0,
+		masteries: [ ...masteries.map( id => ({ id, level: 59 }) ), { id: MASTERY.lightning, level: 12 } ]
+	};
+	const plan = ( b: typeof build | { key: string; masteries: number[]; stats: "str"; } ) =>
+		planBuild( b, state, [ walk ], () => ({ cost: 100 }) );
+	const steps = plan( build );
+	assert.deepEqual( steps.at( -1 ), { kind: "skill", id: 114, cost: 400, what: "buff" } );
+	assert.equal( steps.filter( s => s.kind === "mastery" && s.id === MASTERY.lightning ).length, 20 );
+	assert.equal( plan( { ...build, stats: "str" } ).length, 0 );
+	assert.deepEqual( masteries.map( id => Math.min( 90, masteryLimit( build, id ) ) ), [ 90, 90, 88 ] );
+});
+
 test("New skill lines are learned before mastery levels, the first mastery's first", () => {
 	// The playtest case: a level-5 Force with 6 SP spent it all on levels and a Cold buff, no heal.
 	const build = { key: "force", masteries: [ MASTERY.force, MASTERY.cold ], stats: "int" as const };
@@ -252,7 +272,7 @@ test("A secondary mastery rises only as far as the row it opens, above the reser
 	const steps = planBuild(
 		build,
 		{
-			// Level 14 holds every mastery at 9 (the owner's gap of 5 from level 9).
+			// Level 14 holds every mastery at 9 (the owner's gap of 5).
 			level: 14,
 			skillPoints: 50,
 			statPoints: 0,
@@ -312,35 +332,23 @@ test("The build plan never raises a mastery past the character level or the call
 	assert.deepEqual( capped.map( s => s.kind === "mastery" ? s.toLevel : 0 ), [ 4, 5 ] );
 });
 
-test("From level 9 every mastery stays at least 5 levels below the character (owner's gap)", () => {
+test("Masteries trail by 5 below level 64 and by 7 from there (owner's schedule)", () => {
 	assert.equal( masteryCap( 8 ), 8 );
-	assert.equal( masteryCap( 9 ), 4 );
+	assert.equal( masteryCap( 9 ), 8 );
+	assert.equal( masteryCap( 13 ), 8 );
 	assert.equal( masteryCap( 20 ), 15 );
-	const build = { key: "bicheon", masteries: [ MASTERY.bicheon, MASTERY.fire ], stats: "str" as const };
-	const raises = ( level: number, now: number, fire: number, rows: SkillRowView[] = [] ) =>
-		planBuild(
-			build,
-			{
-				level,
-				skillPoints: 1000,
-				statPoints: 0,
-				masteries: [ { id: MASTERY.bicheon, level: now }, { id: MASTERY.fire, level: fire } ]
-			},
-			rows,
-			() => ({ cost: 1 })
-		).map( s => s.kind === "mastery" ? `${s.id}:${s.toLevel}` : s.kind === "skill" ? `skill:${s.id}` : "" );
-	// Level 8 still keeps up; level 9 with Bicheon 8 waits until level 13.
-	assert.deepEqual( raises( 8, 7, 1 ), [ `${MASTERY.bicheon}:8` ] );
-	assert.deepEqual( raises( 9, 8, 1 ), [] );
-	assert.deepEqual( raises( 15, 8, 1 ), [ `${MASTERY.bicheon}:9`, `${MASTERY.bicheon}:10` ] );
-	// A secondary mastery is held the same: a row at Fire 11 waits at level 15.
-	assert.deepEqual( raises( 15, 10, 1, [ row( 40, MASTERY.fire, 11, 1, "attack", 2 ) ] ), [] );
+	assert.equal( masteryCap( 63 ), 58 );
+	assert.equal( masteryCap( 64 ), 58, "a raise already allowed stays allowed" );
+	assert.equal( masteryCap( 66 ), 59 );
+	assert.equal( masteryCap( 90 ), 83 );
+	assert.equal( masteryCap( 40, 7 ), 33, "a build's own gap holds throughout" );
+	assert.equal( masteryCap( 10, 7 ), 8 );
 });
 
 test("A pile of spare SP raises the other masteries to the cap", () => {
 	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "str" as const };
 	const state = {
-		level: 21,
+		level: 23,
 		skillPoints: 1100,
 		statPoints: 0,
 		masteries: [ { id: MASTERY.pacheon, level: 19 }, { id: MASTERY.fire, level: 14 } ]
@@ -587,7 +595,7 @@ test("A Chinese build without Lightning raises it to the first speed row, and no
 	const lightning = bow.flatMap( s => s.kind === "mastery" && s.id === MASTERY.lightning ? [ s.toLevel ] : [] );
 	assert.equal( lightning.at( -1 ), 12 );
 	assert.deepEqual( bow.filter( s => s.kind === "skill" ).map( s => s.kind === "skill" ? s.id : 0 ), [ 113 ] );
-	// The owner's gap holds it back: at level 16 Lightning 12 is out of reach (cap 11).
+	// The owner's gap holds it back: at level 16 Lightning 12 is out of reach (cap 9).
 	assert.equal(
 		plan( [ MASTERY.pacheon, MASTERY.fire ], 16 ).some( s => s.kind === "skill" && s.id === 113 ),
 		false
@@ -599,4 +607,36 @@ test("A Chinese build without Lightning raises it to the first speed row, and no
 	);
 	assert.equal( speedLine( { key: "warrior", masteries: [ MASTERY.warrior ] } as never, rows[0] ), false );
 	assert.equal( speedLine( { key: "pacheon", masteries: [ MASTERY.pacheon ] } as never, rows[1] ), false );
+});
+
+test("A raise only spare SP would pay for is not what the SP waits for", () => {
+	// Play, 2026-11-28: a level-11 build had nothing to buy and the tool said "Saving for: Cold to level 6,
+	// SP 75 of 7", a raise the plan only makes from SPARE_SP of spare SP, so the SP never went there.
+	const build = { key: "custom", masteries: [ MASTERY.pacheon, MASTERY.fire, MASTERY.cold ], stats: "int" as const };
+	const state = {
+		level: 11,
+		skillPoints: 75,
+		statPoints: 0,
+		masteries: [ { id: MASTERY.pacheon, level: 8 }, { id: MASTERY.fire, level: 8 }, { id: MASTERY.cold, level: 0 } ]
+	};
+	const rows = [ row( 60, MASTERY.cold, 9, 4, "buff", 1 ) ];
+	const rule = () => ({ cost: 1 });
+	assert.deepEqual( planBuild( build, state, rows, rule ), [] );
+	assert.deepEqual( buildWait( build, state, rows, rule ), {
+		next: undefined,
+		held: { id: MASTERY.pacheon, toLevel: 9, fromLevel: 14 }
+	} );
+});
+
+test("A hybrid's ratio holds over many level-ups, three points at a time", () => {
+	for ( const [toStr, toInt] of [ [ 1, 1 ], [ 2, 1 ], [ 1, 2 ] ] as const ) {
+		let str = 0, int = 0;
+		for ( let level = 1; level < 64; level++ ) {
+			const split = statSplit( "hybrid", 3, str + int, [ toStr, toInt ] );
+			assert.equal( split.str + split.int, 3 );
+			str += split.str;
+			int += split.int;
+			assert.ok( Math.abs( str - (str + int) * toStr / (toStr + toInt) ) < 1, `${toStr}:${toInt} at ${level}` );
+		}
+	}
 });

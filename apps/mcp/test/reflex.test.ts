@@ -4,7 +4,7 @@
 reflex.test.ts - the runtime's reflexes after a death and on long trips
 
 A character that dies while hunting revives in town and goes back on its
-own; a second death soon after stops in town for the model; a long walk
+own; a second one soon after moves to an easier area (a pinned hunt stops for the model); a long walk
 to an NPC reads a return scroll first. Driven with a scripted client and
 mocked timers. No game server needed.
 
@@ -13,6 +13,7 @@ mocked timers. No game server needed.
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { buy, nearestPlace, potionCount, potionSlot, recallToTown } from "../src/actions";
+import { lastRecall } from "../src/reverse";
 import { places } from "../src/names";
 import type { HeadlessClient } from "../src/client";
 import { fromWorld } from "../src/geo";
@@ -55,7 +56,8 @@ test("A second death within half an hour revives in town and stays there for the
 	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
 	try {
 		const { runtime, state, commands, notes, reviveInTown } = scriptedCharacter();
-		runtime.startHunt( PLAN, false );
+		// Pinned: ten minutes with no kill would move an unpinned hunt (watchdog).
+		runtime.startHunt( { ...PLAN, stay: true }, false );
 		runtime.start();
 		const dieAndRevive = () => {
 			state.dead = true;
@@ -133,6 +135,16 @@ test("A return scroll is read only when the bag holds one, never the Thief Den s
 	state.dead = true;
 	assert.equal( await recallToTown( client as unknown as HeadlessClient ), false );
 	assert.equal( commands.length, 0 );
+});
+
+test("A return whose arrival was not seen still leaves the recall point", async () => {
+	// Play, 2026-11-29: the player's window reloaded on the teleport; the walk back ignored the reverse return.
+	const { client, state } = scriptedCharacter();
+	client.gameplay.inventory = [ { slot: 15, codename: "ITEM_ETC_SCROLL_RETURN_02", quantity: 1 } ];
+	const farm = { ...state.at };
+	client.sleepUntil = async () => false;
+	assert.equal( await recallToTown( client as unknown as HeadlessClient ), false );
+	assert.deepEqual( lastRecall( client as unknown as HeadlessClient ), { ...farm, dungeon: false } );
 });
 
 test("A restock waits for gold, and buys what the purse allows", async () => {
@@ -597,6 +609,10 @@ test("Mall potion bags: the largest whose drink is at most half the pool, then s
 	assert.deepEqual( runtime.potionBagsWanted().filter( c => c.includes( "_HP_" ) ), [] );
 	assert.equal( potionSlot( client as unknown as HeadlessClient, "hp" ), 14 );
 	assert.equal( potionCount( client as unknown as HeadlessClient, "hp" ), 920 );
+	// A pool grown past the held size asks for the bigger bag, once in a while.
+	vitals.maxHp = 1700;
+	assert.equal( runtime.potionBagsWanted()[0], "ITEM_MALL_HP_SUPERSET_5_BAG" );
+	assert.deepEqual( runtime.potionBagsWanted().filter( c => c.includes( "_HP_" ) ), [] );
 });
 
 test("A pick-up pet out with its pickup on gets the drops; the character leaves them all, and junk too", () => {
@@ -672,4 +688,35 @@ test("A full Berserk gauge fires into a crowd or at a ranked monster, and on a r
 	runtime.rules = [ { name: "zerk", when: { hp_below: 101 }, do: { action: "berserk" } } ];
 	(runtime as unknown as { fire( rule: object ): void; }).fire( runtime.rules[0] );
 	assert.ok( notes.some( n => /Rule "zerk": the Berserk gauge is 2\/5/.test( n.words ) ) );
+});
+
+test("A second death in a free hunt revives in town and moves to an easier area", () => {
+	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
+	try {
+		const { runtime, state, commands, notes, reviveInTown } = scriptedCharacter();
+		const moves: unknown[][] = [];
+		(runtime as unknown as Record<string, unknown>).moveOn = async ( ...args: unknown[] ) =>
+			void moves.push( args );
+		runtime.startHunt( PLAN, false );
+		runtime.start();
+		const dieAndRevive = () => {
+			state.dead = true;
+			mock.timers.tick( TICK_MS );
+			mock.timers.tick( 3000 );
+			reviveInTown();
+			mock.timers.tick( TICK_MS );
+		};
+		dieAndRevive();
+		assert.equal( moves.length, 0, "the first death goes back" );
+		mock.timers.tick( 60000 );
+		dieAndRevive();
+		assert.equal( commands.filter( c => c.kind === "rebirth" ).at( -1 )!.choice, 1, "in town" );
+		assert.equal( moves.length, 1 );
+		assert.equal( moves[0]![1], true, "it must leave the area that killed twice" );
+		assert.ok( notes.some( n => /then hunting an easier area/.test( n.words ) ) );
+		assert.ok( !notes.some( n => /staying there/.test( n.words ) ) );
+		runtime.stop();
+	} finally {
+		mock.timers.reset();
+	}
 });

@@ -25,6 +25,20 @@ const LOGIN_AUTOCOMPLETE: Readonly<Record<string, string>> = {
 
 /*
 ================
+keepsBrowserMenu
+
+LOCAL VSRO PATCH, port-only, not native: the login edits keep the browser's
+context menu, so a long password can be pasted with the mouse. Every other
+control still refuses it.
+================
+*/
+export function keepsBrowserMenu( target: EventTarget | null ): boolean {
+	if ( !(target instanceof HTMLInputElement) ) return false;
+	return Object.hasOwn( LOGIN_AUTOCOMPLETE, target.dataset.uiId ?? "" );
+}
+
+/*
+================
 configureCredentialHints
 
 Password managers ignore autocomplete="off", so every other edit (stat-point

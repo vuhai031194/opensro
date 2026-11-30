@@ -135,6 +135,19 @@ export function requireAlive( ctx: Ctx ): { c: HeadlessClient; rt: Runtime; } {
 	return world;
 }
 
+/*
+================
+pauseHunt
+
+A tool about to walk the character: the hunt stops first, or its patrol
+walks against the tool's walk and sticks (a storage look during a hunt left
+it patrolling from town: play, 2026-11-29). The watchdog hunts again later.
+================
+*/
+export function pauseHunt( rt: Runtime ) {
+	if ( rt.hunting() ) rt.stopHunt( "asked to walk" );
+}
+
 // ============================================================================
 // formatting
 

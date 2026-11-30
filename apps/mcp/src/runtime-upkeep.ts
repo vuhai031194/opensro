@@ -26,11 +26,13 @@ import {
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { openStorage } from "./storage";
 import { applyBuild, planFor, savedBuild } from "./growth";
+import { lineGeneration } from "./guide";
 import { skillGearFits } from "./gear";
 import {
 	buyUpgrades,
 	junkNow,
 	petSupplies,
+	keptGear,
 	sellJunk,
 	takeFromPet,
 	storeAway,
@@ -52,9 +54,10 @@ import {
 	summoners,
 	summonPickupPet
 } from "./pets";
-import { nameForCodename, nameForSkill } from "./names";
+import { controlSkillKind, nameForCodename, nameForSkill } from "./names";
 import { pickupFilter } from "./loot";
 import {
+	SNOW_SHIELD,
 	TRIP_TIMEOUT_MS,
 	LEAVE_TOWN_DEFAULT,
 	SUPPLY_TRIP_MINUTES,
@@ -110,6 +113,13 @@ const QUICKSLOT_ITEM = 0x46;
 const QUICKSLOT_SKILL = 0x49;
 const QUICKSLOT_CHECK_MS = 5000;
 const IMBUE_SKILL = /_GIGONGTA_/;
+// The Chinese lines worth keeping up when a plan names no buff (codename
+// families): the imbues, the ice and fire guards, the attack, shield, hit and
+// range buffs, the Bicheon and Heuksal defences. No heal, detection, wall or
+// teleport; the speed line is speedSkill's. Snow Shield pays damage with MP:
+// only a full-INT build keeps it up (owner, 2026-11-29).
+const AUTO_BUFF =
+	/^SKILL_CH_(?:(?:COLD|LIGHTNING|FIRE)_GIGONGTA|(?:COLD|FIRE)_GANGGI|FIRE_(?:GONGUP|SHIELD)|LIGHTNING_(?:GWANTONG|JIPJUNG)|SWORD_SHIELD(?:PD)?|SPEAR_SPIN|BOW_(?:CALL|NORMAL))_[A-Z]_/;
 const RETURN_SCROLL_ITEM = /^(ITEM_ETC_SCROLL_RETURN_(0[0-9]|NEWBIE_[0-9]+)|ITEM_MALL_RETURN_SCROLL_HIGH_SPEED)$/;
 const RESURRECTION_ITEM = /RESURRECTION/;
 const REPAIR_GAP_MS = 10 * 60000;
@@ -130,6 +140,12 @@ const BAG_TRIP_MIN_SALE = 3;
 const BAG_TRIP_RETRY_MS = 30 * 60000;
 const BAG_TRIP_SHOP = "Blacksmith";
 const PET_HANDOVER_MAX = 10;
+// How long the game's full-bag refusal of the pet is believed.
+const PET_REFUSAL_MS = 2 * 60000;
+// How long a storage seen full is believed full: the player may clear it.
+const STORAGE_FULL_MS = 60 * 60000;
+// Kept pieces an errand names, with why.
+const KEPT_TOLD = 4;
 
 /*
 ================
@@ -248,6 +264,12 @@ export async function townOutfit( this: Runtime, at: string | undefined ): Promi
 	const sellHere = async () => {
 		const sold = await sellJunk( c, build, true );
 		if ( sold.count ) notes.push( `Sold ${sold.count} items for ${sold.gold} gold.` );
+		if ( sold.refused ) notes.push( `Not sold: ${sold.refused}.` );
+		const left = junkNow( c, build, true );
+		if ( left.length ) {
+			const pets = left.filter( x => x.pet ).length;
+			notes.push( `${left.length} junk items left unsold (${pets} in a pet bag).` );
+		}
 	};
 	try {
 		if ( at && junkNow( c, build, true ).length ) {
@@ -255,10 +277,12 @@ export async function townOutfit( this: Runtime, at: string | undefined ): Promi
 			await sellHere();
 			closeNpc( c );
 		}
+		const kept = at ? keptGear( c, build ) : [];
+		if ( kept.length ) notes.push( `Kept in the bag: ${kept.slice( 0, KEPT_TOLD ).join( ", " )}.` );
 		const gold = Number( c.gameplay?.progression?.gold ?? 0 );
 		const keep = Math.floor( gold * SUPPLY_KEEP_GOLD ) + GEAR_KEEP_GOLD;
 		const level = c.gameplay?.progression?.level ?? 0;
-		for ( const npc of GEAR_SHOPS ) {
+		for ( const npc of build?.shopGear === false ? [] : GEAR_SHOPS ) {
 			if ( this.taskAborted || Number( c.gameplay?.progression?.gold ?? 0 ) <= keep ) break;
 			if ( this.gearShopLevel.get( npc ) === level ) continue;
 			this.gearShopLevel.set( npc, level );
@@ -355,27 +379,35 @@ export function bagTick( this: Runtime, h: HuntState, now: number ): boolean {
 	const free = freeBagSlots( c );
 	if ( free === undefined ) return false;
 	const pets = ownPets( c ).filter( p => pickupOn( p.commandMode ) );
-	const petFull = pets.length > 0 && pets.every( p => {
+	// The game's own refusal counts too: it called a bag full at 138 of 140
+	// (play, 2026-11-30).
+	const refused = now - (c.petBagRefusedAt ?? 0) < PET_REFUSAL_MS;
+	const petFull = pets.length > 0 && (refused || pets.every( p => {
 		const fill = petBagFill( p );
 		return fill.size > 0 && fill.used >= fill.size;
-	} );
+	} ));
 	if ( petFull && free > BAG_TRIP_FREE ) {
+		c.petBagRefusedAt = 0;
 		this.handOver( pets[0].gid );
 		return false;
 	}
 	if ( free > BAG_TRIP_FREE || now < this.bagTripBlockedUntil ) return false;
-	const full = `${free} free${petFull ? ", pet bag full" : ""}`;
+	const state = `${free} free${petFull ? ", pet bag full" : ""}`;
 	const build = savedBuild( this.deps.store, this.deps.character );
-	const clear = junkNow( c, build, true ).length + storeNow( c, build ).length;
+	// A storage that was full takes nothing: its goods are no reason to go
+	// (play, 2026-11-29: a trip of five minutes sold and stored nothing).
+	// Unless it holds outgrown gear, which the trip sells.
+	const full = !this.storedOutgrown && this.storageFullAt > 0 && now - this.storageFullAt < STORAGE_FULL_MS;
+	const clear = junkNow( c, build, true ).length + (full ? 0 : storeNow( c, build ).length);
 	if ( clear < BAG_TRIP_MIN_SALE ) {
 		this.bagTripBlockedUntil = now + BAG_TRIP_RETRY_MS;
 		c.note(
 			"hunt",
-			`Bag full (${full}) with nothing to sell or store: everything in it is in use; the hunt goes on, picking nothing up`
+			`Bag full (${state}) with nothing to sell or store: everything in it is in use; the hunt goes on, picking nothing up`
 		);
 		return false;
 	}
-	c.note( "task", `Bag full (${full}): going to town to sell and repair` );
+	c.note( "task", `Bag full (${state}): going to town to sell and repair` );
 	return this.runTask( "bag full: sell and repair", () => this.bagTrip( workingPlan( h ) ) );
 }
 
@@ -429,6 +461,9 @@ export async function bagTrip( this: Runtime, plan: HuntPlan ): Promise<string> 
 	}
 	const sold = await sellJunk( c, build, true );
 	done.push( sold.count ? `Sold ${sold.count} items for ${sold.gold} gold` : "Sold nothing" );
+	if ( sold.refused ) done.push( `not sold: ${sold.refused}` );
+	const kept = keptGear( c, build );
+	if ( kept.length ) done.push( `kept ${kept.slice( 0, KEPT_TOLD ).join( ", " )}` );
 	try {
 		const cost = await repairAll( c );
 		done.push( cost ? `repaired for ${cost} gold` : "nothing to repair" );
@@ -436,11 +471,16 @@ export async function bagTrip( this: Runtime, plan: HuntPlan ): Promise<string> 
 		done.push( `no repair (${why( error )})` );
 	}
 	closeNpc( c );
-	if ( !this.taskAborted && storeNow( c, build ).length ) {
+	if ( !this.taskAborted && (storeNow( c, build ).length || this.storedOutgrown) ) {
 		try {
 			await openStorage( c, this.deps.nav, () => this.taskAborted );
+			this.rememberStorage();
 			const kept = await storeAway( c, build, () => this.taskAborted );
+			if ( /full/i.test( kept.refused ?? "" ) ) this.storageFullAt = Date.now();
 			done.push( `stored ${kept.count} items${kept.refused ? ` (then ${kept.refused})` : ""}` );
+			done.push( ...await this.enhanceFromStorage() );
+			closeNpc( c );
+			if ( this.storedOutgrown && !this.taskAborted ) done.push( await this.cleanStorage() );
 		} catch ( error ) {
 			done.push( `nothing stored (${why( error )})` );
 		}
@@ -511,9 +551,42 @@ export function topUpStock( this: Runtime ): { npc: string; item: string; quanti
 
 /*
 ================
+autoBuffs
+
+The learned buffs a plan that names none keeps up: the newest generation of
+each AUTO_BUFF line and one imbue (oneImbue). Every hunt of a day was
+started without a list, and an INT archer fought it with no imbue (play,
+2026-11-28). Rebuilt only when the learned skills change.
+================
+*/
+export function autoBuffs( this: Runtime, plan: HuntPlan ): readonly number[] {
+	const g = this.client.gameplay, learned = g?.skills ?? [];
+	const key = learned.join( "," );
+	if ( key === this.autoBuffKey ) return this.autoBuffList;
+	// Snow Shield for full INT, and for the hybrid beside it in the trial.
+	const stats = savedBuild( this.deps.store, this.deps.character )?.stats;
+	const warded = stats === "int" || stats === "hybrid";
+	const known = new Set( learned );
+	const lines = new Map<string, { readonly id: number; readonly name: string; }>();
+	for ( const row of g?.skillCatalog ?? [] ) {
+		const wanted = AUTO_BUFF.test( row.name ) || warded && SNOW_SHIELD.test( row.name );
+		if ( !known.has( row.id ) || row.passive || !wanted ) continue;
+		const family = lineGeneration( row.name )?.family ?? row.name;
+		const had = lines.get( family );
+		// The later letter and level of a line sort later by codename.
+		if ( !had || row.name > had.name ) lines.set( family, row );
+	}
+	this.autoBuffKey = key;
+	this.autoBuffList = this.oneImbue( { ...plan, buffs: [ ...lines.values() ].map( row => row.id ) } ).buffs;
+	return this.autoBuffList;
+}
+
+/*
+================
 usableBuffs
 
-The plan's buffs at the levels learned, less those the worn gear cannot
+The plan's buffs, or the learned ones when it names none (autoBuffs), at
+the levels learned, less those the worn gear cannot
 cast (gear.ts skillGearFits: a shield buff beside a bow). Read afresh
 each round, since the gear changes; each skipped buff is noted once per
 plan.
@@ -523,11 +596,15 @@ export function usableBuffs( this: Runtime, plan: HuntPlan ): number[] {
 	const g = this.client.gameplay, inventory = g?.inventory ?? [];
 	const row = ( id: number ) => g?.skillCatalog?.find( s => s.id === id );
 	const out: number[] = [];
-	for ( const id of plan.buffs.map( b => this.currentSkill( b ) ) ) {
+	const wanted = plan.buffs.length ? plan.buffs.map( b => this.currentSkill( b ) ) : this.autoBuffs( plan );
+	// An area freeze named as a buff would hold nothing but the training.
+	for ( const id of wanted.filter( b => !controlSkillKind( b ) ) ) {
 		if ( skillGearFits( row( id ), inventory ) ) {
 			out.push( id );
 			continue;
 		}
+		// A two-handed weapon raises the Fire Shield with a borrowed shield.
+		if ( this.borrowedFireShield( [ id ] ) !== undefined ) continue;
 		const key = `${plan.buffs.join( "," )}|${id}`;
 		if ( this.gearSkipped.has( key ) ) continue;
 		this.gearSkipped.add( key );
@@ -571,6 +648,8 @@ export function quickslotLayout(
 		if ( held ) add( QUICKSLOT_ITEM, held.slot - BAG_FIRST_SLOT, nameForCodename( held.codename ) );
 	};
 	for ( const id of this.attackSkills( plan ) ) skill( id );
+	// The self-defence holds too, for the owner taking the controls.
+	for ( const id of this.controlSkills() ) skill( id );
 	const buffs = this.usableBuffs( plan );
 	const imbue = ( id: number ) => IMBUE_SKILL.test( row( id )?.name ?? "" ) ? 0 : 1;
 	for ( const id of [ ...buffs ].sort( ( a, b ) => imbue( a ) - imbue( b ) ) ) skill( id );

@@ -15,6 +15,7 @@ import { z } from "zod";
 import type { HeadlessClient } from "./client";
 import { fail, guard, ok, requireWorld, type Ctx } from "./context";
 import { text } from "./names";
+import { noticeMark, noticesSince } from "./notices";
 
 const GUILD_INVITATION = 5;
 const WAIT_MS = 5000;
@@ -41,7 +42,7 @@ function inviterGuild( c: HeadlessClient, gid: number ): { name: string; guild: 
 }
 
 function lastNotice( c: HeadlessClient, from: number ): string {
-	const rows = (c.gameplay?.notices ?? []).slice( from ) as unknown as Record<string, unknown>[];
+	const rows = noticesSince( c, from ) as unknown as Record<string, unknown>[];
 	const words = rows.map( n => {
 		const key = typeof n.key === "string" ? n.key : "";
 		return (typeof n.text === "string" && n.text) || (key && (text( key ) ?? key)) || "";
@@ -99,9 +100,9 @@ export function registerSocialTools( ctx: Ctx ) {
 			}
 			if ( a.action === "leave" ) {
 				if ( !s.guild ) return ok( "No guild." );
-				const notices = c.gameplay?.notices?.length ?? 0;
+				const notices = noticeMark( c );
 				c.command( { kind: "guild-leave", gid: c.gameplay?.target ?? 0 } );
-				await c.sleepUntil( () => !social( c ).guild || (c.gameplay?.notices?.length ?? 0) > notices, WAIT_MS );
+				await c.sleepUntil( () => !social( c ).guild || noticeMark( c ) > notices, WAIT_MS );
 				return !social( c ).guild ?
 					ok( "Left the guild." ) :
 					fail(
@@ -174,9 +175,9 @@ export function registerSocialTools( ctx: Ctx ) {
 					`Sign-up is closed; it opens ${war.signUp.toISOString().slice( 0, 16 ).replace( "T", " " )} UTC.`
 				);
 			}
-			const notices = c.gameplay?.notices?.length ?? 0;
+			const notices = noticeMark( c );
 			c.command( { kind: "flagwar-register" } );
-			await c.sleepUntil( () => (c.gameplay?.notices?.length ?? 0) > notices, WAIT_MS );
+			await c.sleepUntil( () => noticeMark( c ) > notices, WAIT_MS );
 			return ok( `Sign-up sent: ${lastNotice( c, notices ) || "no answer yet (see sro_wait)"}.` );
 		} )
 	);

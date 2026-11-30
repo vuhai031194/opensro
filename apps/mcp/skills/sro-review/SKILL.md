@@ -32,6 +32,8 @@ words); send it only if they agree.
 ## Lessons
 
 - At session start: `sro_notes` and use what is there (avoid stuck spots, prefer areas that paid).
+- Save a lesson the moment something goes wrong (stuck, a failed walk, a wrong purchase, a complaint from
+  the player), not only at the end. The same problem twice: offer to send it (`sro_report kind=bug`).
 - Save a lesson with `sro_notes action=add` only with evidence: a position (`here=true`), a number, or an
   event. Tags: stuck, hunt, danger, shop, route, build.
 - Lessons older than a week are shown with their age: check them before relying on them.

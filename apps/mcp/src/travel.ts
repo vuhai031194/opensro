@@ -21,11 +21,17 @@ import { namesLoaded, places, refForCodename, text } from "./names";
 import { type NavQuery, walkTo } from "./nav";
 import { lastNotice } from "./storage";
 import { loadTeleports, type TeleportData, type TeleportLink, type TeleportPoint } from "./teleports";
+import { noticeMark } from "./notices";
+import { appointRecall } from "./recall";
 
 // A walk to a teleport that ends this close still found it; one starting
 // GATE_NEAR from where it stands needs no walk.
 const GATE_REACH = 40;
+const NO_GATE_NEEDED = 150;
 const GATE_NEAR = 10;
+// Steps around a teleport that is not in sight from beside it, north first.
+const LOOK_AROUND = [ [ 0, 30 ], [ 30, 0 ], [ 0, -30 ], [ -30, 0 ] ] as const;
+const LOOK_MS = 15000;
 const SELECT_WAIT_MS = 5000;
 const SELECT_ATTEMPTS = 3;
 // The walk up to a ticket seller beside the teleport point.
@@ -35,10 +41,8 @@ const TRAVEL_DONE_MS = 25000;
 const ARRIVED_REACH = 60;
 const CAPABILITY_TELEPORT = 0x80;
 // A teleport is worth asking about first when it lands this much nearer the
-// goal than the start is, and at most this far from it; a goal this close is
-// always walked.
+// goal than the start is; a goal this close is always walked.
 const ACROSS_SHARE = 0.5;
-const ACROSS_MAX = 900;
 const DIRECT_ALWAYS = 400;
 // Teleports asked about, each costing the planner two walks.
 const LINKS_ASKED = 3;
@@ -126,9 +130,17 @@ export class Journeys {
 			return best;
 		};
 		// The far bank first: asking a walk nobody can take costs half a minute.
+		// Only a teleport with less to walk than the straight line: from a farm
+		// outside Hotan the town gate's far ends were asked about, and the bag
+		// trip stood 100 s before it set off (play, 2026-11-29).
+		// However long what is left after it: Donwhang's gate lands 2,030 units
+		// from a level-35 field, and a limit of 900 left the walk from Jangan,
+		// 4,457 units that no route takes (playtest, 2026-11-30).
 		if ( straight > DIRECT_ALWAYS ) {
 			const found = await via(
-				links.filter( c => c.near < straight * ACROSS_SHARE && c.near <= ACROSS_MAX )
+				links.filter( c =>
+					c.near < straight * ACROSS_SHARE && distance( from, c.source.arrival ) + c.near < straight
+				)
 			);
 			if ( found ) return found;
 		}
@@ -176,11 +188,18 @@ export async function crossToward(
 	abort?: () => boolean
 ): Promise<string | undefined> {
 	const here = c.localPosition()?.point;
-	if ( !here || !c.journeys ) return undefined;
+	// A few steps need no ferry or gate: asking for one held a walk beside
+	// the farm for 80 s (play, 2026-11-29).
+	if ( !here || !c.journeys || distance( here, goal ) < NO_GATE_NEEDED ) return undefined;
 	const journey = await c.journeys.plan( here, goal, traveller( c ) );
 	if ( !journey?.via || abort?.() ) return undefined;
 	c.note( "task", `Going by ${viaText( journey.via )}` );
 	const taken = await takeLink( c, nav, journey.via, walkMs, abort );
+	if ( taken.arrived && !abort?.() ) {
+		// In the farm's new town the return point moves with it (recall.ts).
+		const set = await appointRecall( c, nav, goal, abort );
+		if ( set ) c.note( "task", set );
+	}
 	return taken.arrived || abort?.() ? undefined : taken.why;
 }
 
@@ -209,7 +228,7 @@ attack loop took the gate's place (playtest, 2026-11-28: the ferry back
 read as having no live link).
 ================
 */
-async function selectGate(
+export async function selectGate(
 	c: HeadlessClient,
 	nav: NavQuery | null,
 	gate: TrackedEntity,
@@ -268,6 +287,19 @@ export async function takeLink(
 			};
 		}
 	}
+	// A teleport may come into sight only from a few steps off: from the
+	// arrival spot at Donwhang the gate showed only 30 units north, and the
+	// hunt's walk to Hotan failed twice (play, 2026-11-29).
+	for ( const [dx, dy] of LOOK_AROUND ) {
+		if ( seen() || abort?.() ) break;
+		await walkTo(
+			c,
+			nav,
+			{ x: stand.x + dx, y: stand.y + dy },
+			Math.min( walkMs, LOOK_MS ),
+			() => !!abort?.() || !!seen()
+		);
+	}
 	if ( abort?.() ) return { arrived: false, walking: true, why: "cancelled" };
 	const gate = seen();
 	if ( !gate ) return { arrived: false, why: `${pointName( from )} is not in sight from here` };
@@ -282,7 +314,11 @@ export async function takeLink(
 			why: `${pointName( from )} offers no teleport on this shard right now (no live link for it)`
 		};
 	}
-	const travel = c.travelState().revision, notices = c.gameplay?.notices?.length ?? 0;
+	const travel = c.travelState().revision, notices = noticeMark( c );
+	const landed = () => {
+		const at = c.localPosition()?.point;
+		return c.inWorld() && c.travelState().settled && !!at && distance( at, to.arrival ) < ARRIVED_REACH;
+	};
 	c.command( {
 		kind: "travel-gate",
 		gid: gate.gid,
@@ -291,19 +327,18 @@ export async function takeLink(
 		...(link.minLevel ? { minLevel: link.minLevel } : {})
 	} );
 	const started = await c.sleepUntil(
-		() => c.travelState().revision !== travel || (c.gameplay?.notices?.length ?? 0) > notices,
+		() => c.travelState().revision !== travel || noticeMark( c ) > notices || landed(),
 		TRAVEL_START_MS
 	);
-	if ( c.travelState().revision === travel ) {
+	// A player's window re-joins across the teleport, so the revision may read
+	// unchanged while the character already stands at the far end.
+	if ( c.travelState().revision === travel && !landed() ) {
 		const why = lastNotice( c, notices );
 		return {
 			arrived: false,
 			why: `the teleport was refused${why ? `: ${why}` : started ? "" : " (no answer: the link may not be live)"}`
 		};
 	}
-	const arrived = await c.sleepUntil( () => {
-		const at = c.localPosition()?.point;
-		return c.inWorld() && c.travelState().settled && !!at && distance( at, to.arrival ) < ARRIVED_REACH;
-	}, TRAVEL_DONE_MS );
+	const arrived = await c.sleepUntil( landed, TRAVEL_DONE_MS );
 	return arrived ? { arrived } : { arrived, why: `travelling to ${pointName( to )} is not over yet` };
 }

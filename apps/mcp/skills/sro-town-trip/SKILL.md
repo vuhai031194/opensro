@@ -36,11 +36,15 @@ holds: "Bag full (2 free): going to town to sell and repair" (", pet bag full" w
 the task "bag full: sell and repair" - Blacksmith (a return scroll when far), sell from the bag and the pet
 bag, repair all, top up HP potions, gear-shop upgrades once a level, and back to the same hunt. It ends with
 "Sold N items for G gold; repaired for R gold; ...; back to (x, y)". Do not start a second trip meanwhile:
-`sro_wait` until task-done. It wears what is better first, then sells every other normal piece of gear (plussed, blue and for-later too),
+`sro_wait` until task-done. It wears what is better first, then sells every other normal piece of gear (plussed and blue too; it keeps, per slot, the best one that will
+beat the worn piece once its level is reached),
 other weapons' ammunition and alchemy materials - the pet's items too, moved into the bag one by one - then
 walks to the Storage-keeper and stores the alchemy (stones, tablets, lucky powder, elixirs) and seal gear
-(Star, Moon, Sun) ("stored N items"). It keeps mall, event and rented gear, potions, cures, scrolls, quest
-items and summoners. "Bag full ... with nothing to sell or store" or "The bag is still nearly full": what is
+(Star, Moon, Sun) ("stored N items"), then takes the outgrown seal gear out of the storage and sells it
+("Cleared N outgrown pieces"). With a bow, spear or glaive build it also sells the shield elixirs, stored ones
+included (owner, 2026-11-29). It keeps mall, event and rented gear, quest items, summoners, elixirs and
+what is still useful; it sells buff scrolls above 20 of one kind, weak potions and pills once stronger ones
+are held, and arrows above 5,000. "Bag full ... with nothing to sell or store" or "The bag is still nearly full": what is
 left is in use.
 
 ## Back to the farm by reverse return
@@ -51,9 +55,9 @@ the walk (the premium package's daily uses go first). Nothing to do by hand.
 
 ## In town, in this order
 
-1. Sell: `sro_shop_open` at the nearest shop, `sro_shop_sell` the junk (white gear you will not wear,
-   low-level drops). Keep rare goods (blue items, elixirs, stones). Never sell starter gear (names
-   ending "(Tân khách)"): shops pay 0 for it, so wear it until it is replaced.
+1. Sell: `sro_repair` and `sro_restock` already sell the junk (with the surplus potions, pills, arrows and scrolls). By hand: keep only seal gear (Star, Moon,
+   Sun), alchemy and quest goods; every plain or blue piece that is not an upgrade is sold (owner's rule).
+   Elixirs are never sold, but for shield elixirs of a build with no shield. Never sell starter gear (names ending "(Tân khách)"): shops pay 0 for it.
 2. Pet bag: if `sro_pet` shows the pet bag filling up, sell what the pet carries in the same visit.
 3. Repair: `sro_repair` at the Blacksmith or Protector Trader.
 4. Budget before buying: when a gear upgrade is due (sro-gear) or the session's goal is gear, set its

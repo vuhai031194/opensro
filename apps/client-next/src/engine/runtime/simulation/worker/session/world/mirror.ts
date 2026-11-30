@@ -93,6 +93,8 @@ export function createMirror( send: ( frame: WireFrame ) => void ) {
 		following: () => role === "cooperator" || role === "viewer",
 		// Answers to others' requests reach this client.
 		tolerant: () => role !== "alone",
+		// A view code: this client only watches.
+		watching: () => role === "viewer",
 		/*
 		================
 		missed

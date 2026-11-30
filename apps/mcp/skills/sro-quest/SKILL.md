@@ -45,18 +45,10 @@ The steps below are for what it cannot do or when the player names a quest.
 5. In Jangan the best early quest is "Đại chiến Chồn Tinh" (level 3: 1,900 EXP and 1,000 gold), worth
    taking as soon as the character reaches level 3.
 
-## The quest loop (the backbone of levels 1-30)
+## When to look yourself
 
-Quests pay far more than the kills they take, and the chain of quests is the game's own guide to where to
-go next. Run this loop all session:
-
-1. At session start and after every level-up: `sro_guide topic=quest`. Take every quest it offers at your
-   level whose monsters are at or below your level and in the same region (up to about 5 at once).
-2. Hunt where those monsters spawn (sro-leveling takes the quest's spawn as its area): every kill counts
-   for the quest and for EXP at once. Several quests on one spot are the best area there is.
-3. There is no quest-ready event: check `sro_quest` (list) on every level-up and about every 10 minutes.
-4. A quest is ready: hand it in now if the giver is within about 2 minutes on foot, otherwise with the
-   next town trip. Then `sro_guide topic=quest` again: a handed-in quest often opens the next one.
+The runtime runs the quest loop (above). Look with `sro_quest` and `sro_guide topic=quest` only at session
+start, when a quest task failed, or when the player asks; do not poll every few minutes.
 
 ## Take and track
 

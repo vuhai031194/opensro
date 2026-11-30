@@ -45,6 +45,7 @@ import { ChatGuard } from "./policy";
 import { Store } from "./store";
 import { registerActionTools } from "./tools-act";
 import { registerAlchemyTools } from "./tools-alchemy";
+import { registerGachaTools } from "./tools-gacha";
 import { registerGearTools } from "./tools-gear";
 import { registerGuideTools } from "./tools-guide";
 import { registerKnowledgeTools } from "./tools-knowledge";
@@ -106,18 +107,20 @@ const KIT_VERSION = kitVersion();
 
 const lang: Language = env.SRO_LANG === "vi" ? "vi" : "en";
 console.error( `[sro-mcp] ${loadNames( path.join( GAME_DATA, "textdata" ), lang )}` );
-const routeService = () =>
+const routeService = ( idleMs?: number ) =>
 	new NavQuery(
 		fileURLToPath( new URL( SRO_MCP_NAVQUERY, import.meta.url ) ),
-		path.join( GAME_DATA, "world-authority" )
+		path.join( GAME_DATA, "world-authority" ),
+		idleMs
 	);
 const nav = routeService();
 // A second route service for the reach checks (quests, hunting areas):
 // finding that no walk reaches another town takes it up to half a minute,
 // and the hunt's walks must not wait behind that. Its process starts at the
-// first check.
-const scout = routeService();
-const walks = new Walks( scout );
+// first check and ends after SCOUT_IDLE_MS without one.
+const SCOUT_IDLE_MS = 90000;
+const scout = routeService( SCOUT_IDLE_MS );
+const walks = new Walks( scout, path.join( DATA_DIR, "walks.json" ) );
 console.error( `[sro-mcp] routes: ${nav.available() ? "sro-navquery ready" : "sro-navquery missing, walking blind"}` );
 
 const server = new McpServer(
@@ -128,8 +131,8 @@ const server = new McpServer(
 			"Start with sro_connect, then sro_status and sro_look. Time passes in real time: use sro_wait to let it pass and hear events.",
 			"Never ask the player for their game password in chat: when sro_connect has no account, or the sign-in is refused, give them the /login link on this computer's watch page (sro_connect's message has it).",
 			"Play as a commander: sro_hunt_start hands grinding to a runtime that fights, loots and drinks potions at game speed;",
-			"sro_rules_set gives it reflexes (e.g. restock when potions run low, stop when a player comes close);",
-			"sro_goal tracks progress with a stopwatch. Check sro_train after level-ups and spend points with sro_raise_stat.",
+			"The runtime supplies, repairs, builds, wears gear, uses buff scrolls and restarts a stopped hunt by itself; add sro_rules_set rules only for what the player asks (e.g. stop when a player comes close), and call sro_hunt_stop to rest.",
+			"sro_goal tracks progress with a stopwatch. Follow sro-build for points: sro_build applies the plan; do not raise masteries by hand. Load the sro://skills prompts (sro-play first) before playing.",
 			"sro_places finds NPCs (Herbalist for potions, Blacksmith for repairs); sro_npc walks there.",
 			"Coordinates are world-map coordinates (x east, y north); distances are in those units.",
 			"Fight monsters near your level. Other characters are real players: be polite, do not spam chat, do not take monsters they are fighting.",
@@ -211,6 +214,7 @@ registerMetaTools( ctx, metrics );
 registerPetTools( ctx );
 registerMallTools( ctx );
 registerGearTools( ctx );
+registerGachaTools( ctx );
 registerUniqueTools( ctx );
 registerAlchemyTools( ctx );
 // Game facts checked on this shard (facts.ts), not remembered from guides for other versions.

@@ -1,6 +1,6 @@
 # Pacheon + Fire + Cold (ranged, pure STR)
 
-- Masteries: Pacheon first, up to the character level; Fire second (imbue, physical damage buff); Cold
+- Masteries: Pacheon first, up to the build's gap under the character (sro-build); Fire second (imbue, physical damage buff); Cold
   third (defence buffs, Snow Shield from 20). The community's "best full STR bow" build.
 - Stat points: all STR.
 - Weapon: bow. Buy arrows with every potion trip: count arrows like potions (they run out).

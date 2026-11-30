@@ -22,6 +22,7 @@ or between the two).
 
 ===========================================================================
 */
+import type { KillHits } from "./int-farm";
 import { clearCookies } from "./shims";
 import { createSimulation } from "@/engine/runtime/simulation/worker/simulation";
 import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
@@ -192,6 +193,14 @@ export class HeadlessClient {
 	lowHpRaised = false;
 	chatSeen = 0;
 	noticeSeen = 0;
+	// The casts that have hit each monster seen (their tokens), and the
+	// latest normal kills with how many each took (int-farm.ts).
+	readonly castsOn = new Map<number, Set<string>>();
+	readonly normalKills: KillHits[] = [];
+	normalKillCount = 0;
+	// When the game last refused the pick-up pet an item, its bag full
+	// (client-events.ts; runtime-upkeep.ts bagTick reads and clears it).
+	petBagRefusedAt = 0;
 	lastPhase = "";
 	// Inventory deltas count as loot only after entry: the first snapshots
 	// fill the bags and the worn set, which nobody picked up.

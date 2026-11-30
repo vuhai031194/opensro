@@ -1,0 +1,62 @@
+/*
+===========================================================================
+
+int-farm.test.ts - the full-INT farming rule, shop gear off and the gacha's
+pieces. No game server needed.
+
+===========================================================================
+*/
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fightsGiants, sturdy, type SavedBuild } from "../src/builds";
+import { defaultPieces } from "../src/gacha";
+import { intWindow, judgeKills, type KillHits, newIntFarm } from "../src/int-farm";
+import { areaOutgrown } from "../src/runtime-field";
+
+const kills = ( n: number, level: number, hits: number ): KillHits[] =>
+	Array.from( { length: n }, () => ({ level, hits }) );
+
+test("The ceiling starts at the character's level and drops when normals take a second cast", () => {
+	const farm = newIntFarm();
+	assert.equal( judgeKills( farm, kills( 11, 30, 2 ), 11, 30 ), undefined, "too few to judge" );
+	assert.match( judgeKills( farm, kills( 12, 30, 2 ), 12, 30 )!, /up to Lv 28/ );
+	assert.equal( farm.step, 2 );
+	// The same kills are not judged again.
+	assert.equal( judgeKills( farm, kills( 12, 30, 2 ), 12, 30 ), undefined );
+	// One cast each near the new ceiling: it stays.
+	assert.equal( judgeKills( farm, kills( 12, 28, 1 ), 24, 30 ), undefined );
+	assert.equal( farm.step, 2 );
+});
+
+test("Weak monsters say nothing, and level-ups bring the ceiling back up", () => {
+	const farm = newIntFarm();
+	assert.equal( judgeKills( farm, kills( 20, 24, 3 ), 20, 30 ), undefined, "all far under the ceiling" );
+	farm.step = 4;
+	farm.level = 30;
+	assert.match( judgeKills( farm, [], 20, 33 )!, /up to Lv 30/ );
+	assert.equal( farm.step, 3 );
+});
+
+test("A capped window leaves a field above its ceiling and one far under it", () => {
+	const window = intWindow( 2 );
+	assert.equal( window.above, -2 );
+	assert.equal( areaOutgrown( 30, 30, window ), true, "above the ceiling of 28" );
+	assert.equal( areaOutgrown( 30, 28, window ), false );
+	assert.equal( areaOutgrown( 30, 25, window ), false );
+	assert.equal( areaOutgrown( 30, 24, window ), true, "far under it" );
+	assert.equal( Object.is( intWindow( 0 ).above, 0 ), true );
+});
+
+test("Every saved build fights giants; only one with STR holds on longer", () => {
+	const build = ( stats: string ) => ({ stats }) as unknown as SavedBuild;
+	assert.equal( fightsGiants( build( "int" ) ), true );
+	assert.equal( fightsGiants( undefined ), false );
+	assert.equal( sturdy( build( "int" ) ), false );
+	assert.equal( sturdy( build( "hybrid" ) ), true );
+});
+
+test("The gacha draws the degree-1 set, then weapons", () => {
+	assert.equal( defaultPieces( 1 ), "set" );
+	assert.equal( defaultPieces( 2 ), "weapon" );
+	assert.equal( defaultPieces( 8 ), "weapon" );
+});

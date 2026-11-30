@@ -21,7 +21,7 @@ the codename part in the table (`search=` is matched against names and codenames
 
 | Offer (`search=`) | Silk | What it does here | When |
 | --- | --- | --- | --- |
-| HP / MP Recovery Potion (`SUPERSET`) | 5-25 | a bag of 1,000 drinks, sized by max HP/MP | at once; the runtime rebuys (sro-play "Potions and arrows from the Item Mall") |
+| HP / MP Recovery Potion (`search=SUPERSET`; listed under their local names, Vietnamese "Hồi Huyết Thủy (nhỏ)") | 5-25 | a bag of 1,000 drinks, sized by max HP/MP | at once; the runtime rebuys (sro-play "Potions and arrows from the Item Mall") |
 | Arrows (`QUIVER`), Bolt for crossbows (`MALL_BOLT`) | 8 | 10,000 arrows | bow users, at once |
 | Premium Gold Time (4 weeks) (`PREMIUM_GOLDTIME`) | 250 | +100% EXP and skill EXP from kills for 3 hours of online play a day, +5% damage and +5% absorb, plus a daily free 100% resurrection, 3 reverse returns and 3 instant returns | the best buy for levelling: the hunt buys and uses it by itself when the status shows "Premium: none" |
 | Gold Time Service Ticket 1-day / 4-week (`GOLD_TIME_SERVICE`) | 15 / 130 | +100% EXP and skill EXP from kills, 3 online hours a day | only if Premium is not wanted; a second ticket is refused while one runs (the skill-only Skill Gold Time ticket too) |
@@ -60,6 +60,9 @@ the codename part in the table (`search=` is matched against names and codenames
 - Enhancement goods: elixirs, magic stones, lucky powder (sro-alchemy).
 - Cosmetics (avatars, dresses, hats, balloons), Magic POP cards, Global chatting, gender or skin changes,
   Devil's Spirit, the Skill Edit Potion (it undoes skills: only for a build change the player chose).
+- Magic POP (the gacha) has no tool, and the raw commands it needs are off: never try them on your own. When
+  the player asks for it, say that it needs their permission for that one run, and its price (a card costs
+  10 silk; a sealed piece may take many).
 
 ## Rules
 

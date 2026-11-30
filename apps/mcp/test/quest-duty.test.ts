@@ -193,7 +193,7 @@ test("A talk stage naming another town NPC is followed at once", () => {
 });
 
 test("A quest hunt moves the centre and takes champions only when asked", () => {
-	const plan = { center: HERE, radius: 30, targets: [ "Tiger" ], ranks: [ "normal" ] };
+	const plan = { center: HERE, radius: 30, targets: [] as string[], ranks: [ "normal" ] };
 	assert.deepEqual( questHunt( plan, AT( 5, 5 ), true ), {
 		center: AT( 5, 5 ),
 		radius: 80,
@@ -201,6 +201,9 @@ test("A quest hunt moves the centre and takes champions only when asked", () => 
 		ranks: [ "normal", "champion" ]
 	} );
 	assert.deepEqual( questHunt( plan, undefined, false ), plan );
+	for ( const chosen of [ { ...plan, targets: [ "Tiger" ] }, { ...plan, stay: true } ] ) {
+		assert.deepEqual( questHunt( chosen, AT( 5, 5 ), false ), chosen, "a chosen hunt stays where it is" );
+	}
 });
 
 test("The reward that fits comes first, then the most valuable", () => {

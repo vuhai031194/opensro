@@ -46,7 +46,9 @@ test("a co-operator takes the controls and a viewer cannot", () => {
 	mirror.receive( { opcode: PAUSE, payload: Uint8Array.of( 1 ) } );
 	mirror.receive( { opcode: STATUS, payload: new TextEncoder().encode( "hunting" ) } );
 	assert.deepEqual( mirror.state(), { role: "cooperator", paused: true, status: "hunting" } );
+	assert.equal( mirror.watching(), false );
 	mirror.receive( { opcode: ROLE, payload: Uint8Array.of( 3 ) } );
+	assert.equal( mirror.watching(), true );
 	mirror.command( { kind: "mirror-pause", paused: false } );
 	mirror.command( { kind: "mirror-status", text: "a viewer says nothing" } );
 	assert.equal( sent.length, 1 );

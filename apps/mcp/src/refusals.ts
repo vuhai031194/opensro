@@ -63,6 +63,7 @@ export const INVENTORY_REFUSALS: Readonly<Record<number, string>> = {
 	0x3b: "this shop does not deal in that item",
 	0x5b: "the item is still cooling down",
 	0x6c: "level too low to use it",
+	0x78: "not while in a fight (a mount or pet summons only some seconds after it)",
 	0x89: "not while dead"
 };
 
@@ -147,6 +148,11 @@ so a skill refused for the worn gear comes back when the gear changes.
 */
 export class Bench {
 	private readonly rows = new Map<string, { until: number; condition?: string; fingerprint?: string; }>();
+
+	// Lifts every bench whose key starts with prefix.
+	forget( prefix: string ) {
+		for ( const key of [ ...this.rows.keys() ] ) if ( key.startsWith( prefix ) ) this.rows.delete( key );
+	}
 
 	put( key: string, until: number, condition?: { name: string; fingerprint: string; } ) {
 		this.rows.set( key, { until, condition: condition?.name, fingerprint: condition?.fingerprint } );

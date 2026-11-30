@@ -10,6 +10,7 @@ The second half of the runtime's tests; reflex.test.ts holds the first.
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { sell } from "../src/actions";
+import { fromWorld } from "../src/geo";
 import { masteryCost } from "../src/names";
 import type { HeadlessClient } from "../src/client";
 import { MASTERY } from "../src/guide";
@@ -320,7 +321,7 @@ test("Thin even at the widest, the hunt moves to a better farm spot it remembers
 		assert.ok( notes.some( n => /moving to the remembered farm spot \(7140, 1510\) radius 70/.test( n.words ) ) );
 		assert.equal( runtime.lastPlan?.center.x, 7140 );
 		assert.equal( runtime.lastPlan?.radius, 70 );
-		assert.match( runtime.task?.name ?? "", /walk to the hunting area/ );
+		assert.match( runtime.task?.name ?? "", /walk to the hunting area/, JSON.stringify( notes ) );
 		runtime.cancelTask( "test over" );
 	} finally {
 		mock.timers.reset();
@@ -509,7 +510,7 @@ test("A patrol that cannot move says so and walks back to the centre; stuck agai
 			}
 		};
 		runtime.startHunt( PLAN, false );
-		patrol( 3000 + 19000 );
+		patrol( 1000 + 7000 );
 		assert.ok( !notes.some( n => n.kind === "stuck" ), "not before PATROL_FROZEN_MS" );
 		patrol( 2000 );
 		assert.ok( notes.some( n => n.kind === "stuck" && /Patrol stuck at \(6540, 1510\)/.test( n.words ) ) );
@@ -518,7 +519,7 @@ test("A patrol that cannot move says so and walks back to the centre; stuck agai
 		// Back at the centre and frozen again within five minutes: the hunt
 		// stops for the model to choose another centre.
 		runtime.startHunt( PLAN, false );
-		patrol( 3000 + 21000 );
+		patrol( 1000 + 9000 );
 		assert.equal( runtime.hunting(), false );
 		assert.equal(
 			notes.filter( n => n.kind === "task" && /centre started/.test( n.words ) ).length,
@@ -656,6 +657,30 @@ test("A full pet bag beside a bag with room hands its load over, so the pet pick
 	runtime.stopHunt( "test over" );
 });
 
+test("The game's full-bag refusal hands the pet's load over short of the counted capacity", () => {
+	const { client, runtime } = scriptedCharacter();
+	const g = client.gameplay as unknown as Record<string, unknown>;
+	const inner = runtime as unknown as {
+		hunt: object;
+		bagTick( h: object, now: number ): boolean;
+		handOver( gid: number ): void;
+	};
+	g.inventorySlotCount = 13 + 10;
+	g.inventory = [];
+	g.cosRecords = [ { gid: 7, band: 4, commandMode: 0xc7, status: 140, inventory: [] } ];
+	const handed: number[] = [];
+	inner.handOver = gid => handed.push( gid );
+	runtime.startHunt( PLAN, false );
+	const now = Date.now();
+	inner.bagTick( inner.hunt, now );
+	assert.deepEqual( handed, [], "not full by the count" );
+	(client as unknown as { petBagRefusedAt: number; }).petBagRefusedAt = now + 5000;
+	inner.bagTick( inner.hunt, now + 6000 );
+	inner.bagTick( inner.hunt, now + 12000 );
+	assert.deepEqual( handed, [ 7 ], "once a refusal" );
+	runtime.stopHunt( "test over" );
+});
+
 test("An out pet under the old mode is set once to take gear too, unless the model chose its mode", async () => {
 	const { client, runtime, commands, notes } = scriptedCharacter();
 	const g = client.gameplay as unknown as Record<string, unknown>;
@@ -718,4 +743,170 @@ test("Without the speed skill a held speed scroll is read whenever the speed lap
 	} finally {
 		mock.timers.reset();
 	}
+});
+
+test("A patrol stuck twice moves the hunt to another area a walk reaches", async () => {
+	// Play, 2026-11-28: the hunt stopped on the second stuck patrol and the character stood idle for hours.
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	const realFetch = globalThis.fetch;
+	try {
+		const { client, runtime, notes } = scriptedCharacter();
+		const far = fromWorld( PLAN.center.x + 600, PLAN.center.y, 0 );
+		const spawn = { regionId: far.regionId, x: far.x, z: far.z };
+		globalThis.fetch = (async () =>
+			new Response( JSON.stringify( {
+				format: "sro-hunting-guide",
+				version: 1,
+				rows: [ { refObjId: 1, name: "m", nameKey: "m", level: 10, points: [ spawn, spawn ] } ]
+			} ) )) as typeof fetch;
+		Object.assign( client, { session: { huntingGuide: { url: "http://atlas.test/stuck" } } } );
+		Object.assign( client.gameplay, { progression: { level: 10, gold: 100000 } } );
+		Object.assign( runtime, { journeys: { lengthFor: () => ({ length: async () => 600 }) } } );
+		const inner = runtime as unknown as {
+			hunt: object | null;
+			patrolTick(
+				h: object,
+				here: { x: number; y: number; dungeon: boolean; },
+				height: number,
+				now: number
+			): void;
+		};
+		const here = { x: 6540, y: 1510, dungeon: false };
+		const patrol = ( ms: number ) => {
+			for ( let t = 0; t < ms / TICK_MS && inner.hunt; t++ ) {
+				mock.timers.tick( TICK_MS );
+				inner.patrolTick( inner.hunt, here, 0, Date.now() );
+			}
+		};
+		runtime.startHunt( PLAN, false );
+		patrol( 3000 + 21000 );
+		runtime.cancelTask( "test over" );
+		runtime.startHunt( PLAN, false );
+		patrol( 3000 + 21000 );
+		for ( let i = 0; i < 50 && !notes.some( n => /moving the hunt to/.test( n.words ) ); i++ ) {
+			await new Promise( r => setImmediate( r ) );
+		}
+		assert.ok( notes.some( n => n.kind === "hunt" && /keeps getting stuck: moving the hunt to/.test( n.words ) ) );
+		// Far from here, so the new hunt starts with the walk there (which the
+		// scripted character cannot finish).
+		assert.ok( notes.some( n => n.kind === "task" && /walk to the hunting area started/.test( n.words ) ) );
+		assert.ok( notes.some( n => n.words.includes( "moving the hunt to (7143, 1513)" ) ) );
+		assert.ok( !notes.some( n => /choose another centre/.test( n.words ) ) );
+		runtime.cancelTask( "test over" );
+	} finally {
+		globalThis.fetch = realFetch;
+		mock.timers.reset();
+	}
+});
+
+test("A target the character neither moves to nor hurts is attacked again at once, then left", () => {
+	// Owner, 2026-11-28: standing still without attacking must be seen and handled at once; the hunt waited
+	// 45 s on a target no shot reached.
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const { client, runtime, commands, notes } = scriptedCharacter();
+		runtime.startHunt( {
+			...PLAN,
+			radius: 100,
+			targets: [],
+			avoid: [],
+			ranks: [],
+			maxLevelAbove: 5,
+			avoidContested: false
+		}, false );
+		const monster = ( gid: number, x: number ) => ({
+			gid,
+			kind: "monster",
+			name: `M${gid}`,
+			level: 1,
+			hp: 80,
+			maxHp: 80,
+			pos: { x, y: 1510, dungeon: false },
+			search: `m${gid}`,
+			raw: {}
+		});
+		const near = monster( 5, 6560 ), next = monster( 6, 6570 );
+		(client as unknown as Record<string, unknown>).tracked = () => [ near, next ];
+		const inner = runtime as unknown as {
+			hunt: { target: number; skipped: Set<number>; };
+			huntTick( h: object ): void;
+		};
+		const run = ( ms: number, hit = false ) => {
+			for ( let t = 0; t < ms; t += TICK_MS ) {
+				mock.timers.tick( TICK_MS );
+				if ( hit && t % 1500 === 0 ) near.hp--;
+				inner.huntTick( inner.hunt );
+			}
+		};
+		const attacks = () => commands.filter( c => c.kind === "attack" ).length;
+		// Every shot lands: the target is kept and nothing is called stuck.
+		run( 12000, true );
+		assert.equal( inner.hunt.target, 5 );
+		assert.ok( !notes.some( n => n.kind === "stuck" ) );
+		// The shots stop landing: the attack goes out again before the slow re-attack, then the target is left.
+		const before = attacks();
+		run( 3300 );
+		assert.ok( attacks() > before );
+		assert.equal( inner.hunt.target, 5 );
+		run( 6000 );
+		assert.ok( inner.hunt.skipped.has( 5 ) );
+		assert.equal( inner.hunt.target, 6 );
+		assert.ok( notes.some( n => n.kind === "stuck" && /No damage on M5/.test( n.words ) ) );
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+// An errand that fails `failures` times before it succeeds, run for a character holding `potions` HP herbs.
+async function failingErrand( failures: number, potions: number ) {
+	const { client, runtime, notes } = scriptedCharacter();
+	const herb = { ...bagRow( 20, "ITEM_ETC_HP_POTION_01", 0 ), quantity: potions };
+	client.gameplay.inventory = potions ? [ herb ] : [];
+	let runs = 0;
+	runtime.runTask(
+		"an errand",
+		async () => {
+			if ( ++runs <= failures ) throw new Error( "stuck at a gate" );
+			return "done";
+		},
+		false,
+		PLAN
+	);
+	for ( let i = 0; i < 400 && runtime.task; i++ ) await new Promise( r => setTimeout( r, 20 ) );
+	runtime.stopHunt( "test over" );
+	return { runs, notes };
+}
+
+test("A failed errand is tried once more, with potions enough for the way", async () => {
+	// Owner, 2026-11-28: a town trip stuck at a gate once left the hunt stopped and the character idle.
+	const once = await failingErrand( 1, 50 );
+	assert.equal( once.runs, 2 );
+	assert.ok( once.notes.some( n => n.kind === "task" && /an errand: trying once more/.test( n.words ) ) );
+	assert.ok( once.notes.some( n => n.kind === "task-done" ) );
+	assert.ok( !once.notes.some( n => n.words.includes( "the hunt waits here" ) ) );
+	const twice = await failingErrand( 2, 50 );
+	assert.equal( twice.runs, 2, "no third try" );
+	assert.ok( twice.notes.some( n => n.kind === "hunt-stopped" && n.words.includes( "the hunt waits here" ) ) );
+});
+
+test("A failed errand is not tried again short of potions", async () => {
+	// A walk back without potions killed characters (playtest, 2026-11-27).
+	const short = await failingErrand( 1, 5 );
+	assert.equal( short.runs, 1 );
+	assert.ok( short.notes.some( n => n.kind === "hunt-stopped" && n.words.includes( "the hunt waits here" ) ) );
+});
+
+test("A walk back that stops short is walked once more before the hunt gives up", async () => {
+	const { client, runtime, notes } = scriptedCharacter();
+	client.gameplay.inventory = [ { ...bagRow( 20, "ITEM_ETC_HP_POTION_01", 0 ), quantity: 50 } ];
+	let walks = 0;
+	Object.assign( runtime, {
+		walkToArea: async () => ({ reached: ++walks > 1, attacked: false, at: { x: 0, y: 0, dungeon: false } })
+	} );
+	runtime.runTask( "an errand", async () => "done", false, PLAN );
+	for ( let i = 0; i < 200 && runtime.task; i++ ) await new Promise( r => setTimeout( r, 20 ) );
+	assert.equal( walks, 2 );
+	assert.equal( runtime.hunting(), true );
+	assert.ok( !notes.some( n => n.kind === "hunt-stopped" ) );
+	runtime.stopHunt( "test over" );
 });

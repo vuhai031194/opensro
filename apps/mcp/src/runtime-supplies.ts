@@ -9,11 +9,13 @@ runtime's state stays in one place.
 
 ===========================================================================
 */
-import { inTown, potionBagCount, potionCount, potionSlot, restock, BAG_FIRST_SLOT } from "./actions";
+import { inTown, potionBagCount, potionCount, potionSlot, restock, BAG_FIRST_SLOT, POTION_BAG } from "./actions";
+import { zombied, pillTrip } from "./runtime-cure";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { type TrackedEntity } from "./client";
 import { distance } from "./geo";
 import { premiumReverses, REVERSE_SCROLL } from "./reverse";
+import { POTION_BAG_SIZES } from "./surplus";
 import { buyMallItem, openMall } from "./mall";
 import { codenameForRef, nameForCodename, priceForCodename } from "./names";
 import {
@@ -26,6 +28,8 @@ import {
 	AMMO_SLOT,
 	SUPPLY_KEEP_GOLD
 } from "./runtime-shared";
+import { curePillCount } from "./runtime-cure";
+import { PLAIN_WINDOW } from "./farm";
 import type { HuntState } from "./runtime-shared";
 import type { Runtime } from "./runtime";
 
@@ -35,6 +39,14 @@ const POTION_GAP_MS = 1500;
 // town, not after walking out (the playbook's restock rule, when it has
 // one, says what and how many).
 const LEAVE_TOWN_MIN_POTIONS = 5;
+// Universal pills: a stock of 200-300 is normal (owner, 2026-11-29), topped
+// up to PILL_STOCK on a town visit that finds fewer than PILL_MIN.
+const PILL_MIN = 150;
+// From this level a character stocks pills before it ever meets an effect:
+// new ones learned of them mid-field with none, and one died of it
+// (playtest, 2026-11-30).
+const PILL_FROM_LEVEL = 8;
+const PILL_STOCK = 250;
 // Out of HP potions below this share of HP, a hunt goes for more instead
 // of fighting on (playtest, 2026-11-27: a hunt fought on at 28% with none
 // and died to a level-1 monster). A playbook restock rule decides instead.
@@ -65,6 +77,7 @@ const HEAVY_BURN_PER_MIN = 8;
 const SUPPLY_BASE_ITEM: Readonly<Record<string, string>> = {
 	"hp-potion": "ITEM_ETC_HP_POTION_01",
 	"mp-potion": "ITEM_ETC_MP_POTION_01",
+	"cure-pill": "ITEM_ETC_CURE_ALL_01",
 	arrow: "ITEM_ETC_AMMO_ARROW_01",
 	bolt: "ITEM_ETC_AMMO_BOLT_01"
 };
@@ -76,14 +89,18 @@ const BROKE_REST_UNTIL_PCT = 90;
 // heals (itemdata param 1: 220/370/570/820). A character takes the largest
 // whose drink is at most half its pool, as the auto-potion drinks at about
 // half (owner, 2026-11-27).
-const POTION_BAG_SIZES: readonly { readonly size: number; readonly heals: number; }[] = [
-	{ size: 5, heals: 820 },
-	{ size: 4, heals: 570 },
-	{ size: 3, heals: 370 },
-	{ size: 2, heals: 220 }
-];
+// A hunt looks at its potion bags this often; a bigger size the mall did not
+// sell is asked for again after the longer gap.
+const POTION_CHECK_MS = 60000;
+// Short: at a high EXP rate the pool doubles in minutes, and half an hour
+// left a hybrid on a size under its fit while its HP grew by 500.
+const BAG_UPGRADE_GAP_MS = 5 * 60000;
 // A mall that refused (no silk, no such offer) is not asked again for this long.
 const MALL_RETRY_MS = 10 * 60000;
+// A purchase that failed in passing is tried again this soon: one at level 1
+// left an archer without an HP bag for ten minutes (playtest, 2026-11-30).
+const MALL_SOON_MS = 60000;
+const MALL_PASSING = /not completed|unavailable|did not open/i;
 // Resurrection in place (owner, 2026-11-27): dead with a resurrection scroll
 // in the bag (100% or 60%: it refunds that share of the EXP lost), or a
 // premium package's daily resurrection left, the character revives where
@@ -119,7 +136,10 @@ const PREMIUM_WAIT_MS = 8000;
 // before a walk longer than SPEED_WALK_MIN, once per SPEED_POTION_MS (its
 // 30 minutes). The runtime never buys one: the shop's +50% costs 91,150
 // gold, and Jangan's accessory shop is the alchemy shop on this shard.
-const SPEED_POTION = /(_POTION_SPEED_[0-9]+$|^ITEM_MALL_MOVE_SPEED_UP_)/;
+const SPEED_POTION =
+	/(_POTION_SPEED_[0-9]+$|^ITEM_MALL_MOVE_SPEED_UP_|^ITEM_ETC_E0(51123_SPEED_UP|90930_SPEED_UP_SUPER)_SCROLL$)/;
+// The gacha's speed scroll: +50% for an hour.
+const EVENT_SPEED_SCROLL = /^ITEM_ETC_E0(51123_SPEED_UP|90930_SPEED_UP_SUPER)_SCROLL$/;
 const SPEED_WALK_MIN = 400;
 const SPEED_POTION_MS = 30 * 60000;
 // The mall's speed scrolls (+100% first), on sale with SRO_MALL_EXTRA_GOODS.
@@ -146,14 +166,26 @@ leaveTownStock
 
 What to buy before walking out to a hunt: nothing with enough HP
 potions; otherwise the playbook's own restock (its NPC, item and
-quantity), or the cheapest HP potion the Herbalist sells. Nothing
-either when the character has no gold: a new character would walk to
+quantity), or the cheapest HP potion the Herbalist sells. With potions
+enough, universal pills when the bag runs low of them (or an effect found
+none), and only from town: pills are never worth a walk or a paid teleport
+back. Nothing either when the character has no gold: a new character would walk to
 the Herbalist only to be refused (once its progression has loaded; an
 unknown purse still tries).
 ================
 */
-export function leaveTownStock( this: Runtime ): { npc: string; item: string; quantity: number; } | null {
-	if ( potionCount( this.client, "hp" ) >= LEAVE_TOWN_MIN_POTIONS ) return null;
+export function leaveTownStock(
+	this: Runtime,
+	town: () => boolean = () => inTown( this.client )
+): { npc: string; item: string; quantity: number; } | null {
+	if ( potionCount( this.client, "hp" ) >= LEAVE_TOWN_MIN_POTIONS ) {
+		const held = curePillCount( this.client );
+		// A young character that never met an effect needs none yet.
+		const young = (this.client.gameplay?.progression?.level ?? 0) < PILL_FROM_LEVEL;
+		if ( young && !this.curedAt.none && !held || held >= PILL_MIN || !town() ) return null;
+		const pills = { npc: "Herbalist", item: "cure-pill", quantity: PILL_STOCK - held };
+		return this.restockAffordable( pills.item ) ? null : pills;
+	}
 	const own = this.rules.find( r => r.enabled !== false && r.do.action === "restock" )?.do;
 	const stock = own?.action === "restock" ?
 		{ npc: own.npc, item: own.item, quantity: own.quantity } :
@@ -236,12 +268,44 @@ export async function restockTrip( this: Runtime, npc: string, item: string, qua
 			Math.floor( gold * SUPPLY_KEEP_GOLD )
 		);
 		this.brokeFor = null;
-		return [ done, ...await this.townOutfit( npc ) ].join( " " );
+		const pills = await this.topUpPills( npc, item );
+		return [ done, ...pills, ...await this.townOutfit( npc ) ].join( " " );
 	} catch ( error ) {
 		if ( error instanceof Error && error.message.startsWith( "Not enough gold" ) ) {
 			this.brokeFor = { item, gold: Number( this.client.gameplay?.progression?.gold ?? 0 ) };
 		}
 		throw error;
+	}
+}
+
+/*
+================
+topUpPills
+
+At the Herbalist for something else, universal pills too when few are
+left. A shop or a purse that cannot sell them does not fail the trip.
+================
+*/
+export async function topUpPills( this: Runtime, npc: string, bought: string ): Promise<string[]> {
+	const held = curePillCount( this.client );
+	if ( npc !== "Herbalist" || bought === "cure-pill" || held >= PILL_MIN ) return [];
+	if ( this.restockAffordable( "cure-pill" ) ) return [];
+	try {
+		const gold = Number( this.client.gameplay?.progression?.gold ?? 0 );
+		return [
+			await restock(
+				this.client,
+				this.deps.nav,
+				npc,
+				"cure-pill",
+				PILL_STOCK - held,
+				TRIP_TIMEOUT_MS,
+				() => this.taskAborted,
+				Math.floor( gold * SUPPLY_KEEP_GOLD )
+			)
+		];
+	} catch ( error ) {
+		return [ `No universal pills bought: ${error instanceof Error ? error.message : String( error )}` ];
 	}
 }
 
@@ -272,16 +336,34 @@ hunt was handed over.
 export function supplyTick( this: Runtime, h: HuntState, now: number ): boolean {
 	const me = this.client.localVitals();
 	if ( !me?.maxHp ) return false;
+	if ( pillTrip( this, !!h.target, now ) ) return true;
 	const left = potionCount( this.client, "hp" ), burn = this.burnPerMinute( now );
 	if ( burn < HEAVY_BURN_PER_MIN / 2 ) this.warnedHeavyBurn = false;
 	if ( burn > HEAVY_BURN_PER_MIN && !this.warnedHeavyBurn ) {
 		this.warnedHeavyBurn = true;
+		// Farming above the level at this price: narrow the window and move.
+		const level = this.client.gameplay?.progression?.level;
+		if (
+			level && this.farmWindowNow( level ).above > PLAIN_WINDOW.above && !h.plan.stay && !h.plan.targets.length
+		) {
+			this.scares.push( now );
+			void this.leaveStuckArea( h );
+		}
 		this.client.note(
 			"hunt",
 			`This area costs about ${
 				Math.round( burn )
 			} HP potions a minute: an easier area would pay better (sro_guide topic=hunt)`
 		);
+	}
+	// Bags come from the mall with no walk, so MP and a bigger size are not
+	// left until the HP potions run out.
+	if ( !h.target && now >= this.potionCheckAt && this.mallUsable() ) {
+		this.potionCheckAt = now + POTION_CHECK_MS;
+		const due = this.potionBagsWanted();
+		if ( due.length ) {
+			return this.runTask( "potion bags from the Item Mall", () => this.mallSupplies( due ) );
+		}
 	}
 	const leaveAt = Math.max( SUPPLY_LEAVE_MIN, Math.ceil( burn * SUPPLY_LEAVE_MINUTES ) );
 	if ( left > 0 ) {
@@ -391,31 +473,54 @@ export function brokeRest( this: Runtime, h: HuntState, hpPct: number, why: stri
 	return true;
 }
 
+// The size of the largest mall bag of kind held with drinks left, 0 for none.
+function largestBag( c: Runtime["client"], kind: "hp" | "mp" ): number {
+	return Math.max(
+		0,
+		...(c.gameplay?.inventory ?? []).map( i => {
+			const bag = POTION_BAG.exec( i.codename ?? "" );
+			return bag && i.quantity > 0 && bag[1] === kind.toUpperCase() ? Number( bag[2] ) : 0;
+		} )
+	);
+}
+
 /*
 ================
 potionBagsWanted
 
 The mall potion bags to buy now: HP, and MP for a character with an MP
 pool, each the largest size whose drink heals at most half the pool
-(the smallest when none does), and only when that kind's bags are
-nearly empty. A bigger size after a level-up waits for the old bag
-to run low.
+(the smallest when none does), when that kind's bags are nearly empty, or
+when a level-up made a bigger size fit than any held (asked for once in a
+while: the mall may lack it). A character died drinking small potions at
+893 HP (play, 2026-11-29).
 ================
 */
 export function potionBagsWanted( this: Runtime ): string[] {
 	const me = this.client.localVitals(), wanted: string[] = [];
 	for ( const kind of [ "hp", "mp" ] as const ) {
 		const pool = kind === "hp" ? me?.maxHp : me?.maxMp;
-		if ( !pool || potionBagCount( this.client, kind ) > SUPPLY_TRIP_MAX ) continue;
+		if ( !pool ) continue;
 		const fit = POTION_BAG_SIZES.find( b => b.heals <= pool / 2 ) ??
 			POTION_BAG_SIZES[POTION_BAG_SIZES.length - 1];
+		// The size already held with drinks to spare: only a larger one is bought.
+		let over = 0;
+		if ( potionBagCount( this.client, kind ) > SUPPLY_TRIP_MAX ) {
+			const best = largestBag( this.client, kind );
+			over = best;
+			const asked = this.bagAsked.get( kind ), now = Date.now();
+			if ( best >= fit.size || asked?.size === fit.size && now - asked.at < BAG_UPGRADE_GAP_MS ) continue;
+			this.bagAsked.set( kind, { size: fit.size, at: now } );
+		}
 		// The fitting size, then smaller ones, then larger, should the mall lack it.
 		const order = [
 			fit,
 			...POTION_BAG_SIZES.filter( b => b.size < fit.size ),
 			...POTION_BAG_SIZES.filter( b => b.size > fit.size ).reverse()
 		];
-		for ( const b of order ) wanted.push( `ITEM_MALL_${kind.toUpperCase()}_SUPERSET_${b.size}_BAG` );
+		for ( const b of order.filter( b => b.size > over ) ) {
+			wanted.push( `ITEM_MALL_${kind.toUpperCase()}_SUPERSET_${b.size}_BAG` );
+		}
 	}
 	return wanted;
 }
@@ -440,8 +545,8 @@ export async function mallSupplies( this: Runtime, codenames: readonly string[] 
 	try {
 		for ( const group of groups.values() ) bought.push( await buyMallItem( this.client, group ) );
 	} catch ( error ) {
-		this.mallRefusedUntil = Date.now() + MALL_RETRY_MS;
 		const why = error instanceof Error ? error.message : String( error );
+		this.mallRefusedUntil = Date.now() + (MALL_PASSING.test( why ) ? MALL_SOON_MS : MALL_RETRY_MS);
 		return `${
 			bought.length ? `${bought.join( " " )} ` : ""
 		}The Item Mall could not sell the rest (${why}); the next check buys with gold.`;
@@ -545,8 +650,8 @@ export async function speedItemNow( this: Runtime, why: string ) {
 	const potion = held();
 	if ( !potion || !this.useItem( potion.slot ) ) return;
 	// A mall scroll lasts an hour, a potion half that.
-	this.speedUntil = Date.now() +
-		(SPEED_SCROLLS.some( s => s === potion.codename ) ? SPEED_SCROLL_MS : SPEED_POTION_MS);
+	const hour = EVENT_SPEED_SCROLL.test( potion.codename ?? "" ) || SPEED_SCROLLS.some( s => s === potion.codename );
+	this.speedUntil = Date.now() + (hour ? SPEED_SCROLL_MS : SPEED_POTION_MS);
 	c.note( "task", `Used ${nameForCodename( potion.codename )} ${why}` );
 }
 
@@ -747,10 +852,14 @@ damage scroll the bag holds, unless one still runs (30 minutes).
 */
 export function damageScroll( this: Runtime, target: TrackedEntity ) {
 	const c = this.client, now = Date.now();
-	if ( !target.rank || !DAMAGE_RANKS.has( target.rank ) || now < this.damageUntil ) return;
+	// One damage scroll at a time, whichever tick read it: a second one was
+	// refused "cannot be used together" (play, 2026-11-29).
+	const running = Math.max( this.damageUntil, this.scrollUntil.get( "damage" ) ?? 0 );
+	if ( !target.rank || !DAMAGE_RANKS.has( target.rank ) || now < running ) return;
 	const scroll = this.bagItem( DAMAGE_SCROLL );
 	if ( !scroll || !this.useItem( scroll.slot ) ) return;
 	this.damageUntil = now + DAMAGE_SCROLL_MS;
+	this.scrollUntil.set( "damage", now + DAMAGE_SCROLL_MS );
 	c.note(
 		"hunt",
 		`Read ${nameForCodename( scroll.codename )}: +20% damage against ${target.rank} ${target.name}`
@@ -827,7 +936,8 @@ export function reloadTick( this: Runtime, now: number ): boolean {
 drinkPotions
 
 A potion whose item cooldown is still running is not pressed: the
-client would refuse it and the press would only cost a tick.
+client would refuse it and the press would only cost a tick. A zombie
+drinks nothing that restores HP.
 ================
 */
 export function drinkPotions( this: Runtime ) {
@@ -835,7 +945,10 @@ export function drinkPotions( this: Runtime ) {
 	if ( !rule.enabled || !me?.maxHp ) return;
 	const now = Date.now();
 	const hpPct = ((me.hp ?? me.maxHp) / me.maxHp) * 100;
-	if ( hpPct < rule.hpBelow && now - this.lastHpPotionAt > POTION_GAP_MS ) {
+	// A zombie's HP potion is damage: seven drunk in three seconds killed one
+	// (play, 2026-11-29). The pill goes first (cureTick), the potion after.
+	const zombie = zombied( this.client );
+	if ( !zombie && hpPct < rule.hpBelow && now - this.lastHpPotionAt > POTION_GAP_MS ) {
 		const slot = potionSlot( this.client, "hp" );
 		if ( slot !== undefined ) {
 			if ( !this.coolingItem( slot ) ) {
@@ -861,7 +974,7 @@ export function drinkPotions( this: Runtime ) {
 	if ( me.maxMp ) {
 		const mpPct = ((me.mp ?? me.maxMp) / me.maxMp) * 100;
 		if ( mpPct < rule.mpBelow && now - this.lastMpPotionAt > POTION_GAP_MS ) {
-			const slot = potionSlot( this.client, "mp" );
+			const slot = potionSlot( this.client, "mp", zombie );
 			if ( slot !== undefined && !this.coolingItem( slot ) ) {
 				this.useItem( slot, false );
 				this.lastMpPotionAt = now;
