@@ -180,9 +180,11 @@ served by the LAN host, outside the repository; the player runs one line from it
 An installed kit keeps itself current (`src/update.ts`). It reads the host's `/ai/kit.json` at start and every 15
 minutes; when a newer kit is published, a window on the player's desktop offers "update now" or "later", and
 `sro_connect` and `sro_status` tell the model. Updating downloads the host's installer and runs it in a visible
-console; the new version starts when Claude Code is next opened. `sro_update` does the same from chat and switches
-automatic updates on or off (off until the player asks). With `SRO_TLS_INSECURE=1` the player is asked every time,
-because the installer is code from a host whose certificate nobody verified. A repository build never checks.
+console; the new version starts when Claude Code is next opened. `sro_update` asks for the same from chat, and for
+automatic updates (off until then): the player confirms either one in the window, which the model cannot answer.
+`sro_update` turns automatic updates off by itself. With `SRO_TLS_INSECURE=1` the player is asked every time, because
+the installer is code from a host whose certificate nobody verified; over plain HTTP from another computer nothing
+is installed. A repository build never checks.
 
 ## Tools
 

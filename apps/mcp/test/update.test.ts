@@ -24,6 +24,7 @@ interface Fake extends UpdateHost {
 	onDisk: string;
 	answer: "now" | "later";
 	asked: string[];
+	kinds: string[];
 	installs: boolean[];
 }
 
@@ -33,6 +34,7 @@ function fake(): Fake {
 		onDisk: OLD,
 		answer: "later",
 		asked: [],
+		kinds: [],
 		installs: [],
 		fetchText: async url => {
 			if ( url.endsWith( "/ai/kit.json" ) ) return JSON.stringify( { version: host.published } );
@@ -40,8 +42,9 @@ function fake(): Fake {
 			return "@echo off\r\n";
 		},
 		installedVersion: () => host.onDisk,
-		ask: async version => {
+		ask: async ( version, _running, kind ) => {
 			host.asked.push( version );
+			host.kinds.push( kind );
 			return host.answer;
 		},
 		runInstaller: async script => {
@@ -54,7 +57,7 @@ function fake(): Fake {
 
 async function withUpdater(
 	run: ( u: KitUpdater, host: Fake, dir: string ) => Promise<void>,
-	options: { running?: string; insecure?: boolean; } = {}
+	options: { running?: string; insecure?: boolean; origin?: string; } = {}
 ) {
 	const dir = mkdtempSync( path.join( tmpdir(), "sro-update-" ) );
 	const host = fake();
@@ -62,7 +65,7 @@ async function withUpdater(
 		await run(
 			new KitUpdater(
 				{
-					origin: "https://game.example",
+					origin: options.origin ?? "https://game.example",
 					running: options.running ?? OLD,
 					dataDir: dir,
 					insecure: options.insecure ?? false
@@ -153,6 +156,54 @@ test("Without a verified certificate the player is always asked first", () =>
 		assert.deepEqual( host.asked, [ NEW ] );
 		assert.deepEqual( host.installs, [] );
 	}, { insecure: true } ));
+
+test("From chat, nothing installs or turns automatic until the player presses the button", () =>
+	withUpdater( async ( u, host ) => {
+		await u.refresh();
+		assert.equal( await u.request( "install" ), "declined" );
+		assert.equal( await u.request( "auto" ), "declined" );
+		assert.deepEqual( host.kinds, [ "install", "auto" ] );
+		assert.deepEqual( host.installs, [] );
+		assert.equal( u.auto(), false );
+		host.answer = "now";
+		assert.equal( await u.request( "auto" ), "done" );
+		assert.equal( u.auto(), true );
+		assert.equal( await u.request( "install" ), "done" );
+		assert.equal( host.installs.length, 1 );
+	} ));
+
+test("One window at a time: a second request does not open another", () =>
+	withUpdater( async ( u, host ) => {
+		let press = ( _: "now" | "later" ) => {};
+		host.ask = ( version, _running, kind ) => {
+			host.asked.push( version );
+			host.kinds.push( kind );
+			return new Promise( resolve => press = resolve );
+		};
+		await u.refresh();
+		const first = u.request( "install" );
+		assert.equal( await u.request( "install" ), "open" );
+		press( "later" );
+		assert.equal( await first, "declined" );
+		assert.equal( host.asked.length, 1 );
+	} ));
+
+test("Over plain HTTP from another machine nothing is installed, asked or not", async () => {
+	for ( const origin of [ "http://game.example", "http://192.168.0.2:5181", "nonsense" ] ) {
+		await withUpdater( async ( u, host ) => {
+			u.setAuto( true );
+			host.answer = "now";
+			await u.check();
+			assert.deepEqual( host.installs, [], origin );
+			await assert.rejects( u.install(), /https/i );
+		}, { origin } );
+	}
+	await withUpdater( async ( u, host ) => {
+		u.setAuto( true );
+		await u.check();
+		assert.equal( host.installs.length, 1 );
+	}, { origin: "http://127.0.0.1:5180" } );
+});
 
 test("A checkout build never checks", () =>
 	withUpdater( async ( u, host ) => {

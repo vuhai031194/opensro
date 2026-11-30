@@ -15,11 +15,15 @@ console: the same script the player first installed with, which checks the
 kit's SHA-256 and keeps data/. It renames the running folders aside, so the
 new version starts the next time Claude Code starts.
 
-Installing runs code from the host, so it happens only when the player
-answers "update now", calls for it through sro_update, or has turned
-automatic updates on. Automatic updates never apply over an unverified
+Installing runs code from the host, so only the player's own press of the
+window's button allows it: for one install, or for turning automatic
+updates on. The model may ask for either through sro_update, but it cannot
+answer the window, so a chat line that talks it into updating changes
+nothing by itself. Automatic updates never apply over an unverified
 certificate (a LAN host, SRO_TLS_INSECURE): there the player is asked each
-time, as they chose to trust that address when they first installed.
+time, as they chose to trust that address when they first installed. Over
+plain HTTP from another computer nothing is installed at all: anyone on
+the way could replace the script.
 
 ===========================================================================
 */
@@ -35,16 +39,21 @@ const FETCH_TIMEOUT_MS = 15000;
 const FIRST_CHECK_MS = 3000;
 const CHECK_MS = 15 * 60000;
 const MAX_TEXT_BYTES = 64 << 10;
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set( [ "127.0.0.1", "localhost", "[::1]" ] );
 // pack-kit's version line: the package version, then the build minute.
 const VERSION_PATTERN = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})-(\d{8}-\d{4})$/;
 
 export type UpdateAnswer = "now" | "later";
+// What the window asks leave for.
+export type UpdateRequest = "install" | "auto";
+// "open": a window is already waiting for the player.
+export type UpdateOutcome = "done" | "declined" | "open";
 
 export interface UpdateHost {
 	fetchText( url: string ): Promise<string>;
 	// VERSION.txt on disk: newer than the running one once an install ran.
 	installedVersion(): string;
-	ask( version: string, running: string ): Promise<UpdateAnswer>;
+	ask( version: string, running: string, request: UpdateRequest ): Promise<UpdateAnswer>;
 	runInstaller( script: string ): Promise<void>;
 }
 
@@ -88,6 +97,7 @@ export class KitUpdater {
 	private handled = "";
 	private failure = "";
 	private busy = false;
+	private asking = false;
 
 	constructor( private readonly options: UpdateOptions, private readonly host: UpdateHost ) {}
 
@@ -121,13 +131,10 @@ export class KitUpdater {
 		try {
 			await this.refresh();
 			const published = this.latest;
-			if ( !this.pending() || this.handled === published ) return;
+			if ( !this.pending() || this.handled === published || this.channel() === "plain" ) return;
 			this.handled = published;
-			if ( this.auto() && !this.options.insecure ) {
-				await this.install();
-			} else if ( await this.host.ask( published, this.options.running ) === "now" ) {
-				await this.install();
-			}
+			if ( this.auto() && this.channel() === "verified" ) await this.install();
+			else await this.request( "install" );
 		} catch ( error ) {
 			console.error( `[sro-mcp] update check: ${reason( error )}` );
 		} finally {
@@ -148,14 +155,40 @@ export class KitUpdater {
 
 	/*
 	================
+	request
+
+	Asks the player in the window, then does what they allowed.
+	================
+	*/
+	async request( what: UpdateRequest ): Promise<UpdateOutcome> {
+		if ( this.asking ) return "open";
+		this.asking = true;
+		let answer: UpdateAnswer;
+		try {
+			answer = await this.host.ask( this.latest, this.options.running, what );
+		} finally {
+			this.asking = false;
+		}
+		if ( answer !== "now" ) return "declined";
+		if ( what === "auto" ) this.setAuto( true );
+		else await this.install();
+		return "done";
+	}
+
+	/*
+	================
 	install
 
-	Runs the host's installer. The caller has the player's word for it.
+	Runs the host's installer. The caller has the player's word for it
+	(request) or their standing leave (automatic updates).
 	================
 	*/
 	async install(): Promise<void> {
 		this.failure = "";
 		try {
+			if ( this.channel() === "plain" ) {
+				throw new Error( "updates need https: the installer is not run over plain HTTP" );
+			}
 			const script = await this.host.fetchText( this.url( INSTALLER_PATH ) );
 			if ( !script.startsWith( "@echo off" ) ) throw new Error( "the host did not send an installer" );
 			await this.host.runInstaller( script );
@@ -197,7 +230,7 @@ export class KitUpdater {
 	describe(): string {
 		const mode = !this.auto() ?
 			"ask first" :
-			this.options.insecure ?
+			this.channel() !== "verified" ?
 			"automatic is on, but this host's certificate is not verified, so the player is still asked" :
 			"automatic";
 		return `Silkroad AI ${this.options.running}${
@@ -208,6 +241,25 @@ export class KitUpdater {
 	private async published(): Promise<string> {
 		const kit = JSON.parse( await this.host.fetchText( this.url( KIT_JSON_PATH ) ) ) as { version?: unknown; };
 		return typeof kit.version === "string" ? kit.version : "";
+	}
+
+	/*
+	================
+	channel
+
+	How far the installer can be trusted on its way here. This computer's
+	own game (a loopback name) never leaves it.
+	================
+	*/
+	private channel(): "verified" | "unverified" | "plain" {
+		let url: URL;
+		try {
+			url = new URL( this.options.origin );
+		} catch {
+			return "plain";
+		}
+		if ( url.protocol !== "https:" && !LOOPBACK_HOSTS.has( url.hostname ) ) return "plain";
+		return this.options.insecure ? "unverified" : "verified";
 	}
 
 	private onDisk( version: string ): boolean {
@@ -282,7 +334,24 @@ if ($form.ShowDialog() -eq 'Yes') { 'now' } else { 'later' }
 popupWords
 ================
 */
-export function popupWords( version: string, running: string, lang: "en" | "vi" ) {
+export function popupWords( version: string, running: string, lang: "en" | "vi", request: UpdateRequest ) {
+	if ( request === "auto" ) {
+		return lang === "vi" ?
+			{
+				title: "Silkroad AI - tự động cập nhật",
+				body:
+					"Bật tự động cập nhật?\r\n\r\nTừ nay, bản Silkroad AI mới từ máy chủ game được tải và cài trên máy này mà không hỏi lại. Chỉ bật khi chính bạn vừa yêu cầu.",
+				now: "Bật tự động",
+				later: "Không bật"
+			} :
+			{
+				title: "Silkroad AI - automatic updates",
+				body:
+					"Turn automatic updates on?\r\n\r\nFrom now on a newer Silkroad AI from the game host is installed on this computer without asking. Turn this on only if you just asked for it.",
+				now: "Turn on",
+				later: "Keep asking"
+			};
+	}
 	if ( lang === "vi" ) {
 		return {
 			title: "Silkroad AI - có bản mới",
@@ -309,8 +378,13 @@ The update window on the player's desktop. Anything but a press of the
 update button, a machine that cannot show it included, is "later".
 ================
 */
-export function askPlayer( version: string, running: string, lang: "en" | "vi" ): Promise<UpdateAnswer> {
-	const words = popupWords( version, running, lang );
+export function askPlayer(
+	version: string,
+	running: string,
+	lang: "en" | "vi",
+	request: UpdateRequest
+): Promise<UpdateAnswer> {
+	const words = popupWords( version, running, lang, request );
 	return new Promise( resolve => {
 		const child = spawn(
 			"powershell.exe",
