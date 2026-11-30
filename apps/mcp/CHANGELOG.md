@@ -22,6 +22,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Đi đường nhanh hơn: đường bị chặn không làm AI đứng chờ, đi xa hết giờ thì tự đi tiếp; dịch chuyển nhận cả tên Jangan, Donwhang, Hotan.
 - Sống sót tốt hơn: máu tụt nhanh trước quái mạnh thì thoát ngay; tốn quá nhiều bình thì đổi bãi; tránh bãi có loài quái vừa giết người hay gần unique mạnh.
 - Trên đường: quái bám đánh quá 6 giây hay máu tụt nhanh thì AI đánh trả; chết hai lần ở một chỗ thì không đi lại đường đó.
+- Gói AI tự cập nhật khi có bản mới (chơi qua sro.pusilung.io): cài xong, AI nhắc bạn mở lại Claude Code. Muốn tắt, nói “tắt tự động cập nhật”.
 
 ## 0.7.0 - 2026-11-30
 

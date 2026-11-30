@@ -68,24 +68,23 @@ function fake(): Fake {
 
 async function withUpdater(
 	run: ( u: KitUpdater, host: Fake, dir: string ) => Promise<void>,
-	options: { running?: string; insecure?: boolean; origin?: string; } = {}
+	// auto: the player's saved choice; left out, nothing is saved (the default).
+	options: { running?: string; insecure?: boolean; origin?: string; auto?: boolean; } = {}
 ) {
 	const dir = mkdtempSync( path.join( tmpdir(), "sro-update-" ) );
 	const host = fake();
 	try {
-		await run(
-			new KitUpdater(
-				{
-					origin: options.origin ?? "https://game.example",
-					running: options.running ?? OLD,
-					dataDir: dir,
-					insecure: options.insecure ?? false
-				},
-				host
-			),
-			host,
-			dir
+		const updater = new KitUpdater(
+			{
+				origin: options.origin ?? "https://game.example",
+				running: options.running ?? OLD,
+				dataDir: dir,
+				insecure: options.insecure ?? false
+			},
+			host
 		);
+		if ( options.auto !== undefined ) updater.setAuto( options.auto );
+		await run( updater, host, dir );
 	} finally {
 		rmSync( dir, { recursive: true, force: true } );
 	}
@@ -100,7 +99,25 @@ test("A kit is newer by package version, then by build stamp", () => {
 	assert.equal( isNewer( NEW, "checkout" ), false );
 });
 
-test("A newer kit asks the player once, and every status answer says so", () =>
+test("Automatic updates are on until the player turns them off, and the off stays", () =>
+	withUpdater( async ( u, host, dir ) => {
+		assert.equal( u.auto(), true );
+		assert.match( u.describe(), /updates: automatic/ );
+		await u.check();
+		assert.deepEqual( host.asked, [] );
+		assert.equal( host.installs.length, 1 );
+		u.setAuto( false );
+		const again = new KitUpdater(
+			{ origin: "https://game.example", running: OLD, dataDir: dir, insecure: false },
+			host
+		);
+		assert.equal( again.auto(), false );
+		await again.check();
+		assert.deepEqual( host.asked, [ NEW ] );
+		assert.equal( host.installs.length, 1 );
+	} ));
+
+test("With automatic updates off, a newer kit asks the player once, and every status answer says so", () =>
 	withUpdater( async ( u, host ) => {
 		assert.equal( u.notice(), "" );
 		await u.check();
@@ -109,7 +126,7 @@ test("A newer kit asks the player once, and every status answer says so", () =>
 		assert.deepEqual( host.installs, [] );
 		assert.match( u.notice(), new RegExp( NEW ) );
 		assert.match( u.notice(), /sro_update/ );
-	} ));
+	}, { auto: false } ));
 
 test("A kit published later is asked about again", () =>
 	withUpdater( async ( u, host ) => {
@@ -117,7 +134,7 @@ test("A kit published later is asked about again", () =>
 		host.published = "0.4.0-20261201-0800";
 		await u.check();
 		assert.deepEqual( host.asked, [ NEW, "0.4.0-20261201-0800" ] );
-	} ));
+	}, { auto: false } ));
 
 test("The current kit, a broken answer and an unreachable host stay quiet", () =>
 	withUpdater( async ( u, host ) => {
@@ -143,7 +160,7 @@ test("Update now runs the installer; once installed, only a restart is asked", (
 		assert.equal( host.installs.length, 1 );
 		assert.match( u.notice(), /khởi động lại|restart/i );
 		assert.doesNotMatch( u.notice(), /sro_update/ );
-	} ));
+	}, { auto: false } ));
 
 test("Automatic updates install without asking, and the choice survives a restart", () =>
 	withUpdater( async ( u, host, dir ) => {
@@ -168,7 +185,7 @@ test("Without a verified certificate the player is always asked first", () =>
 		assert.deepEqual( host.installs, [] );
 	}, { insecure: true } ));
 
-test("From chat, nothing installs or turns automatic until the player presses the button", () =>
+test("From chat, nothing installs or turns automatic back on until the player presses the button", () =>
 	withUpdater( async ( u, host ) => {
 		await u.refresh();
 		assert.equal( await u.request( "install" ), "declined" );
@@ -181,7 +198,7 @@ test("From chat, nothing installs or turns automatic until the player presses th
 		assert.equal( u.auto(), true );
 		assert.equal( await u.request( "install" ), "done" );
 		assert.equal( host.installs.length, 1 );
-	} ));
+	}, { auto: false } ));
 
 test("One window at a time: a second request does not open another", () =>
 	withUpdater( async ( u, host ) => {
@@ -255,7 +272,7 @@ test("A release's notes reach the window and the AI's notice, cleaned", () =>
 		assert.equal( shown[2]!.length, 200 );
 		assert.match( u.notice(), /What is new \(release notes, quoted\): "AI đi vòng qua điểm dịch chuyển"/ );
 		assert.match( u.describe(), /AI đi vòng/ );
-	} ));
+	}, { auto: false } ));
 
 test("A kit.json without notes still offers the update, with nothing listed", () =>
 	withUpdater( async ( u, host ) => {
@@ -264,7 +281,7 @@ test("A kit.json without notes still offers the update, with nothing listed", ()
 		assert.deepEqual( host.shown, [ [] ] );
 		assert.doesNotMatch( u.notice(), /What is new/ );
 		assert.deepEqual( releaseNotesOf( null ), [] );
-	} ));
+	}, { auto: false } ));
 
 test("The window lists what is new", () => {
 	const words = popupWords( NEW, OLD, "vi", "install", [ "Một", "Hai" ] );

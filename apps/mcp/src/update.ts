@@ -21,9 +21,13 @@ session on a newly installed version tells the player once what changed.
 Notes are the host's words shown as text, never run, cut to a few short
 lines without control characters.
 
-Installing runs code from the host, so only the player's own press of the
-window's button allows it: for one install, or for turning automatic
-updates on. The model may ask for either through sro_update, but it cannot
+Automatic updates are on unless the player turned them off (owner,
+2026-11-30: players stayed on kits hours old and missed the fixes). A
+newer kit then installs by itself over a verified certificate: the same
+host and installer the player chose when they first installed. Turning
+them off (sro_update auto_off) needs no window; turning them back on, and
+any install the player is asked about, takes the player's own press of
+the window's button. The model may ask through sro_update, but it cannot
 answer the window, so a chat line that talks it into updating changes
 nothing by itself. Automatic updates never apply over an unverified
 certificate (a LAN host, SRO_TLS_INSECURE): there the player is asked each
@@ -291,8 +295,9 @@ export class KitUpdater {
 		} Tell the player briefly what is new, in their language, once.`;
 	}
 
+	// On until the player turned it off: only an explicit false is "ask first".
 	auto(): boolean {
-		return this.settings().auto === true;
+		return this.settings().auto !== false;
 	}
 
 	setAuto( auto: boolean ) {

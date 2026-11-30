@@ -165,11 +165,12 @@ The section's lines go into `kit.json` (`notes`, with the recent `history`) and 
 first session on a newly installed version tells the player once what it changed.
 
 An installed kit keeps itself current (`src/update.ts`). It reads the host's `/ai/kit.json` at start and every 15
-minutes; when a newer kit is published, a window on the player's desktop offers "update now" or "later", and
-`sro_connect` and `sro_status` tell the model. Updating downloads the host's installer and runs it in a visible
-console; the new version starts when Claude Code is next opened. `sro_update` asks for the same from chat, and for
-automatic updates (off until then): the player confirms either one in the window, which the model cannot answer.
-`sro_update` turns automatic updates off by itself. With `SRO_TLS_INSECURE=1` the player is asked every time, because
+minutes. Automatic updates are on unless the player turned them off (from 0.7.1): a newer published kit installs
+by itself, and `sro_connect` and `sro_status` tell the model to have the player reopen Claude Code. Updating
+downloads the host's installer and runs it in a visible console; the new version starts when Claude Code is next
+opened. With automatic updates off, a window on the player's desktop offers "update now" or "later". `sro_update`
+turns automatic updates off by itself; installing from chat or turning them back on opens the window, where the
+player confirms and which the model cannot answer. With `SRO_TLS_INSECURE=1` the player is asked every time, because
 the installer is code from a host whose certificate nobody verified; over plain HTTP from another computer nothing
 is installed. A repository build never checks.
 
