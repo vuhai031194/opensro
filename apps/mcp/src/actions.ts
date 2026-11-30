@@ -90,6 +90,8 @@ const RECALL_WAIT_MS = 45000;
 // and the swing still under way ends within this.
 const RECALL_SETTLE_MS = 2000;
 const RECALL_TRIES = 2;
+// The town last stood in still starts area walks this near (walkOrigin).
+const HOME_NEAR = 2000;
 const DIED_ON_THE_WAY =
 	"The character died on the way. Call sro_revive first: where=town (any level) or where=here (up to level 10).";
 
@@ -485,12 +487,16 @@ export function wornLow( c: HeadlessClient, share: number ): boolean {
 walkOrigin
 
 Where a walk to a hunting area starts from: here when in town, else the
-town last stood in (a return scroll and a walk back start there).
+town last stood in (a return scroll and a walk back start there), unless
+that town lies more than HOME_NEAR away: then here. A level-45 character
+at Tarim, its last town Jangan 3,600 units off, found every field near it
+"too far" and stayed on monsters 8 levels under (playtest, 2026-11-30).
 ================
 */
 export function walkOrigin( c: HeadlessClient, home: WorldPoint | undefined ): WorldPoint | undefined {
 	const here = c.localPosition()?.point;
-	return inTown( c ) ? here : home ?? here;
+	if ( inTown( c ) || !home ) return here;
+	return here && distance( here, home ) > HOME_NEAR ? here : home;
 }
 
 /*

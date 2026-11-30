@@ -10,6 +10,7 @@ import path from "node:path";
 import os from "node:os";
 import { mkdtempSync } from "node:fs";
 import assert from "node:assert/strict";
+import { walkOrigin } from "../src/actions";
 import { areaLevel, betterArea, reachableAreas, Walks } from "../src/areas";
 import { outgrownWalk } from "../src/runtime-field";
 import { toWorld } from "../src/geo";
@@ -177,4 +178,16 @@ test("A field a little outgrown is left only for a near one; far under, for a fa
 	assert.equal( outgrownWalk( 5 ), 900 );
 	assert.equal( outgrownWalk( 8 ), 1800 );
 	assert.equal( outgrownWalk( 14 ), 3600 );
+});
+
+test("Area walks start from the last town only while it is near; far off, from where the character stands", () => {
+	// Playtest, 2026-11-30: at Tarim, with Jangan 3,600 units off as the last town, every near field read "too far".
+	const at = ( x: number, y: number ) =>
+		({
+			localPosition: () => ({ point: { x, y, dungeon: false } }),
+			gameplay: null
+		}) as unknown as Parameters<typeof walkOrigin>[0];
+	const field = at( 2840, 357 );
+	assert.deepEqual( walkOrigin( field, { x: 6436, y: 1034, dungeon: false } ), { x: 2840, y: 357, dungeon: false } );
+	assert.deepEqual( walkOrigin( field, { x: 2600, y: 500, dungeon: false } ), { x: 2600, y: 500, dungeon: false } );
 });

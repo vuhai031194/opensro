@@ -42,6 +42,9 @@ const HELD_BITS = 0x4003;
 const CONTROL_AGAIN_MS = 8000;
 // The strongest hold first.
 const CONTROL_ORDER: Record<ControlKind, number> = { freeze: 0, stun: 1, slow: 2 };
+// The bow (weapon kind 6) and its own skill lines (attackSkills).
+const BOW_KIND = 6;
+const BOW_LINE = /^SKILL_CH_BOW_/;
 // Heals, cures and resurrections cast at a target are no attacks: a Force
 // hunt cast its resurrection at monsters, refused each time (playtest,
 // 2026-11-30). The self heal is the heal reflex's (runtime-heal.ts).
@@ -214,6 +217,12 @@ export function attackSkills( this: Runtime, plan: HuntPlan ): readonly number[]
 		return wornGearCasts( row, g?.inventory ?? [] );
 	};
 	const known = new Set( learned );
+	// A bow's own lines first, the strongest first, then the rest: they cast
+	// in about half the time of an element's nuke, with no long cooldown, and
+	// the imbue rides every arrow. Measured on a level-79 INT archer: 1.95M
+	// EXP a minute against 1.57M with the highest-level-first order (sro-94,
+	// 2026-11-30).
+	const bowFirst = ( s: { name: string; } ) => Number( weapon === BOW_KIND && BOW_LINE.test( s.name ) );
 	const named = plan.skills.length ?
 		plan.skills :
 		catalog
@@ -221,7 +230,7 @@ export function attackSkills( this: Runtime, plan: HuntPlan ): readonly number[]
 				known.has( s.id ) && s.trainable && !s.passive && s.targetRequired && !s.targetSelf &&
 				!s.groundTarget && !SUPPORT_LINE.test( s.name )
 			)
-			.sort( ( a, b ) => b.level - a.level )
+			.sort( ( a, b ) => bowFirst( b ) - bowFirst( a ) || b.level - a.level )
 			.map( s => s.id );
 	// Each line once, at the level learned.
 	// Slow and freeze skills wait for self-defence (controlTick).

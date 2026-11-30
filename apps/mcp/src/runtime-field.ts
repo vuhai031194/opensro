@@ -115,6 +115,9 @@ const QUEST_CHECK_MS = 60000;
 // OUTGROWN_WALK_STEP more for each level its monsters are under beyond two.
 const OUTGROWN_WALK_FLOOR = 400;
 const OUTGROWN_WALK_STEP = 300;
+// Monsters this many levels under pay 0.4 of the EXP a kill or less
+// (sro_facts exp.level-gap): any way out is worth it.
+const DEEP_UNDER = 7;
 
 /*
 ================
@@ -600,8 +603,13 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		const origin = walkOrigin( this.client, this.home );
 		if ( !origin ) return;
 		const walks = this.journeys.lengthFor( () => traveller( this.client ) );
-		// A thin field, or one above a capped ceiling, is left however far.
-		const maxWalk = thin || tooHigh || mean === undefined ?
+		// A thin field, one above a capped ceiling, or one DEEP_UNDER or more
+		// under the character (a kill pays 0.4 of its EXP or less) is left
+		// however far, gates included: a level-45 INT character stayed on
+		// level 37, at a quarter of the EXP, as nothing was within 1,800 units
+		// (playtest, 2026-11-30).
+		const deep = mean !== undefined && level - mean >= DEEP_UNDER;
+		const maxWalk = thin || tooHigh || deep || mean === undefined ?
 			undefined :
 			outgrownWalk( level + (window.capped ? window.above : 0) - mean );
 		const found = await betterArea( atlas, {

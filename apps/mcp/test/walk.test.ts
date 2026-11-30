@@ -486,3 +486,38 @@ test("A full-INT character with no target rests from under half HP to three quar
 	stats = "str";
 	assert.equal( restBeforeNext( rt, h, 4000 ), false, "a STR build fights on" );
 });
+
+test("With a bow worn, the bow's own attacks go first, then the element's nukes", () => {
+	// sro-94, 2026-11-30: a level-79 INT archer made 1.95M EXP a minute bow-first, 1.57M nukes-first.
+	const BOW = 0x2c | 6 << 7 | 6 << 11;
+	const row = ( id: number, level: number, name: string ) => ({
+		id,
+		level,
+		name,
+		group: 0,
+		spCost: 1,
+		cooldownMs: 0,
+		trainable: true,
+		targetRequired: true
+	});
+	const client = {
+		gameplay: {
+			skills: [ 1, 2, 3 ],
+			skillCatalog: [
+				row( 1, 12, "SKILL_CH_FIRE_GIGONGSUL_C_09" ),
+				row( 2, 9, "SKILL_CH_BOW_CHAIN_C_09" ),
+				row( 3, 10, "SKILL_CH_BOW_POWER_B_09" )
+			],
+			inventory: [ { slot: 6, typeFlags: BOW, quantity: 1, codename: "ITEM_CH_BOW_10_C_RARE" } ]
+		},
+		lastEventSeq: () => 0
+	};
+	const rt = new Runtime( {
+		client: client as unknown as HeadlessClient,
+		nav: null,
+		chat: new ChatGuard(),
+		store: null,
+		character: "Tester"
+	} );
+	assert.deepEqual( rt.attackSkills( { skills: [] as number[] } as unknown as HuntPlan ), [ 3, 2, 1 ] );
+});

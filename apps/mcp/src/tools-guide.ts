@@ -307,17 +307,20 @@ function skillsGuide( c: HeadlessClient ): string {
 		if ( !had || r.level > had.level ) best.set( line, r );
 	}
 	const list = [ ...best.values() ];
+	// By level: the catalogue's targets field is a mask of target groups
+	// (SKILL_TARGET_* bits), not a count, and read as one it tagged every
+	// attack "area x14" (sro-94, 2026-11-30).
 	const attacks = list.filter( r => !r.passive && r.targetRequired && !r.targetSelf ).sort( ( a, b ) =>
-		(b.targets ?? 1) - (a.targets ?? 1) || b.level - a.level
+		b.level - a.level
 	);
 	const buffs = list.filter( r => !r.passive && !(r.targetRequired && !r.targetSelf) );
 	const passives = list.filter( r => r.passive );
 	const fmt = ( r: typeof rows[number] ) =>
-		`${r.id} ${nameForSkill( r.name )} lv${r.level}${(r.targets ?? 1) > 1 ? ` [area x${r.targets}]` : ""}${
-			r.mp ? `, ${r.mp} MP` : ""
-		}${r.cooldownMs ? `, cooldown ${Math.round( r.cooldownMs / 100 ) / 10} s` : ""}`;
+		`${r.id} ${nameForSkill( r.name )} lv${r.level}${r.mp ? `, ${r.mp} MP` : ""}${
+			r.cooldownMs ? `, cooldown ${Math.round( r.cooldownMs / 100 ) / 10} s` : ""
+		}`;
 	const lines: string[] = [];
-	if ( attacks.length ) lines.push( "Attacks (area first, then by level):", ...attacks.map( r => `  ${fmt( r )}` ) );
+	if ( attacks.length ) lines.push( "Attacks (by level):", ...attacks.map( r => `  ${fmt( r )}` ) );
 	if ( buffs.length ) {
 		lines.push(
 			"Buffs and other skills (keep buffs up between fights):",
