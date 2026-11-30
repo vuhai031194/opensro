@@ -612,10 +612,15 @@ export class HeadlessClient {
 	Logout runs a countdown in the world; a process that exits before it
 	ends leaves the character standing there, detached and defenceless,
 	until the server's resume grace runs out. Wait for the title phase.
+	A control key's session leaves through the game's own exit countdown,
+	as a player does: its "logout" has no account to sign out and only
+	drops the connection, which left the character detached in the field
+	(live, 2026-11-30: KitTest01). An account's logout signs the account
+	out at the Agent, which ends its world session.
 	================
 	*/
 	async leaveWorld(): Promise<boolean> {
-		this.sessionCommand( { kind: "logout" } );
+		this.sessionCommand( this.session?.keySession ? { kind: "exit" } : { kind: "logout" } );
 		return this.sleepUntil(
 			() => [ "signed-out", "character-select", "disconnected" ].includes( this.session?.phase ?? "" ),
 			25000
