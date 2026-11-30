@@ -384,6 +384,12 @@ export function detectGameplayEvents( this: HeadlessClient, before: GameplayStat
 		if ( low && !this.lowHpRaised ) this.note( "low-hp", `HP low: ${me.hp}/${me.maxHp}` );
 		this.lowHpRaised = low;
 	}
+	// A death no fatal hit told (poison, a burn): told from the body, once.
+	// One went untold, and the session report counted no death (playtest,
+	// 2026-11-30).
+	const deadNow = me?.deathState === true || (me?.hp === 0 && !!me.maxHp);
+	if ( deadNow ) this.noteDeath( this.localGid() );
+	else this.deathTold = false;
 	if ( after.skillDenied && after.skillDenied !== before?.skillDenied ) {
 		this.note( "refused", `Skill refused: ${JSON.stringify( after.skillDenied )}` );
 	}
@@ -465,7 +471,8 @@ export function noteSpawn( this: HeadlessClient, entity: EntityState ) {
 export function noteDeath( this: HeadlessClient, gid: number ) {
 	this.dead.add( gid );
 	if ( gid === this.localGid() ) {
-		this.note( "death", "You died." );
+		if ( !this.deathTold ) this.note( "death", "You died." );
+		this.deathTold = true;
 		return;
 	}
 	const entity = this.entities.get( gid );

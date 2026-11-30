@@ -9,7 +9,7 @@ import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import type { GameplayState } from "@/engine/contracts/gameplay";
 import { HeadlessClient } from "../src/client";
-import { detectGameplayEvents, inviterName, noteInvitation } from "../src/client-events";
+import { detectGameplayEvents, inviterName, noteDeath, noteInvitation } from "../src/client-events";
 import { EXP_GAIN_NOTICE } from "../src/client-shared";
 import { noticeMark, noticesSince } from "../src/notices";
 
@@ -105,4 +105,33 @@ test("A partner's party invitation is accepted at once; anyone else's is told", 
 	invite( 6 );
 	assert.equal( sent.length, 1, "a stranger's invitation is the model's to answer" );
 	assert.ok( told.some( t => /^invite:Stranger sent a party invitation/.test( t ) ) );
+});
+
+test("A death no fatal hit told is told from the body, once, and again after a revival", () => {
+	// Playtest, 2026-11-30: a death from a burn was never told; the session report counted none.
+	const c = Object.create( HeadlessClient.prototype ) as HeadlessClient;
+	const told: string[] = [];
+	Object.assign( c, {
+		journal: [],
+		eventSeq: 0,
+		noticeSeen: 0,
+		dead: new Set(),
+		entities: new Map(),
+		noteInvitation,
+		inviterName,
+		noteDeath,
+		localGid: () => 7,
+		note: ( kind: string, words: string ) => told.push( `${kind}:${words}` )
+	} );
+	const state = ( hp: number ) => ({ vitals: [ { gid: 7, hp, maxHp: 100 } ] }) as unknown as GameplayState;
+	const step = ( before: number, after: number ) => {
+		Object.assign( c, { gameplay: state( after ) } );
+		detectGameplayEvents.call( c, state( before ), state( after ) );
+	};
+	step( 20, 0 );
+	step( 0, 0 );
+	assert.equal( told.filter( t => t === "death:You died." ).length, 1 );
+	step( 0, 100 );
+	step( 100, 0 );
+	assert.equal( told.filter( t => t === "death:You died." ).length, 2 );
 });

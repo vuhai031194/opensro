@@ -9,6 +9,21 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.6.0 - 2026-11-30
+
+- Đi đường an toàn hơn: chỉ dừng lại đánh khi máu dưới 40%; máu yếu mà còn cuộn thì về thành hồi máu thay vì đánh tiếp.
+- Gặp đàn quái chắn đường, AI đổi sang bãi khác thay vì lao vào lại; chết trên đường thì không đi lại đúng con đường đó.
+- Các AI học lẫn nhau: chỗ từng có người chết, đàn quái chắn đường, loài quái mạnh từng giết người được mọi AI tránh trong 6 giờ.
+- Nhiều AI không còn dồn chung một bãi: bãi đang có AI khác săn được xếp sau.
+- Nhân vật INT không bỏ bãi tốt để xuống bãi quá thấp cấp, và nghỉ hồi máu tới 75% trước khi đánh tiếp khi máu dưới 50%.
+- Đồ đang mặc được tự đập lên +5 (không quá +5); giữ 30 viên elixir mỗi loại, phần dư được bán khi về thành.
+- Tự lắp thêm tên khi sắp hết; hạt hồi máu đang hồi chiêu thì uống bình thay; thiếu MP để ra chiêu thì uống ngay.
+- Kiếm khiên và Force: Magic POP quay đúng loại vũ khí kèm khiên; Force tự hồi máu và không dùng chiêu hồi sinh lên quái.
+- Lập party dễ hơn: AI nhận ngay lời mời của đồng đội đã cho phép, và báo rõ khi người được mời không ở gần.
+- Đi tới bãi thất bại thì AI tự chọn bãi khác thay vì đứng chờ; không còn trả phí cổng đi qua lại giữa các thành vì quest hướng dẫn.
+- Trạng thái của AI hiện thêm EXP mỗi phút, số đòn mỗi lần hạ quái và các buff đang chạy.
+- Chiêu vừa nâng cấp không còn bị bỏ khỏi vòng chiêu; lần chết vì độc hay bỏng giờ cũng được đếm.
+
 ## 0.5.2 - 2026-11-30
 
 - Sửa lỗi trang đăng nhập của AI luôn báo "Trang này đã cũ hoặc không đến từ máy này": giờ lưu tài khoản được trên Chrome, Edge và các trình duyệt khác.

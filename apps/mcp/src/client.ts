@@ -154,6 +154,8 @@ export class HeadlessClient {
 	// Players whose party invitations are accepted at once (lower case;
 	// sro_party allow and invite, client-events.ts noteInvitation).
 	readonly partners = new Set<string>();
+	// This death was told (client-events.ts noteDeath), until alive again.
+	deathTold = false;
 	// Monsters that died while they were this character's selected target.
 	kills = 0;
 	// Their levels added up, over the kills whose level was known, and the
