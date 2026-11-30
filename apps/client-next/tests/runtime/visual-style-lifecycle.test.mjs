@@ -1,16 +1,16 @@
 /*
 ===========================================================================
 
-visual-style-lifecycle.test.mjs - visual style v2 MRT owner, frame pass order,
+visual-style-lifecycle.test.mjs - visual style v3 3-pass MRT owner, frame pass order,
 pipeline writeMask, and glyph checks
 
 Exercises createVisualStyle against strict GPU resource tracking (lazy
-allocation of sceneColor/washTex/normalMat/msaaNormalMat, Default off no-op,
-bind-group reuse, resize & MSAA retirement, dispose), verifies createFrame
-attaches MRT target 1 to main-pass, suppresses 2005 flares, and runs
-visualStyle on the 3D scene BEFORE world labels and UI, verifies lazy
-ink-wash pipeline siblings use writeMask: 0 on non-depth-writing draws,
-and verifies "Mực Mài" renders without '?' replacement glyphs.
+allocation of sceneColor/filterATex/lineATex/filterBTex/normalMat/msaaNormalMat,
+Default off no-op, bind-group reuse, resize & MSAA retirement, dispose), verifies
+createFrame attaches MRT target 1 to main-pass, suppresses 2005 flares, and runs
+visualStyle on the 3D scene BEFORE world labels and UI, verifies lazy ink-wash
+pipeline siblings use writeMask: 0 on non-depth-writing draws, and verifies
+"Mực Mài" renders without '?' replacement glyphs.
 
 ===========================================================================
 */
@@ -27,7 +27,7 @@ const { expandTextRuns } = await import( "../../src/engine/foundation/rendering/
 globalThis.GPUBufferUsage = GPU_BUFFER_USAGE;
 globalThis.GPUTextureUsage = GPU_TEXTURE_USAGE;
 
-test("Default owns nothing, muc-mai v2 allocates normalMat + optional MSAA lazily, caches bind groups, and releases everything on Default/dispose", () => {
+test("Default owns nothing, muc-mai v3 allocates 3-pass MRT targets + optional MSAA lazily, caches bind groups, and releases everything on Default/dispose", () => {
 	const gpu = createStrictGpu(), pipelines = [], shaders = [], bindGroups = [], passes = [], writes = [];
 	const device = {
 		...gpu.device,
@@ -89,17 +89,28 @@ test("Default owns nothing, muc-mai v2 allocates normalMat + optional MSAA lazil
 
 		const first = stage.prepare( 32, 32, "muc-mai", camera, [ 0.85, 0.82, 0.78 ] );
 		assert.ok( first, "muc-mai returns a VisualStyleDraw" );
-		assert.ok( first.normalMatView, "muc-mai v2 exposes MRT normalMatView" );
+		assert.ok( first.normalMatView, "muc-mai v3 exposes MRT normalMatView" );
 		assert.equal( first.msaaNormalMatView, undefined, "single-sampled mode allocates no 4x normalMat" );
-		assert.equal( pipelines.length, 2, "2-pass Muc Mai compiles wash + composite pipelines" );
-		assert.equal( shaders.length, 2, "2-pass Muc Mai compiles wash + composite shaders" );
+		assert.equal( pipelines.length, 3, "3-pass Muc Mai v3 compiles filter-a + filter-b + composite pipelines" );
+		assert.equal( shaders.length, 3, "3-pass Muc Mai v3 compiles filter-a + filter-b + composite shaders" );
+		assert.equal( pipelines[0].fragment.targets.length, 2, "filter-a writes MRT filterATex + lineATex" );
+		assert.equal( pipelines[0].fragment.targets[0].format, "rgba16float" );
+		assert.equal( pipelines[0].fragment.targets[1].format, "r8unorm" );
 		assert.equal( writes.length, 1, "uniforms written lazily on first prepare" );
-		// sceneColor + washTex + normalMat + uniformBuffer = 4 owned GPU resources
-		assert.equal( gpu.live(), baselineLive + 4, "allocates sceneColor, washTex, normalMat, and uniform buffer" );
+		// sceneColor + filterATex + lineATex + filterBTex + normalMat + uniformBuffer = 6 owned GPU resources
+		assert.equal(
+			gpu.live(),
+			baselineLive + 6,
+			"allocates sceneColor, filterA, lineA, filterB, normalMat, and uniform buffer"
+		);
 		// Verify camera near/far linearization units (10 units = 1 metre: 1->0.1m, 3500->350m).
 		assert.ok( Math.abs( writes[0].data[0] - 0.1 ) < 1e-5, "near converted to metres (0.1 m)" );
 		assert.ok( Math.abs( writes[0].data[1] - 350.0 ) < 1e-4, "far converted to metres (350 m)" );
-		assert.ok( Math.abs( writes[0].data[48] - 0.3 ) < 1e-5, "saturationScale defaults to 0.3 (+20% from 0.25)" );
+		assert.ok(
+			Math.abs( writes[0].data[47] - 1.0 ) < 1e-5,
+			"skyWarmPreserve defaults to 1.0 (protects warm Xuan sky)"
+		);
+		assert.ok( Math.abs( writes[0].data[48] - 0.3 ) < 1e-5, "saturationScale defaults to 0.3" );
 
 		const timedPasses = [];
 		const fakeTiming = {
@@ -111,33 +122,35 @@ test("Default owns nothing, muc-mai v2 allocates normalMat + optional MSAA lazil
 		encode( first, depthViewA, fakeTiming );
 		assert.deepEqual(
 			passes.map( p => p.label ),
-			[ "visual-style-wash", "visual-style-composite" ],
-			"exactly 2 fullscreen passes in wash -> composite order"
+			[ "visual-style-filter-a", "visual-style-filter-b", "visual-style-composite" ],
+			"exactly 3 fullscreen passes in filter-a -> filter-b -> composite order"
 		);
-		assert.deepEqual( timedPasses, [ "visual-style-wash", "visual-style-composite" ] );
+		assert.deepEqual( timedPasses, [ "visual-style-filter-a", "visual-style-filter-b", "visual-style-composite" ] );
+		assert.equal( passes[0].colorAttachments.length, 2, "filter-a binds 2 MRT attachments (filterA + lineA)" );
 		assert.equal( passes[0].colorAttachments[0].loadOp, "clear" );
 		assert.equal( passes[1].colorAttachments[0].loadOp, "clear" );
-		assert.equal( bindGroups.length, 2, "1 composite bind group + 1 wash bind group" );
+		assert.equal( passes[2].colorAttachments[0].loadOp, "clear" );
+		assert.equal( bindGroups.length, 3, "1 filter-b + 1 composite + 1 filter-a bind group" );
 
-		// Steady-state frames reuse both bind groups and skip redundant uniform uploads.
+		// Steady-state frames reuse all bind groups and skip redundant uniform uploads.
 		encode( stage.prepare( 32, 32, "muc-mai", camera, [ 0.85, 0.82, 0.78 ] ), depthViewA );
-		assert.equal( bindGroups.length, 2, "steady-state frames allocate no new bind group" );
+		assert.equal( bindGroups.length, 3, "steady-state frames allocate no new bind group" );
 		assert.equal( writes.length, 1, "steady-state frames skip identical uniform upload" );
 
 		// Turning on MSAA 4x allocates transient msaaNormalMat cleanly (+1 texture).
 		const msaaDraw = stage.prepare( 32, 32, "muc-mai", camera, [ 0.85, 0.82, 0.78 ], 32, 32, true );
 		assert.ok( msaaDraw?.msaaNormalMatView, "MSAA mode allocates 4x msaaNormalMatView" );
-		assert.equal( gpu.live(), baselineLive + 5, "MSAA adds 1 transient msaaNormalMat texture" );
+		assert.equal( gpu.live(), baselineLive + 7, "MSAA adds 1 transient msaaNormalMat texture" );
 
 		// Resizing retires old targets and disables MSAA cleanly without recompiling pipelines.
 		const resized = stage.prepare( 64, 64, "muc-mai", camera, [ 0.85, 0.82, 0.78 ], 64, 64, false );
 		assert.throws( () => encode( first, depthViewA ), /Stale visual style target/ );
-		assert.equal( gpu.live(), baselineLive + 4, "old textures and MSAA target retired on resize" );
+		assert.equal( gpu.live(), baselineLive + 6, "old textures and MSAA target retired on resize" );
 		encode( resized, depthViewB );
-		assert.equal( pipelines.length, 2, "resize rebinds without recompiling pipelines" );
+		assert.equal( pipelines.length, 3, "resize rebinds without recompiling pipelines" );
 		assert.equal( writes.length, 2, "resize updates invWidth/invHeight uniform" );
 
-		// Switching back to Default retires sceneColor, washTex, normalMat, and uniformBuffer completely.
+		// Switching back to Default retires sceneColor, filterA, lineA, filterB, normalMat, and uniformBuffer completely.
 		assert.equal( stage.prepare( 64, 64, "default", camera ), undefined );
 		assert.equal( gpu.live(), baselineLive, "switching back to Default frees all stage textures and buffers" );
 		assert.throws( () => encode( resized, depthViewB ), /Stale visual style target/ );
