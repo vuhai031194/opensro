@@ -157,6 +157,9 @@ over (CHAT_COPILOT_TOGGLE).
 */
 export interface ChatCopilotTab {
 	readonly lines: readonly ChatLine[];
+	// The tab's caption; "AI" when absent. A view-code viewer's tab
+	// (keys-chat-hud.ts) reads "Watch".
+	readonly caption?: string;
 	readonly title: string;
 	// 0xRRGGBB.
 	readonly titleColor: number;
@@ -489,7 +492,11 @@ button
 		];
 		if ( !hidden ) {
 			keys.forEach( ( key, i ) => {
-				const label = key !== null ? copy( key ) : i === 4 && state.eventTab ? "Event" : COPILOT_TAB_CAPTION;
+				const label = key !== null ?
+					copy( key ) :
+					i === 4 && state.eventTab ?
+					"Event" :
+					state.copilot?.caption ?? COPILOT_TAB_CAPTION;
 				const r: UiRect = [ 45 + i * tabPitch, y, tabPitch + 1, 20 ];
 				image( "/assets/images/Media_extracted/interface/chattingwnd/chat_tab.png", r );
 				const caption: UiRect = [ r[0] + 5, r[1] + 4, Math.max( 0, r[2] - 5 ), 14 ];

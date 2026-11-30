@@ -171,6 +171,21 @@ export function characterKeysView(
 
 /*
 ================
+followingCharacter
+
+This window follows a character another session plays, in the world:
+watching with a view code, or helping beside a control key. The chat's
+Watch/AI tab is up then (keys-chat-hud.ts) and the keys badge is not.
+================
+*/
+export function followingCharacter( view: CharacterKeysView ): boolean {
+	const mirror = view.mirror;
+	if ( view.screen !== "world" || !mirror || mirror.waiting || view.connecting ) return false;
+	return view.watching || mirror.role === "cooperator" || mirror.role === "shared";
+}
+
+/*
+================
 keysCommand
 
 The panel's action as a session command, against the Agent at apiBase.

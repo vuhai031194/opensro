@@ -14,23 +14,19 @@ This owner keeps the log and the button's one-shot action, which the
 runtime takes at the badge's call site (takeAction), so both drive the
 co-pilot the same way.
 
-The log is built from the view's line. A line that differs from the
-last only in its numbers (the running clock and tallies of "Hunting
-(1.2 min, 3 kills, ...)") is the same action and refreshes the last
-entry; any other line is a new entry, stamped with this client's clock
-as a live chat line is. At most COPILOT_LOG_MAX entries are kept.
+The log is built from the view's line by action-log.ts: one entry per
+action, at most COPILOT_LOG_MAX.
 
 ===========================================================================
 */
 import type { ChatLine } from "@/engine/contracts/gameplay";
 import type { CopilotAction, CopilotView } from "@/engine/contracts/runtime";
+import { logActionLine } from "@/engine/foundation/ui/action-log";
 import type { ChatCopilotTab } from "@/engine/foundation/ui/chat-layout";
 
-export const COPILOT_LOG_MAX = 100;
-// The log's lines are filed under a channel outside the wire's one-byte
-// chat types, so no native rule (colour, tab, sender) ever takes them
-// for a player's line.
-export const COPILOT_CHAT_CHANNEL = 0x100;
+// The log's rules live in action-log.ts, shared with keys-chat-hud.ts.
+export { COPILOT_CHAT_CHANNEL, COPILOT_LOG_MAX, copilotLineKey } from "@/engine/foundation/ui/action-log";
+
 // The tab head's words and colours for each paired mode: the badge's
 // green and amber dot colours.
 const COPILOT_TITLE = { ai: "AI is playing", player: "You are playing; the AI waits" } as const;
@@ -54,25 +50,12 @@ export interface CopilotChatHud {
 
 /*
 ================
-copilotLineKey
-
-What makes two of the AI's lines the same action: everything but their
-numbers.
-================
-*/
-export function copilotLineKey( line: string ): string {
-	return line.replace( /\d+(?:[.,]\d+)*/g, "#" );
-}
-
-/*
-================
 createCopilotChatHud
 ================
 */
 export function createCopilotChatHud(): CopilotChatHud {
 	let mode: "ai" | "player" | null = null;
 	let log: readonly ChatLine[] = [];
-	let lastKey = "";
 	let shown: ChatCopilotTab | undefined;
 	let pending: CopilotAction | null = null;
 
@@ -84,16 +67,9 @@ export function createCopilotChatHud(): CopilotChatHud {
 	================
 	*/
 	function record( line: string, at: number ): boolean {
-		if ( !line ) return false;
-		const key = copilotLineKey( line ), last = log.at( -1 );
-		if ( last && key === lastKey ) {
-			if ( last.text === line ) return false;
-			log = [ ...log.slice( 0, -1 ), { ...last, text: line } ];
-			return true;
-		}
-		const entry: ChatLine = { channel: COPILOT_CHAT_CHANNEL, name: "", text: line, outgoing: false, sentAt: at };
-		log = [ ...log.slice( Math.max( 0, log.length - COPILOT_LOG_MAX + 1 ) ), entry ];
-		lastKey = key;
+		const next = logActionLine( log, line, at );
+		if ( !next ) return false;
+		log = next;
 		return true;
 	}
 

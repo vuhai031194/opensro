@@ -457,26 +457,53 @@ TestViewersAreCappedAndCountAgainstNoAccount
 ================
 */
 func TestViewersAreCappedAndCountAgainstNoAccount(t *testing.T) {
+	const viewerCap = 5
 	fixture := newMirrorFixture(t)
 	fixture.hub.cfg.MaxSessionsPerAccount = 2
+	fixture.hub.cfg.MaxViewersPerCharacter = viewerCap
 	playing, _ := fixture.session("alice", Grant{Role: GrantControl, Character: mirrorName}, true)
 	fixture.hub.admitAccountSession("alice", playing)
 	view := Grant{Role: GrantView, Character: mirrorName}
-	for i := range MaxViewersPerCharacter + 1 {
+	for i := range viewerCap + 1 {
 		viewer, _ := fixture.session("alice", view, false)
 		fixture.hub.admitAccountSession("alice", viewer)
-		if got := fixture.hub.Follow(viewer, playing, mirrorDivision, mirrorName); got != (i < MaxViewersPerCharacter) {
+		if got := fixture.hub.Follow(viewer, playing, mirrorDivision, mirrorName); got != (i < viewerCap) {
 			t.Fatalf("viewer %d followed = %v", i+1, got)
 		}
 	}
 	if playing.Evicted() {
 		t.Fatal("viewers evicted the playing session")
 	}
-	if n := fixture.hub.EvictGrant(GrantView, "ALPHA"); n != MaxViewersPerCharacter+1 {
+	if n := fixture.hub.EvictGrant(GrantView, "ALPHA"); n != viewerCap+1 {
 		t.Fatalf("revoking the view code ended %d sessions", n)
 	}
 	if playing.Evicted() {
 		t.Fatal("revoking the view code ended the playing session")
+	}
+}
+
+/*
+================
+TestViewersAreUnlimitedWithNoCap
+
+The owner's choice (2026-11-30): with no cap set, every view-code follower
+is let in.
+================
+*/
+func TestViewersAreUnlimitedWithNoCap(t *testing.T) {
+	const viewers = 25
+	fixture := newMirrorFixture(t)
+	fixture.hub.cfg.MaxViewersPerCharacter = 0
+	playing, _ := fixture.session("alice", Grant{Role: GrantControl, Character: mirrorName}, true)
+	view := Grant{Role: GrantView, Character: mirrorName}
+	for i := range viewers {
+		viewer, _ := fixture.session("alice", view, false)
+		if !fixture.hub.Follow(viewer, playing, mirrorDivision, mirrorName) {
+			t.Fatalf("viewer %d was refused with no cap", i+1)
+		}
+	}
+	if got := playing.mirror.count.Load(); got != viewers {
+		t.Fatalf("followers = %d, want %d", got, viewers)
 	}
 }
 

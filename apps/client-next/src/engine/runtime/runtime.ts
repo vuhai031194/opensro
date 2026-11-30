@@ -1524,13 +1524,14 @@ export function startRuntime(
 				const copilotSlice = copilot.experimentalChange();
 				if ( copilotSlice ) simulation.session( { kind: "experimental-gameplay", value: copilotSlice } );
 				platform.presentCopilot( copilot.view() );
-				// Port-only (SRO_CHARACTER_KEYS): the keys panel.
+				// Port-only (SRO_CHARACTER_KEYS): the keys panel, and the chat's
+				// Watch/AI tab for a followed character.
 				if ( sessionState !== keysShown ) {
 					keysShown = sessionState;
 					keyShards = keyServers( keyShards, sessionState?.servers );
 					platform.presentCharacterKeys( characterKeysView( sessionState, keyShards ) );
 				}
-				const keysAction = platform.takeCharacterKeysAction();
+				const keysAction = platform.takeCharacterKeysAction() ?? ui.takeCharacterKeysAction();
 				if ( keysAction ) simulation.session( keysCommand( keysAction, apiBase ) );
 				markStage( "ui" );
 				renderer.setDamageText( characters.damageText() );

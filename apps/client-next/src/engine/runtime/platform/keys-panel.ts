@@ -7,8 +7,9 @@ Port-only, not native (SRO_CHARACTER_KEYS). Shown only where the server
 offers keys: on the title, a button that opens the view-code sign-in; on
 the character list, the owner's keys for a character (issue, show again,
 revoke, the two switches, a key with Copy, and how many watch); in the world, a badge
-while the character is shared - who is playing, the AI's status line, and
-the button that takes or returns the controls.
+while the character is shared but not followed yet (nobody plays, the places
+are full, still loading). Once followed, the chat's Watch/AI tab carries the
+status line and the button (keys-chat-hud.ts).
 
 The view arrives only when the session changes, so each present rebuilds
 the panel's contents; typed text and the chosen character are kept. Keys
@@ -18,6 +19,7 @@ otherwise read them as hotkeys.
 ===========================================================================
 */
 import type { CharacterKeysAction, CharacterKeysView } from "@/engine/contracts/runtime";
+import { followingCharacter } from "@/engine/foundation/session/character-keys";
 
 export interface KeysPanel {
 	present( view: CharacterKeysView ): void;
@@ -268,6 +270,10 @@ export function createKeysPanel( signal: AbortSignal ): KeysPanel {
 	function world( shown: CharacterKeysView ) {
 		const mirror = shown.mirror;
 		if ( !mirror ) return;
+		// Once following, the chat's Watch/AI tab carries the status line and
+		// the button (keys-chat-hud.ts, owner 2026-11-30); the badge is left for
+		// the wait before it.
+		if ( followingCharacter( shown ) ) return;
 		const helper = mirror.role === "cooperator" || mirror.role === "shared";
 		let title = "";
 		if ( mirror.waiting ) title = WAITING_TEXT[mirror.waiting];

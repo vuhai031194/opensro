@@ -138,6 +138,13 @@ type Config struct {
 	// (port-only, mirror.go, SRO_CHARACTER_KEYS). nil is native: a second
 	// entry of a character replaces the first.
 	Mirror MirrorPolicy
+	// MaxViewersPerCharacter caps the view-code followers of one playing
+	// session (port-only, SRO_CHARACTER_KEYS). 0 is no cap: the owner chose
+	// unlimited viewers on 2026-11-30. Every viewer is written each frame the
+	// playing session gets, and each new one makes the playing client enter
+	// again (no oftener than mirrorSyncSpacing); MaxSessions still bounds
+	// the total.
+	MaxViewersPerCharacter int
 	// MaxPendingHandshakes caps connections concurrently waiting for HELLO.
 	// Excess connections are rejected immediately instead of consuming a
 	// goroutine for the full HelloTimeout. 0 takes the default.

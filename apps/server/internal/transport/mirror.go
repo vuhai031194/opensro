@@ -80,9 +80,7 @@ const (
 )
 
 const (
-	// MaxViewersPerCharacter bounds the view-code followers of one session.
-	MaxViewersPerCharacter = 5
-	maxMirrorStatusBytes   = 512
+	maxMirrorStatusBytes = 512
 	// A waiting follower asks for another entry this often, this many
 	// times: a playing client still loading ignores the request.
 	mirrorSyncRetry   = 4 * time.Second
@@ -289,7 +287,8 @@ Follow
 
 Attaches the session to the one playing the character and asks that client
 to enter again, so the follower starts from a fresh entry. False when the
-character already has its most viewers.
+character already has its most viewers (Config.MaxViewersPerCharacter; 0
+is no cap).
 ================
 */
 func (h *Hub) Follow(s, primary *Session, divisionID, characterName string) bool {
@@ -306,7 +305,7 @@ func (h *Hub) Follow(s, primary *Session, divisionID, characterName string) bool
 	link := &mirrorLink{primary: primary, follower: s, division: divisionID, name: characterName, operate: operate}
 	primary.mirror.mu.Lock()
 	viewers, cooperators := countFollowersLocked(primary)
-	if !operate && viewers >= MaxViewersPerCharacter {
+	if limit := h.cfg.MaxViewersPerCharacter; !operate && limit > 0 && viewers >= limit {
 		primary.mirror.mu.Unlock()
 		return false
 	}

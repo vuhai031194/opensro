@@ -369,6 +369,8 @@ import { createSkinChangeHud } from "./hud/skin-change-hud";
 import { createGlobalChatHud } from "./hud/global-chat-hud";
 import { chatLinkFromActivate, createChatLinkHud } from "./hud/chat-link-hud";
 import { createCopilotChatHud } from "./hud/copilot-chat-hud";
+import { createKeysChatHud } from "./hud/keys-chat-hud";
+import { characterKeysView } from "@/engine/foundation/session/character-keys";
 import { chatLinkSpans } from "@/engine/foundation/gameplay/chat-item-links";
 import { createNameChangeHud } from "./hud/name-change-hud";
 import { createReverseReturnHud } from "./hud/reverse-return-hud";
@@ -1851,6 +1853,10 @@ export function createUi( ports: UiPorts ) {
 	const chatLinkHud = createChatLinkHud();
 	// Port-only, not native (Experimental "AI co-pilot"): the chat's AI tab.
 	const copilotChat = createCopilotChatHud();
+	// Port-only (SRO_CHARACTER_KEYS): a followed character's tab, in the same
+	// place; the co-pilot's tab comes first when this window has both.
+	const keysChat = createKeysChatHud();
+	const sharedChatTab = () => copilotChat.tab() ?? keysChat.tab();
 	const renameHud = createNameChangeHud();
 	const reverseScrollHud = createReverseReturnHud();
 	const specialtyDealHud = createSpecialtyDealHud();
@@ -5778,8 +5784,10 @@ export function createUi( ports: UiPorts ) {
 			chatText = selectChatTab( chatText, chatTab );
 			chatScroll.reset();
 			focusAtEnd( "chat-text", chatText );
-		} else if ( id === CHAT_COPILOT_TOGGLE ) copilotChat.press();
-		else if ( id === "berserk" ) {
+		} else if ( id === CHAT_COPILOT_TOGGLE ) {
+			if ( copilotChat.tab() ) copilotChat.press();
+			else keysChat.press();
+		} else if ( id === "berserk" ) {
 			if ( view?.berserkGauge?.displayed === 5 ) {
 				sendGameplay( { kind: "berserk" } );
 			}
@@ -6967,6 +6975,17 @@ export function createUi( ports: UiPorts ) {
 		*/
 		takeCopilotAction() {
 			return copilotChat.takeAction();
+		},
+		/*
+		================
+		takeCharacterKeysAction
+
+		Port-only: the chat Watch/AI tab's button press for a followed
+		character, taken once.
+		================
+		*/
+		takeCharacterKeysAction() {
+			return keysChat.takeAction();
 		},
 		/*
 		================
@@ -10630,6 +10649,7 @@ export function createUi( ports: UiPorts ) {
 			if ( guildManagerHud.observeVote( next.gameplay?.social?.guild?.votes ?? [] ) ) dirty = true;
 			if ( reverseScrollHud.reconcile( next ) ) dirty = true;
 			if ( copilotChat.observe( next.copilot, Date.now() ) ) dirty = true;
+			if ( keysChat.observe( characterKeysView( next.session ?? null, [] ), Date.now() ) ) dirty = true;
 			// The crest delete box dies with its bag row or the world.
 			const crestAsk = crestDeleteAsk;
 			if (
@@ -14091,7 +14111,7 @@ export function createUi( ports: UiPorts ) {
 						];
 					key.push( experimental.state().saved.noticeLinks );
 					key.push( experimental.state().saved.eventChatTab );
-					key.push( copilotChat.tab() );
+					key.push( sharedChatTab() );
 					// Port-only (#3358): the contributor roster retags lines.
 					key.push( ...(game?.contributorTitles ?? []) );
 					// Port-only (staff-roster.ts): a grant or role edit retags lines.
@@ -14122,7 +14142,7 @@ export function createUi( ports: UiPorts ) {
 								chatItemLinks: chatLinksOn(),
 								inputLabels: chatLinkHud.labels( "chat-text" ),
 								eventTab: experimental.state().saved.eventChatTab,
-								copilot: copilotChat.tab(),
+								copilot: sharedChatTab(),
 								compact: compact ?
 									{
 										bottom: compact.bottom,
