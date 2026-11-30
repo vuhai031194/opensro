@@ -58,7 +58,7 @@ import { type Rule } from "./rules";
 import { Bench, parseRefusal, RefusalLedger } from "./refusals";
 import { type FarmSpot, spotsFor, spotText } from "./spots";
 import type { Playbook, SavedHunt, Store } from "./store";
-import { TICK_MS, PICKUP_TRIES, AMMUNITION, AMMO_SLOT, WALK_TASK, workingPlan } from "./runtime-shared";
+import { TICK_MS, PICKUP_TRIES, AMMUNITION, AMMO_SLOT, WALK_TASK, workingPlan, huntRates } from "./runtime-shared";
 import type { HuntState, AreaSample } from "./runtime-shared";
 import {
 	oneImbue,
@@ -560,8 +560,8 @@ export class Runtime {
 	readonly wardrobeTick = wardrobeTick;
 	readonly wardrobeTrip = wardrobeTrip;
 	readonly enhanceFromStorage = enhanceFromStorage;
-	// A full storage's elixirs go into the worn gear: off until switched on.
-	autoEnhance = false;
+	// Stored elixirs take the worn gear to +5 (owner, 2026-11-30); a playbook may say no.
+	autoEnhance = true;
 	readonly strongGap = strongGap;
 	// The next look at the potion bags, and the bag size last asked for.
 	potionCheckAt = 0;
@@ -688,7 +688,7 @@ export class Runtime {
 		if ( Array.isArray( saved.stored ) ) this.stored = saved.stored;
 		this.dangers = recentDangers( saved.dangers ?? [], Date.now() );
 		this.stuckCentres.push( ...this.dangers.map( d => ({ x: d.x, y: d.y, dungeon: false }) ) );
-		this.autoEnhance = saved.enhance === true;
+		this.autoEnhance = saved.enhance !== false;
 		if ( saved.recall ) restoreRecall( this.client, { x: saved.recall.x, y: saved.recall.y, dungeon: false } );
 		if ( saved.appointed ) restoreAppointed( this.client, { ...saved.appointed, dungeon: false } );
 		// A hunt wanted when the game or this program stopped is wanted still.
@@ -723,7 +723,7 @@ export class Runtime {
 			...(this.watch.wanted ? { hunting: true } : {}),
 			...(this.stored.length ? { stored: this.stored } : {}),
 			...(this.dangers.length ? { dangers: this.dangers } : {}),
-			...(this.autoEnhance ? { enhance: true } : {}),
+			...(this.autoEnhance ? {} : { enhance: false }),
 			...(town ? { appointed: { x: Math.round( town.x ), y: Math.round( town.y ) } } : {})
 		} );
 	}
@@ -776,7 +776,7 @@ export class Runtime {
 			"patrolling for monsters" :
 			"looking for a target";
 		const wider = h.reach > h.plan.radius ? `, searching to radius ${Math.round( h.reach )}` : "";
-		return `hunting (${minutes.toFixed( 1 )} min, ${this.client.kills - h.killsAtStart} kills, ${doing}${wider})`;
+		return `hunting (${huntRates( this, h, minutes )}, ${doing}${wider})`;
 	}
 
 	/*

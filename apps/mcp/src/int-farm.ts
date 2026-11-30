@@ -14,8 +14,13 @@ skills and gear grow.
 */
 import type { FarmWindow } from "./farm";
 
-// Monster levels farmed below the ceiling.
+// Monster levels farmed below the ceiling, and never more than BELOW_MOST
+// under the character: 4-6 levels under pay 0.9 of the EXP a kill, 7 under
+// 0.4 and 9 under 0.1 (sro_facts exp.level-gap), and one cast instead of
+// two is at most twice the kills. A level-38 character went down to 27
+// (playtest, 2026-11-30).
 export const INT_SPAN = 4;
+const BELOW_MOST = 6;
 // Kills near the ceiling judged at once, and the share of them one cast
 // must have killed.
 const SAMPLE = 12;
@@ -24,7 +29,7 @@ const ONE_SHOT_SHARE = 0.7;
 // ones die to one cast and say nothing about it.
 const NEAR_CEILING = 2;
 const STEP = 2;
-const STEP_MOST = 10;
+const STEP_MOST = BELOW_MOST;
 const LEVELS_PER_STEP_BACK = 3;
 
 // A normal monster killed: its level and the casts that hit it.
@@ -48,7 +53,12 @@ export function newIntFarm(): IntFarm {
 
 export function intWindow( step: number ): FarmWindow {
 	// 0 - step, not -step: a negative zero is no level.
-	return { below: step + INT_SPAN, above: 0 - step, sweet: 0 - step, capped: true };
+	return {
+		below: Math.max( step, Math.min( step + INT_SPAN, BELOW_MOST ) ),
+		above: 0 - step,
+		sweet: 0 - step,
+		capped: true
+	};
 }
 
 /*

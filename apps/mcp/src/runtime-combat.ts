@@ -17,14 +17,16 @@ import { skillCooldown } from "@/engine/foundation/gameplay/skill-cooldowns";
 import { BERSERK_FULL, type TrackedEntity } from "./client";
 import { distance, fromWorld, type WorldPoint } from "./geo";
 import { leaveDeadGround } from "./runtime-field";
+import { deadlySpecies } from "./runtime-escape";
+import { dismountSoon } from "./mount";
 import { MODE_EQUIPMENT, ownPets, pickupOn, petLoots } from "./pets";
 import { lineTo, walkTo } from "./nav";
 import { nameForCodename, nameForSkill } from "./names";
 import { GENERIC_BENCH_MS, type Refusal, refusalMeaning, REFUSALS_TO_BENCH } from "./refusals";
 import { pickupFilter, pickupWanted } from "./loot";
-import { STRONG_LEVELS, STRONG_RANKS } from "./runtime-control";
-import { PICKUP_TRIES, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
-import type { HuntState } from "./runtime-shared";
+import { drinkForMp, holdFreshSkill, restBeforeNext } from "./runtime-control";
+import { selfHealTick, STRONG_LEVELS, STRONG_RANKS } from "./runtime-control";
+import { type HuntState, PICKUP_TRIES, shootingDry, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
 import type { Runtime } from "./runtime";
 
 const CAST_GAP_MS = 900;
@@ -79,6 +81,7 @@ const COOLDOWN_REFUSAL = 5;
 // broken weapon: a repair errand, at most every REPAIR_GAP_MS. A wrong
 // target: take another. The refusals of a passing state only rest it.
 const NOT_LEARNED_REFUSAL = 3;
+const NO_MP_REFUSAL = 4;
 const WRONG_TARGET_REFUSAL = 6;
 const OVERLAP_REFUSAL = 12;
 const WRONG_GEAR_REFUSAL = 13;
@@ -139,6 +142,9 @@ export function huntTick( this: Runtime, h: HuntState ) {
 	const c = this.client, now = Date.now();
 	const here = c.localPosition();
 	if ( !here ) return;
+	// A rider cannot fight: off the mount first (mount.ts). A self heal
+	// comes before anything else at low HP (runtime-control.ts).
+	if ( dismountSoon( c ) || selfHealTick( this ) || restBeforeNext( this, h, now ) ) return;
 	const level = c.gameplay?.progression?.level;
 	const all = c.tracked();
 	// Out of a fight that is being lost comes before every errand, whoever
@@ -276,7 +282,8 @@ export function stallTick(
 				Math.round( still / 1000 )
 			} s while standing still: taking another target`
 		);
-		leaveDeadGround( this, h, here, now );
+		// Shots missed for want of arrows say nothing about the ground.
+		if ( !shootingDry( this.client.gameplay?.inventory ?? [] ) ) leaveDeadGround( this, h, here, now );
 		return true;
 	}
 	if ( !s.retried && still >= STALL_RETRY_MS ) {
@@ -406,7 +413,7 @@ export function pickTarget(
 	// A fight on the way answers whoever strikes and no one else: fighting
 	// all that stood near, in a field that respawns, never got a walk there
 	// (playtest, 2026-11-30).
-	const striking = h.returnTo ? this.attackers() : undefined;
+	const striking = h.returnTo ? this.attackers() : undefined, deadly = deadlySpecies( this );
 	for ( const e of all ) {
 		if ( e.kind !== "monster" || e.hp === 0 || h.skipped.has( e.gid ) ) continue;
 		if ( striking && !striking.has( e.gid ) && !h.defending.has( e.gid ) ) continue;
@@ -414,7 +421,7 @@ export function pickTarget(
 		if ( (this.walledUntil.get( e.gid ) ?? 0) > Date.now() ) continue;
 		if ( distance( e.pos, h.plan.center ) > h.reach ) continue;
 		if ( e.level !== undefined && e.level > level + above ) continue;
-		if ( e.rank && !h.plan.ranks.includes( e.rank ) ) continue;
+		if ( e.rank && (!h.plan.ranks.includes( e.rank ) || deadly.has( e.raw.refObjId )) ) continue;
 		const label = e.search;
 		if ( want.length && !want.some( w => label.includes( w ) ) ) continue;
 		if ( avoid.some( a => label.includes( a ) ) ) continue;
@@ -535,12 +542,14 @@ export function skillRefused( this: Runtime, now: number, code: number ) {
 	}
 	// Refused for another reason: the press started no cooldown.
 	this.pressHeldUntil.delete( id );
+	if ( code === NO_MP_REFUSAL && drinkForMp( this ) ) return;
 	const row = this.client.gameplay?.skillCatalog?.find( s => s.id === id );
 	const key = `skill:${id}`, name = `skill ${nameForSkill( row?.name ) || id}`;
 	const meaning = code >= 0 ? refusalMeaning( { family: "cast", code } ) : "";
 	// Refusals that say what must change first: the skill waits for it.
 	switch ( code ) {
 		case NOT_LEARNED_REFUSAL:
+			if ( holdFreshSkill( this, id, now ) ) return;
 			return this.benchAction(
 				key,
 				name,

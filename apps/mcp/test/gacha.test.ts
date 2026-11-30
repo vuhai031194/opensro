@@ -22,6 +22,28 @@ test("a set is the build's weapon and the six armour pieces of the character's l
 	assert.ok( man.some( w => w.codename.test( "ITEM_CH_M_HEAVY_02_HA_C_RARE" ) && w.group === 3 ) );
 });
 
+test("the weapon mastery anywhere in the build, the worn kind, and a shield beside a one-handed weapon", () => {
+	// Playtest batch B, 2026-11-30: Force and Lightning builds drew nothing, a blade user a sword.
+	const force = { key: "custom", masteries: [ 276, 273, 257 ], stats: "int" as const };
+	const sword = wantedPieces( { degree: 1, pieces: "set" }, force, [ "ITEM_CH_SWORD_01_A" ], false );
+	assert.ok( sword[0]!.codename.test( "ITEM_CH_SWORD_01_C_RARE" ) );
+	assert.ok( sword[1]!.codename.test( "ITEM_CH_SHIELD_01_C_RARE" ) && sword[1]!.group === 1 );
+	assert.equal( sword.length, 8 );
+	const blade = wantedPieces( { degree: 1, pieces: "set" }, force, [ "ITEM_CH_BLADE_01_A" ], false );
+	assert.ok( blade[0]!.codename.test( "ITEM_CH_BLADE_01_C_RARE" ) );
+	// Later degrees: the weapon only.
+	assert.equal( wantedPieces( { degree: 2, pieces: "weapon" }, force, [ "ITEM_CH_BLADE_01_A" ], false ).length, 1 );
+	// A glaive is held in both hands: no shield; nothing worn draws the mastery's first weapon.
+	const heuksal = { key: "heuksal", masteries: [ 258, 273 ], stats: "str" as const };
+	const glaive = wantedPieces( { degree: 1, pieces: "set" }, heuksal, [ "ITEM_CH_TBLADE_01_A" ], false );
+	assert.ok( glaive[0]!.codename.test( "ITEM_CH_TBLADE_01_C_RARE" ) && glaive.length === 7 );
+	assert.ok(
+		wantedPieces( { degree: 1, pieces: "weapon" }, heuksal, [], false )[0]!.codename.test(
+			"ITEM_CH_SPEAR_01_C_RARE"
+		)
+	);
+});
+
 test("pieces already held are not drawn again, other seals do not count", () => {
 	const wanted = wantedPieces( { degree: 6, pieces: "weapon" }, BOW, [], true );
 	assert.equal( missingPieces( wanted, [ "ITEM_CH_BOW_06_B_RARE", "ITEM_CH_BOW_06_C" ] ).length, 1 );

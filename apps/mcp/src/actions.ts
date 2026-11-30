@@ -15,6 +15,7 @@ import { noteRecall } from "./reverse";
 import { POTION_BAG_SIZES } from "./surplus";
 import type { HeadlessClient, TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
+import { dismount } from "./mount";
 import { closeNpc, type NavQuery, walkTo } from "./nav";
 import { crossToward } from "./travel";
 import {
@@ -129,14 +130,21 @@ largest mall potion bag restores more of this pool, then any herb or potion.
 ================
 
 noHp leaves out whatever restores HP, vigor drinks included: on a zombie a
-heal is damage.
+heal is damage. cooling leaves out what cannot be drunk yet: a grain on its
+cooldown held every MP drink back for 45 s of a giant fight, 900 potions
+of each size unused in the bag (playtest, 2026-11-30).
 ================
 */
-export function potionSlot( c: HeadlessClient, kind: "hp" | "mp", noHp = false ): number | undefined {
+export function potionSlot(
+	c: HeadlessClient,
+	kind: "hp" | "mp",
+	noHp = false,
+	cooling?: ( slot: number ) => boolean
+): number | undefined {
 	const pattern = kind === "hp" ? HP_POTION : MP_POTION;
 	const held = (c.gameplay?.inventory ?? []).filter( item =>
 		item.slot >= BAG_FIRST_SLOT && !!item.codename && pattern.test( item.codename ) && item.quantity > 0 &&
-		!(noHp && HP_POTION.test( item.codename ))
+		!(noHp && HP_POTION.test( item.codename )) && !cooling?.( item.slot )
 	);
 	// A gacha grain restores a quarter of HP or MP and frees a slot, so it
 	// goes first while it is worth as much as the bag. In a large pool it is
@@ -516,6 +524,8 @@ export async function recallToTown( c: HeadlessClient ): Promise<boolean> {
 			closeNpc( c );
 			await c.sleepUntil( () => !c.gameplay?.shop, RECALL_SETTLE_MS );
 		}
+		// The mount goes with the dismount; the town is reached without it.
+		await dismount( c );
 		await standDown( c );
 		const from = c.localPosition()?.point;
 		const before = c.travelState().revision, seq = c.lastEventSeq();

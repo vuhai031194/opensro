@@ -477,6 +477,56 @@ test("Hit on the way to a hunt, the character fights back, then walks on", () =>
 	assert.match( runtime.task?.name ?? "", /walk to the hunting area/ );
 });
 
+test("Struck three times about one spot on the way, the hunt leaves that way for another area", () => {
+	// Playtest, 2026-11-30: six fights in two minutes at one ferry dock, then a death there.
+	const { runtime, notes } = scriptedCharacter();
+	const inner = runtime as unknown as { startDefence( plan: HuntPlan ): void; dangers: unknown[]; };
+	const far = { ...PLAN, center: { x: 7000, y: 1500, dungeon: false } };
+	inner.startDefence( far );
+	inner.startDefence( far );
+	assert.ok( !notes.some( n => /monsters hold the way/.test( n.words ) ), "two fights are no pack yet" );
+	inner.startDefence( far );
+	assert.ok( notes.some( n => /Attacked 3 times around \(6540, 1510\) .*monsters hold the way/.test( n.words ) ) );
+	assert.equal( runtime.task?.name, "away from monsters on the way" );
+	assert.equal( inner.dangers.length, 1 );
+	runtime.cancelTask( "test over" );
+});
+
+test("A death in the area keeps the area as a danger for the others; the first still goes back", () => {
+	// Playtest, 2026-11-30: packs of Earth Ghosts were in many deaths.
+	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
+	try {
+		const { runtime, state, notes } = scriptedCharacter();
+		const inner = runtime as unknown as { dangers: { x: number; y: number; }[]; };
+		runtime.startHunt( PLAN, false );
+		runtime.start();
+		state.dead = true;
+		mock.timers.tick( TICK_MS );
+		assert.ok( notes.some( n => /Died hunting around \(6543, 1513\)/.test( n.words ) ) );
+		assert.deepEqual( inner.dangers.map( d => [ Math.round( d.x ), Math.round( d.y ) ] ), [ [ 6543, 1513 ] ] );
+		runtime.stop();
+	} finally {
+		mock.timers.reset();
+	}
+});
+
+test("A death on the way to an area keeps the spot and hunts another area", () => {
+	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
+	try {
+		const { runtime, state, notes } = scriptedCharacter();
+		const inner = runtime as unknown as { startDefence( plan: HuntPlan ): void; dangers: unknown[]; };
+		inner.startDefence( { ...PLAN, center: { x: 7000, y: 1500, dungeon: false } } );
+		runtime.start();
+		state.dead = true;
+		mock.timers.tick( TICK_MS );
+		assert.ok( notes.some( n => /Died on the way to \(7000, 1500\) at \(6540, 1510\)/.test( n.words ) ) );
+		assert.equal( inner.dangers.length, 1 );
+		runtime.stop();
+	} finally {
+		mock.timers.reset();
+	}
+});
+
 test("An errand during a fight on the way comes back to the plan, not to the fight", () => {
 	const { runtime } = scriptedCharacter();
 	const inner = runtime as unknown as { startDefence( plan: HuntPlan ): void; };

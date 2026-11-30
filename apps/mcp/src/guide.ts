@@ -155,6 +155,16 @@ const MIN_AREA_ANCHORS = 2;
 const DANGER_SPAN = 10;
 // Monsters wander from their nest: danger this far past the hunt radius still counts.
 const DANGER_MARGIN = 20;
+// Only nests THREAT_FROM levels or more past the window threaten an area, and
+// they drop it only when they are THREAT_DROP_LEAST and THREAT_DROP_SHARE of
+// its own nests; fewer cost THREAT_COST of the score each. Any one stronger
+// nest beside a field dropped it: at level 33-43 nothing near Jangan,
+// Donwhang or Tarim was left, the hunts walked 13 minutes to Samarkand, and
+// two archers died on such walks (playtest, 2026-11-30).
+const THREAT_FROM = 3;
+const THREAT_DROP_LEAST = 2;
+const THREAT_DROP_SHARE = 0.34;
+const THREAT_COST = 0.3;
 const MIN_RADIUS = 30;
 const MAX_RADIUS = 120;
 // Score per level of the area's mean above the character: more EXP a kill up
@@ -226,23 +236,23 @@ areas and ranked: more anchors first, a little more for monsters up to a
 level above the character (more EXP a kill), less for stronger ones,
 for the walk there and for the walk to the nearest supply point.
 Groups form around the densest anchor left, taking every free anchor
-within AREA_RADIUS of it. An area with a species above the window inside
-its hunt radius is dropped: the hunt would skip it, and it may kill the
-character.
+within AREA_RADIUS of it. An area where nests well above the window
+(THREAT_FROM) are a fair share of its own is dropped: the hunt would skip
+them, and they may kill the character; a few cost it score.
 ================
 */
 export function huntAreas( atlas: readonly AtlasEntry[], q: HuntQuery, skipped?: HuntSkips ): HuntArea[] {
 	const below = q.below ?? DEFAULT_BELOW, above = q.above ?? DEFAULT_ABOVE;
 	const lo = Math.max( 1, q.level - below ), hi = q.level + above;
 	const anchors: Anchor[] = [];
-	const danger: { point: WorldPoint; }[] = [];
+	const danger: { point: WorldPoint; level: number; }[] = [];
 	for ( const entry of atlas ) {
 		const inWindow = entry.level >= lo && entry.level <= hi;
 		const tooStrong = entry.level > hi && entry.level <= hi + DANGER_SPAN;
 		if ( !inWindow && !tooStrong ) continue;
 		for ( const p of entry.points ) {
 			const point = toWorld( p.regionId, p.x, p.z );
-			if ( tooStrong ) danger.push( { point } );
+			if ( tooStrong ) danger.push( { point, level: entry.level } );
 			else anchors.push( { point, regionId: p.regionId, entry } );
 		}
 	}
@@ -267,7 +277,9 @@ export function huntAreas( atlas: readonly AtlasEntry[], q: HuntQuery, skipped?:
 		};
 		const spread = Math.max( ...members.map( m => distance( m.point, center ) ) );
 		const radius = Math.round( Math.min( MAX_RADIUS, Math.max( MIN_RADIUS, spread + 10 ) ) );
-		if ( anchorsNear( dangerGrid, center, radius + DANGER_MARGIN ).length ) {
+		const threats = anchorsNear( dangerGrid, center, radius + DANGER_MARGIN )
+			.filter( d => d.level >= hi + THREAT_FROM ).length;
+		if ( threats >= Math.max( THREAT_DROP_LEAST, members.length * THREAT_DROP_SHARE ) ) {
 			if ( skipped ) skipped.stronger++;
 			continue;
 		}
@@ -306,7 +318,7 @@ export function huntAreas( atlas: readonly AtlasEntry[], q: HuntQuery, skipped?:
 			Math.min( ...q.supply.map( s => distance( s, center ) ) ) :
 			undefined;
 		const score = Math.pow( members.length, 0.8 ) * levelFit * chain / (1 + far / DISTANCE_SCALE) /
-			(1 + (supplyDistance ?? 0) / SUPPLY_SCALE);
+			(1 + (supplyDistance ?? 0) / SUPPLY_SCALE) / (1 + THREAT_COST * threats);
 		areas.push( {
 			center,
 			radius,

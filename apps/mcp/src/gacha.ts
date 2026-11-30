@@ -36,10 +36,19 @@ const WEAPON_GROUP = 1;
 const ARMOUR_GROUP_MALE = 3;
 const ARMOUR_GROUP_FEMALE = 4;
 const SUN_SEAL = 3;
-// The weapon and the six armour pieces: the owner's full set.
+// The weapon, a shield beside a one-handed one, and the six armour pieces:
+// the owner's full set.
 const ARMOUR_PARTS = [ "HA", "SA", "BA", "LA", "AA", "FA" ] as const;
-// Weapon masteries and the weapon each draws.
-const WEAPONS: Readonly<Record<number, string>> = { 257: "SWORD", 258: "SPEAR", 259: "BOW" };
+// Weapon masteries and the weapons each fights with, the first drawn when
+// none of them is worn: sword and blade take a shield (gear.ts
+// TWO_HANDED_KINDS), the rest are held in both hands.
+const WEAPONS: Readonly<Record<number, readonly string[]>> = {
+	257: [ "SWORD", "BLADE" ],
+	258: [ "SPEAR", "TBLADE" ],
+	259: [ "BOW" ]
+};
+const WITH_SHIELD: ReadonlySet<string> = new Set( [ "SWORD", "BLADE" ] );
+const WORN_WEAPON = /^ITEM_CH_(SWORD|BLADE|SPEAR|TBLADE|BOW)_/;
 // Cards bought at once, and the bag slots left for what the guide hands out.
 const CARD_BATCH = 5;
 const SPARE_SLOTS = 3;
@@ -81,9 +90,12 @@ export interface WantedPiece {
 ================
 wantedPieces
 
-The Seal of Sun codenames an order asks for: the build's weapon, and for a
-set the six armour pieces of the character's cloth, protector or heavy line
-and gender, as its worn armour shows them (cloth for a full-INT build with
+The Seal of Sun codenames an order asks for: the weapon of the build's
+weapon mastery, wherever the build lists it, of the kind worn (a blade
+user drew a sword; a Force or Lightning build first drew nothing, playtest
+2026-11-30); and for a set a shield beside a one-handed weapon and the six
+armour pieces of the character's cloth, protector or heavy line and
+gender, as its worn armour shows them (cloth for a full-INT build with
 none worn).
 ================
 */
@@ -94,8 +106,9 @@ export function wantedPieces(
 	female: boolean
 ): WantedPiece[] {
 	const dd = String( order.degree ).padStart( 2, "0" );
-	const weapon = WEAPONS[build?.masteries[0] ?? 0];
-	if ( !weapon ) throw new Error( "The build names no weapon mastery: save one with sro_build action=set" );
+	const kinds = WEAPONS[build?.masteries.find( m => WEAPONS[m] ) ?? 0];
+	if ( !kinds ) throw new Error( "The build names no weapon mastery: save one with sro_build action=set" );
+	const weapon = worn.map( c => WORN_WEAPON.exec( c )?.[1] ).find( k => !!k && kinds.includes( k ) ) ?? kinds[0]!;
 	const piece = ( name: string, group: number, codename: string ): WantedPiece => ({
 		name: `D${order.degree} ${name}`,
 		group,
@@ -104,6 +117,7 @@ export function wantedPieces(
 	});
 	const out = [ piece( weapon.toLowerCase(), WEAPON_GROUP, `ITEM_CH_${weapon}_${dd}` ) ];
 	if ( order.pieces === "weapon" ) return out;
+	if ( WITH_SHIELD.has( weapon ) ) out.push( piece( "shield", WEAPON_GROUP, `ITEM_CH_SHIELD_${dd}` ) );
 	const armour = worn.map( c => /^ITEM_CH_[MW]_(CLOTHES|LIGHT|HEAVY)_/.exec( c )?.[1] ).find( Boolean ) ??
 		(build?.stats === "str" ? "HEAVY" : "CLOTHES");
 	for ( const part of ARMOUR_PARTS ) {

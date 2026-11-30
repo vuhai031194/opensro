@@ -1,7 +1,7 @@
 ---
 name: sro-alchemy
-title: Enhancement (+N), only when asked
-description: Reinforce gear with elixirs and lucky powder, but only when the player explicitly asks for it, never on the AI's own initiative. Use when the player says "cường hoá", "đập đồ lên +5", "enhance my weapon", "use the elixirs".
+title: Enhancement (+N)
+description: The runtime takes the worn gear to +5 by itself and sells elixirs beyond 30 of a kind; anything past +5 only when the player asks. Use when the player says "cường hoá", "đập đồ lên +5", "enhance my weapon", "use the elixirs", or asks why gear or elixirs changed.
 version: 0.1.0
 wave: 3
 priority: P2
@@ -10,21 +10,21 @@ roles: all
 tools: [sro_alchemy, sro_equip, sro_inventory, sro_mall, sro_guide]
 benchmark: tools/live/wave1.mjs
 ---
-# Enhancement (+N), only when asked
+# Enhancement (+N)
 
-Owner rule: the AI enhances nothing unless the player asks. Elixirs that drop go to storage (sro-inventory)
-until then.
+## What the runtime does by itself (owner, 2026-11-30)
 
-## When the storage runs full
+- Every worn piece goes to +5, no further: on town trips with the storage open, the stored and carried
+  elixirs that fit a worn piece under +5 enhance it, the weapon first, with a stored lucky powder of its
+  degree, and the piece is worn again. Up to +5 a failed roll only resets the plus to 0 (nothing is
+  destroyed); at this shard's rates a piece takes about 22 elixirs on average.
+- Elixirs beyond 30 of each kind in the bag are sold on town trips; a build whose weapons carry no shield
+  (bow, spear, glaive) sells its shield elixirs too, from the bags and the storage.
+- A playbook may switch the enhancing off: `sro_alchemy player_asked=true auto_when_full=false` (true
+  switches it on again). Do that only when the player of this session said so.
 
-Elixirs are kept, with one exception (owner, 2026-11-29): a build whose weapons carry no shield (bow,
-spear, glaive) sells its shield elixirs, from the bags and the storage. The player may allow them to be used up instead: with the storage at 15 free slots
-or fewer, or 20 or more elixirs of one family stored, town trips then enhance each worn piece under +5, the
-weapon first, with a stored lucky powder of its degree, and wear it again (rolls up to +5 only reset the
-plus on failure; nothing is destroyed). Above +5 a failed roll can destroy the item: only by hand, with the
-player's word and protective stones. It is off until switched on:
-`sro_alchemy player_asked=true auto_when_full=true` (false switches it off). Switch it on only when the
-player of this session said so.
+Above +5 a failed roll destroys the item half the time (server reinforce.go): only by hand, with the
+player's word and protective stones.
 
 ## Before
 

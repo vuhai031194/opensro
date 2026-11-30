@@ -3,14 +3,15 @@
 
 runtime-enhance.ts - surplus elixirs go into the worn gear
 
-Elixirs are kept (owner, 2026-11-29), but for shield elixirs a build cannot
-use (loot.ts): when the account storage runs
-short of room, or holds far too many of one family, they enhance the gear
-the character wears, the weapon first, each piece up to +5, with a stored
-lucky powder of its degree. Off until the playbook switches it on
-(sro_alchemy auto_when_full, with the player's word), since a failed roll
-costs a piece its plus. Rolls up to +5 only ever reset the plus; nothing
-can be destroyed. The piece comes off, is rolled and goes back on.
+The owner's rule (2026-11-30): every worn piece goes to +5 and no further.
+On a town trip with the storage open, the stored and carried elixirs that
+fit a worn piece under +5 enhance it, the weapon first, with a stored lucky
+powder of its degree. A failed roll up to +5 only resets the plus to 0
+(server reinforce.go); from +5 up it destroys the item half the time, so
+no roll goes past +5. At this shard's rates a piece takes about 22
+elixirs on average. On for every character; a playbook may switch it off
+(sro_alchemy auto_when_full=false). The piece comes off, is rolled and
+goes back on.
 
 ===========================================================================
 */
@@ -22,9 +23,6 @@ import { elixirFamily, findElixir, findPowder, reinforce } from "./reinforce";
 import type { Runtime } from "./runtime";
 import { storage, storageMove } from "./storage";
 
-// The storage is short of room at this many free slots or fewer (a degree's
-// gacha set takes eleven).
-const STORAGE_SHORT = 15;
 // Up to here a failed roll can only reset the plus: an item is destroyed
 // only when rolled at +5 or more (server reinforce.go).
 export const WANTED_PLUS = 5;
@@ -133,15 +131,16 @@ while the storage has room and no family of elixirs piles up. The notes for the 
 export async function enhanceFromStorage( this: Runtime ): Promise<string[]> {
 	const c = this.client, s = storage( c );
 	if ( s?.phase !== "open" ) return [];
-	const short = s.capacity - s.items.length <= STORAGE_SHORT;
-	if ( !short && !elixirSurplus( storedItems( c ) ) ) return [];
+	// Owner, 2026-11-30: every worn piece goes to +5 with the stored elixirs,
+	// whenever some fit it, not only when the storage fills.
+	const pieces = wantsPlus( c.gameplay?.inventory ?? [] );
+	const held = [ ...storedItems( c ), ...(c.gameplay?.inventory ?? []).filter( i => i.slot >= BAG_FIRST_SLOT ) ];
+	if ( !pieces.some( piece => findElixir( held, piece ) ) ) return [];
 	if ( !this.autoEnhance ) {
 		return [
-			`elixirs pile up in the storage (${s.items.length}/${s.capacity}): they are used only when the player allows`
+			`elixirs in the storage fit the worn gear, but this playbook keeps them (sro_alchemy auto_when_full)`
 		];
 	}
-	const pieces = wantsPlus( c.gameplay?.inventory ?? [] );
-	if ( !pieces.length ) return [ `elixirs pile up; all worn gear is +${WANTED_PLUS} or more` ];
 	await takeElixirs( this, pieces );
 	closeNpc( c );
 	const notes: string[] = [];

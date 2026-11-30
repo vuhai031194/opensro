@@ -67,6 +67,8 @@ const DEFAULT_RUN_SPEED = 50;
 const REGION_UNITS_PER_MAP_UNIT = 10;
 const CLICK_TIME_MARGIN = 1.5;
 const CLICK_TIME_SLACK_MS = 1500;
+// Past the time a ridden click should take, it is sent again (walkLeg).
+const RIDE_RESEND_SLACK_MS = 400;
 // Where a leg ends on an NPC, the click moves this far aside (map units).
 const NPC_NUDGES = [ 3, 4.5 ];
 // The eighth turns off the walker's side, nearest first.
@@ -345,14 +347,19 @@ export async function walkTo(
 		// A long way, and one the search gave up on, is walked a stride at a
 		// time (nav-stride.ts).
 		const from = navPose( here.wire );
-		let stride = left > FAR_PLAN ? await strideToward( nav, from, here.point, goal, deadline ) : undefined;
+		let stride = left > FAR_PLAN ? await strideToward( nav, from, here.point, goal, deadline, abort ) : undefined;
 		let route = stride?.route ?? await nav.ask( { op: "route", smooth: true, from, to } );
 		if ( !stride && route.status === BLOCKED ) route = await fromGround( nav, from, here.point, to ) ?? route;
 		if ( !stride && route.status === EXHAUSTED ) {
-			stride = await strideToward( nav, from, here.point, goal, deadline );
+			stride = await strideToward( nav, from, here.point, goal, deadline, abort );
 			if ( stride ) route = stride.route;
 		}
 		trace( "plan", plan, "from", from, "to", stride?.end ?? to, "->", route.status, route.points );
+		// The searches take a while: a hit or a stop meanwhile ends the walk
+		// here, so the character fights back instead of standing to plan.
+		if ( abort() ) {
+			return { arrived: false, blocked: false, at: c.localPosition()?.point ?? here.point, legs, note: why() };
+		}
 		if ( !route.ok || !route.points?.length ) {
 			if ( route.status === "no-geometry" || route.error ) {
 				const blind = await walkBlind( c, goal, deadline, abort );
@@ -604,7 +611,7 @@ async function walkSegments(
 			}
 			if ( t >= 1 ) aim = leg;
 		}
-		if ( await walkLeg( c, aim, deadline ) ) {
+		if ( await walkLeg( c, aim, deadline, abort ) ) {
 			// The leg's own end was clicked and reached: where it lies on an
 			// NPC the click stops beside it (clickable), farther than ARRIVE,
 			// and clicking again went on until the walk read as stuck
@@ -633,7 +640,12 @@ no nearer for longer than the click should take is pressed against
 something.
 ================
 */
-async function walkLeg( c: HeadlessClient, aimed: WirePose, deadline: number ): Promise<boolean> {
+async function walkLeg(
+	c: HeadlessClient,
+	aimed: WirePose,
+	deadline: number,
+	abort?: () => boolean
+): Promise<boolean> {
 	const leg = clickable( c, aimed );
 	const end = toWorld( leg.regionId, leg.x, leg.z );
 	c.command( { kind: "move", destination: leg } );
@@ -646,8 +658,16 @@ async function walkLeg( c: HeadlessClient, aimed: WirePose, deadline: number ): 
 		STUCK_MOVING_MS,
 		(best / speed) * 1000 * CLICK_TIME_MARGIN + CLICK_TIME_SLACK_MS
 	);
+	// A rider's pose stops short of the click, still moving, until the
+	// next command: the same click again brings it to where the mount is.
+	// Waiting it out, a Pegasus rode 1 unit a second (probe, 2026-11-30).
+	const riding = !!c.localEntity()?.mountedOn;
+	const resendMs = (best / speed) * 1000 + RIDE_RESEND_SLACK_MS;
+	let sentAt = Date.now();
 	for ( ;; ) {
 		await sleep( POLL_MS );
+		// Struck or stopped mid-click: the walk answers now, not when the click ends.
+		if ( abort?.() ) return false;
 		const now = c.localPosition();
 		if ( !now ) {
 			trace( "leg lost the own position" );
@@ -661,6 +681,11 @@ async function walkLeg( c: HeadlessClient, aimed: WirePose, deadline: number ): 
 			started = true;
 		}
 		const idle = Date.now() - bestAt, moving = c.gameplay?.moving === true;
+		if ( riding && moving && Date.now() - sentAt > resendMs && idle > CLICK_END_MS ) {
+			c.command( { kind: "move", destination: leg } );
+			sentAt = Date.now();
+			trace( "click again (riding)", { left: Math.round( left * 10 ) / 10 } );
+		}
 		const limit = moving ? movingLimit : started ? CLICK_END_MS : STALL_MS;
 		if ( idle > limit ) {
 			const me = c.localEntity();
@@ -675,7 +700,14 @@ async function walkLeg( c: HeadlessClient, aimed: WirePose, deadline: number ): 
 				path: me?.movementPath ?
 					{ durationMs: me.movementPath.durationMs, startedAtMs: me.movementPath.startedAtMs } :
 					null,
-				simMs: c.simTimeMs
+				simMs: c.simTimeMs,
+				...(me?.mountedOn ?
+					{
+						mount: me.mountedOn,
+						cos: c.gameplay?.activeCos ?? null,
+						transition: c.gameplay?.movementTransition?.reason
+					} :
+					{})
 			} );
 			return false;
 		}

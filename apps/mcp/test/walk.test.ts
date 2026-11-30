@@ -17,6 +17,7 @@ import { fromWorld, toWorld, type WirePose } from "../src/geo";
 import { walkTo, type NavQuery, newGround } from "../src/nav";
 import { ChatGuard } from "../src/policy";
 import { Runtime, type HuntPlan } from "../src/runtime";
+import { holdFreshSkill, restBeforeNext, selfHealTick } from "../src/runtime-control";
 
 // A click carries the mover this share of the way, then it stops.
 const CLICK_REACH = 0.8;
@@ -130,6 +131,44 @@ test("A hunt without a skill list fights with the attack skills learned, stronge
 	// A newly learned skill joins the rotation.
 	client.gameplay.skills.push( 40 );
 	assert.deepEqual( rt.attackSkills( plan ), [ 40, 30, 10 ] );
+	// A heal or a resurrection cast at someone is no attack (playtest, 2026-11-30: a Force hunt
+	// cast its resurrection at monsters).
+	client.gameplay.skillCatalog.push(
+		row( 60, 8, { name: "SKILL_CH_WATER_RESURRECTION_A_01" } ),
+		row( 70, 8, { name: "SKILL_CH_WATER_HEAL_A_01" } )
+	);
+	client.gameplay.skills.push( 60, 70 );
+	assert.deepEqual( rt.attackSkills( plan ), [ 40, 30, 10 ] );
+});
+
+test("A learned self heal is cast at low HP, before the potions", () => {
+	const pressed: number[] = [];
+	let hp = 900;
+	const client = {
+		gameplay: {
+			skills: [ 5 ],
+			skillCatalog: [
+				{ id: 5, level: 3, name: "SKILL_CH_WATER_SELFHEAL_A_01", group: 0, trainable: true, targetSelf: true }
+			],
+			skillCooldowns: []
+		},
+		simTimeMs: 0,
+		localVitals: () => ({ hp, maxHp: 1000, mp: 500 }),
+		note: () => undefined,
+		lastEventSeq: () => 0
+	};
+	const rt = new Runtime( {
+		client: client as unknown as HeadlessClient,
+		nav: null,
+		chat: new ChatGuard(),
+		store: null,
+		character: "Tester"
+	} );
+	(rt as unknown as { pressSkill: ( id: number ) => void; }).pressSkill = id => pressed.push( id );
+	assert.equal( selfHealTick( rt ), false, "HP is fine" );
+	hp = 400;
+	assert.equal( selfHealTick( rt ), true );
+	assert.deepEqual( pressed, [ 5 ] );
 });
 
 test("Leaving town short of potions buys first, unless the purse is empty", () => {
@@ -412,4 +451,38 @@ test("A walker where the map has no ground walks to the nearest ground with a ro
 	const result = await walkTo( client, nav as unknown as NavQuery, { x: 6250, y: 1140 }, 30000 );
 	assert.equal( result.arrived, true );
 	assert.deepEqual( routes.slice( 0, 2 ), [ 0, 6 ], "the walker's spot, then ground 6 units off" );
+});
+
+test("A level just learned that the server refuses as not learned is held a moment, benched on the third", () => {
+	// Playtest, 2026-11-30: a new level of the best attack was benched until the next skill was learned.
+	const rt = {
+		client: { gameplay: { skills: [ 5 ] } },
+		pressHeldUntil: new Map<number, number>()
+	} as unknown as Runtime;
+	assert.equal( holdFreshSkill( rt, 5, 1000 ), true );
+	assert.equal( (rt as unknown as { pressHeldUntil: Map<number, number>; }).pressHeldUntil.get( 5 ), 4000 );
+	assert.equal( holdFreshSkill( rt, 5, 2000 ), true );
+	assert.equal( holdFreshSkill( rt, 5, 3000 ), false, "refused three times: benched" );
+	assert.equal( holdFreshSkill( rt, 9, 3000 ), false, "a skill the client does not list is benched at once" );
+});
+
+test("A full-INT character with no target rests from under half HP to three quarters; others do not", () => {
+	// Playtest, 2026-11-30: an INT nuker took a new target at 25% HP and died in a second.
+	let hp = 300, stats = "int";
+	const notes: string[] = [];
+	const rt = {
+		client: { localVitals: () => ({ hp, maxHp: 1000 }), note: ( _: string, words: string ) => notes.push( words ) },
+		deps: { store: { loadRecord: () => ({ key: "custom", masteries: [ 273 ], stats }) }, character: "Tester" },
+		underAttack: () => false
+	} as unknown as Runtime;
+	const h = { target: 0 } as unknown as Parameters<typeof restBeforeNext>[1];
+	assert.equal( restBeforeNext( rt, h, 1000 ), true );
+	assert.match( notes[0]!, /resting to 75%/ );
+	hp = 600;
+	assert.equal( restBeforeNext( rt, h, 2000 ), true, "still under three quarters" );
+	hp = 800;
+	assert.equal( restBeforeNext( rt, h, 3000 ), false );
+	hp = 300;
+	stats = "str";
+	assert.equal( restBeforeNext( rt, h, 4000 ), false, "a STR build fights on" );
 });

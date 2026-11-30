@@ -78,12 +78,19 @@ test("Hunting areas keep the level window, rank dense and near areas first", () 
 	assert.ok( areas[0].radius >= 30 && areas[0].radius <= 120 );
 });
 
-test("An area with a monster just above the window beside it is left out", () => {
-	const atlas: AtlasEntry[] = [
-		species( 1, 5, ring( 6100, 1000, 8 ) ),
-		species( 9, 10, ring( 6100, 1000, 2 ) )
-	];
-	assert.equal( huntAreas( atlas, { level: 5, from: { x: 6000, y: 1000, dungeon: false } } ).length, 0 );
+test("Stronger nests drop an area only when they are a fair share of it; a few lower its score", () => {
+	// Playtest, 2026-11-30: any one stronger nest beside a field dropped it, and at level 33-43
+	// nothing near three towns was left.
+	const from = { x: 6000, y: 1000, dungeon: false };
+	const field = species( 1, 5, ring( 6100, 1000, 8 ) );
+	const alone = huntAreas( [ field ], { level: 5, from } );
+	const two = huntAreas( [ field, species( 9, 10, ring( 6100, 1000, 2 ) ) ], { level: 5, from } );
+	assert.equal( two.length, 1 );
+	assert.ok( two[0]!.score < alone[0]!.score );
+	assert.equal( huntAreas( [ field, species( 9, 10, ring( 6100, 1000, 4 ) ) ], { level: 5, from } ).length, 0 );
+	// Monsters a level or two past the window are no threat at all.
+	const near = huntAreas( [ field, species( 9, 7, ring( 6100, 1000, 6 ) ) ], { level: 5, from } );
+	assert.equal( near.length, 1 );
 });
 
 test("Spawn points a grid would split still make one area", () => {

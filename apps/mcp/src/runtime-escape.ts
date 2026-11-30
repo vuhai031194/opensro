@@ -23,6 +23,7 @@ import { walkTo } from "./nav";
 import type { Runtime } from "./runtime";
 import { wornGearCasts } from "./runtime-control";
 import { type HuntState, type Kite, SNOW_SHIELD, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
+import type { TroubleSpot } from "./store";
 
 // A far stronger attacker is kited from this share of HP, and fought again
 // from RECOVERED_HP_PCT.
@@ -136,11 +137,101 @@ drove three escapes in an hour, play 2026-11-29).
 ================
 */
 export function areaCaution( this: Runtime ) {
-	const fled = recentDangers( this.dangers, Date.now() );
+	const own = recentDangers( this.dangers, Date.now() );
 	const times = new Map<number, number>();
-	for ( const d of fled ) if ( d.species ) times.set( d.species, (times.get( d.species ) ?? 0) + 1 );
+	for ( const d of own ) if ( d.species ) times.set( d.species, (times.get( d.species ) ?? 0) + 1 );
 	const shun = new Set( [ ...times ].filter( ( [, n] ) => n >= SHUN_AFTER ).map( ( [species] ) => species ) );
-	return { avoid: this.stuckCentres, fled, shun };
+	// The other characters' trouble counts as this one's own.
+	const others = sharedTrouble( this ).filter( s => s.who !== this.deps.character );
+	const fled = [ ...own, ...others.filter( s => s.kind !== "stuck" ) ];
+	const avoid = [ ...this.stuckCentres, ...others.map( s => ({ x: s.x, y: s.y, dungeon: false }) ) ];
+	// The fields the other characters hunt now: shared, they thin out.
+	let crowd: { x: number; y: number; radius: number; }[] = [];
+	try {
+		crowd = this.deps.store?.otherHunts( this.deps.character ) ?? [];
+	} catch {
+		// Unreadable: no one else is known to hunt anywhere.
+	}
+	return { avoid, fled, shun, crowd };
+}
+
+/*
+================
+seatHunt
+
+Write where this character hunts, for the others' area choice (store.ts
+otherHunts); again at most every SEAT_EVERY_MS while it stays.
+================
+*/
+const SEAT_EVERY_MS = 5 * 60000;
+const seatedAt = new WeakMap<Runtime, number>();
+
+export function seatHunt( rt: Runtime, centre: { x: number; y: number; }, radius: number, force = false ) {
+	const now = Date.now();
+	if ( !force && now - (seatedAt.get( rt ) ?? 0) < SEAT_EVERY_MS ) return;
+	seatedAt.set( rt, now );
+	try {
+		rt.deps.store?.saveRecord( "hunts", rt.deps.character, { x: centre.x, y: centre.y, radius, at: now } );
+	} catch {
+		// A seat not written: the others only crowd in.
+	}
+}
+
+/*
+================
+noteTrouble / sharedTrouble
+
+A place found deadly (a death, a pack across a route) or impassable (a
+patrol or a walk that stuck): kept by this character, and written for
+every character on the shard (store.ts troubleSpots). The shared file is
+read at most every SHARED_READ_MS.
+================
+*/
+export function noteTrouble(
+	rt: Runtime,
+	at: { x: number; y: number; },
+	kind: "death" | "pack" | "stuck" | "deadly",
+	species?: number
+) {
+	const now = Date.now(), x = Math.round( at.x ), y = Math.round( at.y );
+	if ( kind !== "stuck" ) rt.dangers = [ ...recentDangers( rt.dangers, now ), { x, y, at: now, species } ];
+	rt.stuckCentres.push( { x: at.x, y: at.y, dungeon: false } );
+	try {
+		rt.deps.store?.addTroubleSpot( { x, y, at: now, kind, who: rt.deps.character, species } );
+		sharedRead.delete( rt );
+	} catch {
+		// A shared file that cannot be written warns no one else; this one still knows.
+	}
+}
+
+/*
+================
+deadlySpecies
+
+The ranked species that killed a character on this shard within the
+shared spots' time: the hunt leaves them alone. A giant spider burst a
+hybrid from 27% to dead in four seconds, past every line that leaves a
+fight, after it had taken another to 5% (playtest, 2026-11-30).
+================
+*/
+export function deadlySpecies( rt: Runtime ): Set<number> {
+	return new Set( sharedTrouble( rt ).filter( s => s.kind === "deadly" && s.species ).map( s => s.species! ) );
+}
+
+const SHARED_READ_MS = 60000;
+const sharedRead = new WeakMap<Runtime, { at: number; spots: TroubleSpot[]; }>();
+
+export function sharedTrouble( rt: Runtime ): TroubleSpot[] {
+	const now = Date.now(), held = sharedRead.get( rt );
+	if ( held && now - held.at < SHARED_READ_MS ) return held.spots;
+	let spots: TroubleSpot[] = [];
+	try {
+		spots = rt.deps.store?.troubleSpots( now ) ?? [];
+	} catch {
+		// Unreadable: nobody else's trouble is known this minute.
+	}
+	sharedRead.set( rt, { at: now, spots } );
+	return spots;
 }
 
 /*

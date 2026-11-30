@@ -213,6 +213,13 @@ export function registerPlanTools( ctx: Ctx ) {
 				stay: a.stay
 			};
 			rt.startHunt( plan );
+			// A full-INT build's ceiling is the runtime's (int-farm.ts): "up to 3
+			// above" was read as the rule (playtest, 2026-11-30).
+			const level = c.gameplay?.progression?.level;
+			const window = level ? rt.farmWindowNow( level ) : undefined;
+			const ceiling = window?.capped && level ?
+				`monsters up to Lv ${level + window.above} (a full-INT build farms at or below its level)` :
+				`up to ${a.max_level_above} levels above you`;
 			return ok(
 				`Hunting within ${a.radius} of ${fmtPoint( center )} with ${
 					skills.length ?
@@ -222,9 +229,9 @@ export function registerPlanTools( ctx: Ctx ) {
 					buffs.length ?
 						`, buffs [${buffs.join( ", " )}]` :
 						""
-				}; up to ${a.max_level_above} levels above you; ranks: ordinary${
-					ranks.length ? `, ${ranks.join( ", " )}` : ""
-				}${unknown.length ? `. Unknown skills ignored: ${unknown.join( ", " )}` : ""}.`
+				}; ${ceiling}; ranks: ordinary${ranks.length ? `, ${ranks.join( ", " )}` : ""}${
+					unknown.length ? `. Unknown skills ignored: ${unknown.join( ", " )}` : ""
+				}.`
 			);
 		} )
 	);
@@ -259,14 +266,19 @@ export function registerPlanTools( ctx: Ctx ) {
 				"Set when the runtime drinks HP/MP potions on its own (percent thresholds). Saved with the playbook.",
 			inputSchema: {
 				enabled: z.boolean().default( true ),
-				hp_below: z.number().min( 0 ).max( 100 ).default( 50 ),
-				mp_below: z.number().min( 0 ).max( 100 ).default( 30 )
+				hp_below: z.number().min( 0 ).max( 100 ).optional().describe( "HP percent; left out: unchanged" ),
+				mp_below: z.number().min( 0 ).max( 100 ).optional().describe( "MP percent; left out: unchanged" ),
+				// The short names a model reaches for: "hp=75" was dropped and
+				// reset the line to 50 (playtest, 2026-11-30).
+				hp: z.number().min( 0 ).max( 100 ).optional().describe( "same as hp_below" ),
+				mp: z.number().min( 0 ).max( 100 ).optional().describe( "same as mp_below" )
 			}
 		},
-		guard( ( a: { enabled: boolean; hp_below: number; mp_below: number; } ) => {
+		guard( ( a: { enabled: boolean; hp_below?: number; mp_below?: number; hp?: number; mp?: number; } ) => {
 			const { rt } = requireWorld( ctx );
-			rt.setPotion( { enabled: a.enabled, hpBelow: a.hp_below, mpBelow: a.mp_below } );
-			return ok( `Auto-potion ${a.enabled ? `on: HP<${a.hp_below}%, MP<${a.mp_below}%` : "off"}.` );
+			const hpBelow = a.hp_below ?? a.hp ?? rt.potion.hpBelow, mpBelow = a.mp_below ?? a.mp ?? rt.potion.mpBelow;
+			rt.setPotion( { enabled: a.enabled, hpBelow, mpBelow } );
+			return ok( `Auto-potion ${a.enabled ? `on: HP<${hpBelow}%, MP<${mpBelow}%` : "off"}.` );
 		} )
 	);
 
@@ -362,79 +374,105 @@ export function registerPlanTools( ctx: Ctx ) {
 		{
 			title: "Party",
 			description:
-				"status: members and any pending invitation. invite {name}: invite a player in sight (the game only lets a character of level 5 or more form a party). accept / decline: answer an invitation. leave: leave the party.",
+				"status: members and any pending invitation. invite {name}: invite a player in sight (the game only lets a character of level 5 or more form a party; meet first, the game sends nothing to a player out of sight). allow {name}: accept that player's party invitations at once, as they come (an invitation lapses within seconds). accept / decline: answer an invitation. leave: leave the party.",
 			inputSchema: {
-				action: z.enum( [ "status", "invite", "accept", "decline", "leave" ] ).default( "status" ),
+				action: z.enum( [ "status", "invite", "allow", "accept", "decline", "leave" ] ).default( "status" ),
 				name: z.string().optional()
 			}
 		},
-		guard( async ( a: { action: "status" | "invite" | "accept" | "decline" | "leave"; name?: string; } ) => {
-			const { c, rt } = requireWorld( ctx );
-			const social = c.gameplay?.social;
-			switch ( a.action ) {
-				case "invite": {
-					if ( !a.name ) return fail( "invite needs a name." );
-					const level = c.gameplay?.progression?.level ?? 0;
-					if ( !social?.members.length && level < PARTY_FORM_LEVEL ) {
-						return fail(
-							`Forming a party needs level ${PARTY_FORM_LEVEL} (you are ${level}). Ask a higher-level player to invite you instead.`
+		guard(
+			async ( a: { action: "status" | "invite" | "allow" | "accept" | "decline" | "leave"; name?: string; } ) => {
+				const { c, rt } = requireWorld( ctx );
+				const social = c.gameplay?.social;
+				switch ( a.action ) {
+					case "allow":
+						if ( !a.name ) return fail( "allow needs a name." );
+						c.partners.add( a.name.toLowerCase() );
+						return ok(
+							`${a.name}'s party invitations are accepted at once from now on (this session). Partners: ${
+								[ ...c.partners ].join( ", " )
+							}.`
+						);
+					case "invite": {
+						if ( !a.name ) return fail( "invite needs a name." );
+						const level = c.gameplay?.progression?.level ?? 0;
+						if ( !social?.members.length && level < PARTY_FORM_LEVEL ) {
+							return fail(
+								`Forming a party needs level ${PARTY_FORM_LEVEL} (you are ${level}). Ask a higher-level player to invite you instead.`
+							);
+						}
+						// The game sends an invitation only to a player in sight, and
+						// says nothing otherwise: "Invited" was reported for two AIs
+						// a map apart, five times (playtest, 2026-11-30).
+						const name = a.name.toLowerCase();
+						if ( !c.tracked().some( e => e.kind === "player" && e.name.toLowerCase() === name ) ) {
+							return fail(
+								`${a.name} is not in sight, and the game sends no invitation then. Meet first (the same town spot, e.g. its Herbalist), then invite; or sro_party allow ${a.name} and let them invite you.`
+							);
+						}
+						c.partners.add( name );
+						const noticesBefore = noticeMark( c );
+						c.command( {
+							kind: "party-invite-named",
+							name: a.name,
+							options: social?.members.length ? social.options : 0
+						} );
+						const answered = await c.sleepUntil(
+							() =>
+								!!c.gameplay?.social?.error ||
+								noticeMark( c ) > noticesBefore,
+							2000
+						);
+						const refusal = c.gameplay?.social?.error;
+						if ( refusal ) return fail( `The invitation was refused: ${refusal}` );
+						if ( !answered ) {
+							return fail( `The invitation to ${a.name} did not go out; try again in a moment.` );
+						}
+						return ok(
+							`Invited ${a.name}; it lapses within seconds unless they accept (sro_party allow ${
+								social?.localName ?? "<your name>"
+							} on their side accepts at once).`
 						);
 					}
-					const noticesBefore = noticeMark( c );
-					c.command( {
-						kind: "party-invite-named",
-						name: a.name,
-						options: social?.members.length ? social.options : 0
-					} );
-					await c.sleepUntil(
-						() =>
-							!!c.gameplay?.social?.error ||
-							noticeMark( c ) > noticesBefore,
-						2000
-					);
-					const refusal = c.gameplay?.social?.error;
-					return refusal ?
-						fail( `The invitation was refused: ${refusal}` ) :
-						ok( `Invited ${a.name}; they must accept (sro_party accept on their side).` );
-				}
-				case "accept":
-				case "decline":
-					if ( !social?.invitation ) return fail( "There is no pending invitation." );
-					// Consent answers whatever invitation is current: only party
-					// invitations (types 2 and 3) may be accepted here. A trade
-					// (1), guild (5), union (6) or guild war (10) is declined or
-					// left to its own tool, as the co-pilot window already does.
-					if ( a.action === "accept" && ![ 2, 3 ].includes( social.invitation.type ) ) {
-						return fail(
-							`That invitation is not a party invitation (type ${social.invitation.type}); sro_party only accepts parties. Decline it, or ask the player.`
-						);
+					case "accept":
+					case "decline":
+						if ( !social?.invitation ) return fail( "There is no pending invitation." );
+						// Consent answers whatever invitation is current: only party
+						// invitations (types 2 and 3) may be accepted here. A trade
+						// (1), guild (5), union (6) or guild war (10) is declined or
+						// left to its own tool, as the co-pilot window already does.
+						if ( a.action === "accept" && ![ 2, 3 ].includes( social.invitation.type ) ) {
+							return fail(
+								`That invitation is not a party invitation (type ${social.invitation.type}); sro_party only accepts parties. Decline it, or ask the player.`
+							);
+						}
+						c.command( { kind: "social-consent", accept: a.action === "accept" } );
+						await c.sleepUntil( () => !c.gameplay?.social?.invitation, 3000 );
+						return ok( a.action === "accept" ? "Accepted." : "Declined." );
+					case "leave":
+						c.command( { kind: "party-leave" } );
+						return ok( "Left the party." );
+					default: {
+						const members = social?.members ?? [];
+						const invite = social?.invitation ?
+							`Pending invitation (type ${social.invitation.type}) from gid ${social.invitation.gid}; answer with accept or decline.` :
+							"No pending invitation.";
+						const here = c.localPosition()?.point;
+						const list = members.map( m => {
+							const at = rt.partyMemberAt( m.name );
+							const where = at ?
+								` at (${at.x.toFixed( 0 )}, ${at.y.toFixed( 0 )}) ${zoneName( m.region ) ?? ""}${
+									here && m.name !== social?.localName ?
+										`, ${distance( here, at ).toFixed( 0 )}u away` :
+										""
+								}` :
+								"";
+							return `- ${m.name} Lv${m.level}${m.id === social?.leader ? " (leader)" : ""}${where}`;
+						} ).join( "\n" );
+						return ok( `${members.length ? `Party:\n${list}` : "Not in a party."}\n${invite}` );
 					}
-					c.command( { kind: "social-consent", accept: a.action === "accept" } );
-					await c.sleepUntil( () => !c.gameplay?.social?.invitation, 3000 );
-					return ok( a.action === "accept" ? "Accepted." : "Declined." );
-				case "leave":
-					c.command( { kind: "party-leave" } );
-					return ok( "Left the party." );
-				default: {
-					const members = social?.members ?? [];
-					const invite = social?.invitation ?
-						`Pending invitation (type ${social.invitation.type}) from gid ${social.invitation.gid}; answer with accept or decline.` :
-						"No pending invitation.";
-					const here = c.localPosition()?.point;
-					const list = members.map( m => {
-						const at = rt.partyMemberAt( m.name );
-						const where = at ?
-							` at (${at.x.toFixed( 0 )}, ${at.y.toFixed( 0 )}) ${zoneName( m.region ) ?? ""}${
-								here && m.name !== social?.localName ?
-									`, ${distance( here, at ).toFixed( 0 )}u away` :
-									""
-							}` :
-							"";
-						return `- ${m.name} Lv${m.level}${m.id === social?.leader ? " (leader)" : ""}${where}`;
-					} ).join( "\n" );
-					return ok( `${members.length ? `Party:\n${list}` : "Not in a party."}\n${invite}` );
 				}
 			}
-		} )
+		)
 	);
 }

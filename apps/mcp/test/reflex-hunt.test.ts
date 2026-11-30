@@ -425,7 +425,9 @@ test("A broken weapon sends a repair errand; a lost target is left for another",
 	runtime.cancelTask( "test over" );
 });
 
-test("Too few arrows for a skill: the bag's stack tops the socket up at once", () => {
+test("Few arrows loaded: the bag's biggest stack tops the socket up, before it runs out", () => {
+	// Playtest, 2026-11-30: down to 11 loaded with 3,450 in the bag, the shots stopped and the hunt
+	// read the field as walled.
 	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
 	try {
 		const { client, runtime, commands } = scriptedCharacter();
@@ -433,19 +435,18 @@ test("Too few arrows for a skill: the bag's stack tops the socket up at once", (
 		const g = client.gameplay as unknown as Record<string, unknown>;
 		g.inventory = [
 			{ slot: 6, typeFlags: BOW << 11, durability: 30, quantity: 1, codename: "ITEM_CH_BOW_01_A" },
-			{ slot: 7, codename: "ITEM_ETC_AMMO_ARROW_01", quantity: 2, typeFlags: 0, durability: 0 },
-			{ slot: 20, codename: "ITEM_ETC_AMMO_ARROW_01", quantity: 250, typeFlags: 0, durability: 0 }
+			{ slot: 7, codename: "ITEM_ETC_AMMO_ARROW_01", quantity: 500, typeFlags: 0, durability: 0 },
+			{ slot: 20, codename: "ITEM_ETC_AMMO_ARROW_01", quantity: 40, typeFlags: 0, durability: 0 },
+			{ slot: 21, codename: "ITEM_ETC_AMMO_ARROW_01", quantity: 250, typeFlags: 0, durability: 0 }
 		];
 		runtime.startHunt( PLAN, false );
 		runtime.start();
 		mock.timers.tick( TICK_MS );
-		assert.equal( commands.filter( c => c.kind === "inventory-move" ).length, 0, "two loaded: shoot on" );
-		(runtime as unknown as Refusing).lastCastSkill = 900;
-		refuse( client, "Cast rejected: 14" );
-		mock.timers.tick( TICK_MS );
+		assert.equal( commands.filter( c => c.kind === "inventory-move" ).length, 0, "plenty loaded: shoot on" );
+		(g.inventory as { slot: number; quantity: number; }[])[1]!.quantity = 11;
 		mock.timers.tick( TICK_MS );
 		assert.deepEqual( commands.filter( c => c.kind === "inventory-move" ), [
-			{ kind: "inventory-move", source: 20, destination: 7, quantity: 0, activation: true }
+			{ kind: "inventory-move", source: 21, destination: 7, quantity: 0, activation: true }
 		] );
 		runtime.stop();
 	} finally {
@@ -488,7 +489,7 @@ test("On an errand's walk the speed skill is cast again once it lapses", () => {
 	runtime.cancelTask( "test over" );
 });
 
-test("A patrol that cannot move says so and walks back to the centre; stuck again soon, the hunt stops", () => {
+test("A patrol that cannot move says so and walks back to the centre; stuck again soon, the centre moves", () => {
 	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
 	try {
 		const { runtime, notes } = scriptedCharacter();
@@ -517,18 +518,18 @@ test("A patrol that cannot move says so and walks back to the centre; stuck agai
 		assert.equal( runtime.task?.name, "walk back to the hunting area's centre" );
 		runtime.cancelTask( "test over" );
 		// Back at the centre and frozen again within five minutes: the hunt
-		// stops for the model to choose another centre.
+		// goes on round a moved centre, not stopped for the model
+		// (playtest, 2026-11-30: two archers waited idle).
 		runtime.startHunt( PLAN, false );
 		patrol( 1000 + 9000 );
-		assert.equal( runtime.hunting(), false );
+		assert.equal( runtime.hunting(), true );
 		assert.equal(
 			notes.filter( n => n.kind === "task" && /centre started/.test( n.words ) ).length,
 			1,
 			"no second walk"
 		);
-		assert.ok(
-			notes.some( n => n.kind === "hunt-stopped" && /keeps getting stuck: choose another centre/.test( n.words ) )
-		);
+		assert.ok( notes.some( n => n.kind === "hunt" && /keeps getting stuck: its centre moves to/.test( n.words ) ) );
+		assert.ok( !notes.some( n => n.kind === "hunt-stopped" ) );
 	} finally {
 		mock.timers.reset();
 	}

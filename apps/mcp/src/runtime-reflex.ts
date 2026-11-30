@@ -15,6 +15,7 @@ import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { walkTo } from "./nav";
 import { itemSearch } from "./names";
 import { RULE_COOLDOWN_S, ruleMatches, type Rule, type RuleView } from "./rules";
+import { noteTrouble } from "./runtime-escape";
 import { TRIP_TIMEOUT_MS, describeGoal, formatDuration } from "./runtime-shared";
 import type { HuntPlan } from "./runtime";
 import type { Runtime } from "./runtime";
@@ -34,6 +35,8 @@ const DEATH_REVIVE_RETRY_MS = 10000;
 const DEATH_WINDOW_MS = 30 * 60000;
 const DEATHS_BEFORE_EASIER = 2;
 const DEATHS_BEFORE_STOPPING = 3;
+// Fallen this far past the area's radius: a death on the way there.
+const ON_THE_WAY_SLACK = 60;
 // No revival where the character fell with a live monster this near: it
 // died again seconds after standing up among them (playtest, 2026-11-30).
 const CORPSE_CLEAR = 20;
@@ -66,8 +69,24 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	this.deathTimes = [ ...this.deathTimes.filter( t => now - t < DEATH_WINDOW_MS ), now ];
 	if ( this.rules.some( r => r.enabled !== false && r.do.action === "revive" ) ) return;
 	const area = `(${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})`;
-	const again = this.deathTimes.length >= DEATHS_BEFORE_EASIER;
 	const pinned = !!plan.stay || !!plan.targets?.length;
+	// Fallen on the way, not in the area: the way leads through what killed
+	// it, so the spot is kept as a danger and the area is left. Two archers
+	// died six minutes apart on one walk to one field, the first going back
+	// the same way (playtest, 2026-11-30).
+	const fell = this.client.localPosition()?.point;
+	const onTheWay = !pinned && !!fell && distance( fell, plan.center ) > plan.radius + ON_THE_WAY_SLACK;
+	if ( onTheWay ) noteTrouble( this, fell, "death" );
+	// Fallen in the area: the others' area moves keep away from it for a while,
+	// packs of ordinary monsters too (Earth Ghosts, playtest 2026-11-30).
+	else if ( fell && !pinned ) noteTrouble( this, plan.center, "death" );
+	// A ranked monster striking at the death: every character leaves that
+	// species alone for a while (runtime-escape.ts deadlySpecies).
+	const striking = this.attackers();
+	for ( const e of this.client.tracked() ) {
+		if ( fell && e.rank && striking.has( e.gid ) ) noteTrouble( this, fell, "deadly", e.raw.refObjId );
+	}
+	const again = this.deathTimes.length >= DEATHS_BEFORE_EASIER || onTheWay;
 	if ( this.deathTimes.length >= DEATHS_BEFORE_STOPPING || again && pinned ) {
 		this.recovery = { plan: null, diedAt: now, askedAt: 0 };
 		this.client.note(
@@ -81,7 +100,11 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	this.recovery = { plan, diedAt: now, askedAt: 0, easier: again };
 	this.client.note(
 		"task",
-		again ?
+		onTheWay ?
+			`Died on the way to ${area} at (${fell.x.toFixed( 0 )}, ${
+				fell.y.toFixed( 0 )
+			}): reviving in town, then hunting another area, away from that spot (sro_hunt_stop cancels)` :
+			again ?
 			`Died again hunting around ${area}: reviving in town, then hunting an easier area (sro_hunt_stop cancels)` :
 			`Died hunting around ${area}: reviving, then stocking up and going back (sro_hunt_stop cancels)`
 	);

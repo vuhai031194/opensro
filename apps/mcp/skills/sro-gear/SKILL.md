@@ -81,6 +81,10 @@ gear when its level comes.
   `sro_equip` the new item, and sell the old one (`sro_shop_sell`).
 - Light and heavy armour mix freely: take the stronger piece in each slot (owner, 2026-11-27). Only clothes
   refuse to mix with armour.
+- Seal gear is worth levels: Seal of Sun counts as 15 levels above plain gear of its own degree, and each
+  +1 as about one more (`sro_facts`). A D1 Sun piece at +3 or +4 beats plain D3; plain gear passes a worn
+  Sun piece only about 16 levels on. Never buy plain armour for a slot that wears Sun: the hunt puts the
+  Sun piece back at once, and the gold is lost.
 - A new degree opens every few levels: when `sro_guide topic=gear` shows shop items you can now wear, it is
   time for a round of upgrades.
 

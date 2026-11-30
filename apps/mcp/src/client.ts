@@ -151,6 +151,9 @@ export class HeadlessClient {
 	readonly entities = new Map<number, EntityState>();
 	readonly hp = new Map<number, number>();
 	readonly dead = new Set<number>();
+	// Players whose party invitations are accepted at once (lower case;
+	// sro_party allow and invite, client-events.ts noteInvitation).
+	readonly partners = new Set<string>();
 	// Monsters that died while they were this character's selected target.
 	kills = 0;
 	// Their levels added up, over the kills whose level was known, and the

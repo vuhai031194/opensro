@@ -8,8 +8,9 @@ character drank from the mall's large bags, and the hunt walked to town for
 nothing (play, 2026-11-29; owner: sell what heals too little now, the pills
 likewise, and whatever is far too plentiful). A potion goes once it heals
 little of the pool and enough stronger drinks are held; a pill once enough
-much stronger ones are; arrows beyond ARROWS_KEEP. Elixirs, grains and the
-mall's bags are never sold.
+much stronger ones are; arrows beyond ARROWS_KEEP; elixirs beyond
+ELIXIRS_KEEP of each kind (owner, 2026-11-30). Grains and the mall's bags
+are never sold.
 
 ===========================================================================
 */
@@ -40,11 +41,13 @@ const PILLS_HELD = 150;
 // replaces a lower one.
 const GRADES_HELD = 20;
 export const ARROWS_KEEP = 5000;
+export const ELIXIRS_KEEP = 30;
 
 const POTION = /^ITEM_ETC_(HP|MP|ALL)_POTION_0([1-5])(_BASIC)?$/;
 const PILL = /^ITEM_ETC_CURE_ALL_0([1-5])$/;
 const GRADE = /^ITEM_ETC_CURE_RANDOM_0([1-4])$/;
 const ARROWS = /^ITEM_ETC_AMMO_/;
+const ELIXIR = /^ITEM_ETC_ARCHEMY_(UPPER_)?REINFORCE_RECIPE_/;
 
 export interface Surplus {
 	readonly item: InventoryItem;
@@ -104,10 +107,31 @@ export function surplusSupplies( c: HeadlessClient ): Surplus[] {
 		quantity: item.quantity
 	}) );
 	const ammo = AMMO_CODENAMES[equippedWeaponKind( inventory )];
-	const stacks = bag.filter( i => ARROWS.test( i.codename ?? "" ) && !!ammo?.test( i.codename! ) )
-		.sort( ( a, b ) => b.slot - a.slot );
-	let over = stacks.reduce( ( sum, i ) => sum + i.quantity, 0 ) - ARROWS_KEEP;
-	for ( const item of stacks ) {
+	out.push(
+		...beyond( bag.filter( i => ARROWS.test( i.codename ?? "" ) && !!ammo?.test( i.codename! ) ), ARROWS_KEEP )
+	);
+	// Elixirs beyond ELIXIRS_KEEP of each kind (owner, 2026-11-30: keep 30 a
+	// kind, sell the rest; the worn gear's +5 draws on them first,
+	// runtime-enhance.ts).
+	const kinds = new Map<string, InventoryItem[]>();
+	for ( const i of bag ) {
+		if ( ELIXIR.test( i.codename ?? "" ) ) kinds.set( i.codename!, [ ...(kinds.get( i.codename! ) ?? []), i ] );
+	}
+	for ( const stacks of kinds.values() ) out.push( ...beyond( stacks, ELIXIRS_KEEP ) );
+	return out;
+}
+
+/*
+================
+beyond
+
+The part of stacks past the first keep, from the last bag slot back.
+================
+*/
+function beyond( stacks: readonly InventoryItem[], keep: number ): Surplus[] {
+	const out: Surplus[] = [];
+	let over = stacks.reduce( ( sum, i ) => sum + i.quantity, 0 ) - keep;
+	for ( const item of [ ...stacks ].sort( ( a, b ) => b.slot - a.slot ) ) {
 		const quantity = Math.min( item.quantity, over );
 		if ( quantity <= 0 ) break;
 		over -= quantity;

@@ -37,7 +37,9 @@ export interface Stride {
 strideToward
 
 The planned route to the first stride toward goal that has one; undefined
-when none has, or when until (epoch ms) has passed.
+when none has, when until (epoch ms) has passed, or once stop says so
+between searches: a character searched strides for a minute and a half
+while a giant struck it (playtest, 2026-11-30).
 ================
 */
 export async function strideToward(
@@ -45,14 +47,15 @@ export async function strideToward(
 	from: NavPose,
 	at: WorldPoint,
 	goal: { x: number; y: number; },
-	until = Infinity
+	until = Infinity,
+	stop?: () => boolean
 ): Promise<Stride | undefined> {
 	const left = Math.hypot( goal.x - at.x, goal.y - at.y );
 	const heading = Math.atan2( goal.y - at.y, goal.x - at.x );
 	for ( const { length, turns } of STRIDES ) {
 		if ( left <= length ) continue;
 		for ( const turn of turns ) {
-			if ( Date.now() > until ) return undefined;
+			if ( Date.now() > until || stop?.() ) return undefined;
 			const angle = heading + turn * Math.PI / 180;
 			const end = { x: at.x + length * Math.cos( angle ), y: at.y + length * Math.sin( angle ), dungeon: false };
 			if ( left - Math.hypot( goal.x - end.x, goal.y - end.y ) < STRIDE_GAIN ) continue;

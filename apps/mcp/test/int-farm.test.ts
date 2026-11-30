@@ -47,6 +47,18 @@ test("A capped window leaves a field above its ceiling and one far under it", ()
 	assert.equal( Object.is( intWindow( 0 ).above, 0 ), true );
 });
 
+test("A full-INT character never farms more than 6 levels under itself", () => {
+	// Playtest, 2026-11-30: a level-38 character went down to level 27, a tenth of the EXP a kill.
+	assert.equal( intWindow( 0 ).below, 4 );
+	assert.equal( intWindow( 2 ).below, 6 );
+	assert.equal( intWindow( 6 ).below, 6 );
+	const farm = newIntFarm();
+	for ( let round = 1; round <= 5; round++ ) {
+		judgeKills( farm, kills( 12 * round, 38 - farm.step, 2 ), 12 * round, 38 );
+	}
+	assert.equal( farm.step, 6 );
+});
+
 test("Every saved build fights giants; only one with STR holds on longer", () => {
 	const build = ( stats: string ) => ({ stats }) as unknown as SavedBuild;
 	assert.equal( fightsGiants( build( "int" ) ), true );

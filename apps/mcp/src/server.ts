@@ -69,6 +69,7 @@ import { registerUniqueTools } from "./tools-uniques";
 import { registerUpdateTools, withUpdateNotice } from "./tools-update";
 import { askPlayer, cleanNotes, fetchText, KitUpdater, launchInstaller } from "./update";
 import { startWatch, stopWatch } from "./watch";
+import { inTown, recallToTown } from "./actions";
 
 const DEFAULT_WATCH_PORT = 7788;
 const DEFAULT_ORIGIN = "http://127.0.0.1:5180";
@@ -123,6 +124,9 @@ const nav = routeService();
 // and the hunt's walks must not wait behind that. Its process starts at the
 // first check and ends after SCOUT_IDLE_MS without one.
 const SCOUT_IDLE_MS = 90000;
+// The stop file is looked for this often; the way to town gets this long.
+const STOP_POLL_MS = 2000;
+const STOP_RECALL_MS = 25000;
 const scout = routeService( SCOUT_IDLE_MS );
 const walks = new Walks( scout, path.join( DATA_DIR, "walks.json" ) );
 console.error( `[sro-mcp] routes: ${nav.available() ? "sro-navquery ready" : "sro-navquery missing, walking blind"}` );
@@ -334,6 +338,25 @@ async function main() {
 	process.on( "SIGINT", shutdown );
 	process.on( "SIGTERM", shutdown );
 	process.stdin.on( "close", shutdown );
+	// A harness's stop file (SRO_STOP_FILE): the hunt stops, a return scroll
+	// takes the character to town, then the logout. A kill with /F cannot be
+	// caught: four characters stood in the field through two server restarts
+	// and came back dead (playtest, 2026-11-30).
+	const stopFile = env.SRO_STOP_FILE;
+	if ( stopFile ) {
+		const poll = setInterval( () => {
+			if ( !existsSync( stopFile ) ) return;
+			clearInterval( poll );
+			console.error( "[sro-mcp] stop file seen: back to town, then logging out" );
+			const c = ctx.session.client;
+			ctx.session.runtime?.stop();
+			const town = c?.inWorld() && !inTown( c ) ?
+				recallToTown( c ).catch( () => false ) :
+				Promise.resolve( true );
+			void Promise.race( [ town, new Promise( done => setTimeout( done, STOP_RECALL_MS ) ) ] ).then( shutdown );
+		}, STOP_POLL_MS );
+		poll.unref();
+	}
 	// A background step that fails without a handler must not end the MCP
 	// (Node exits on an unhandled rejection): the model would lose the
 	// character mid-play with only "Connection closed" to go on.

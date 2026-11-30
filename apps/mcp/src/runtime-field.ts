@@ -22,6 +22,7 @@ import { distance, fromWorld, type WorldPoint } from "./geo";
 import { autoQuests, questHunt, questMayMove } from "./quest-duty";
 import { walkTo } from "./nav";
 import { recordSpot, SPOT_MONSTERS_BELOW, spotRate, spotsFor, spotText } from "./spots";
+import { noteTrouble, seatHunt } from "./runtime-escape";
 import { TICK_MS, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
 import type { HuntPlan } from "./runtime";
 import type { HuntState, FarmCounters, AreaSample } from "./runtime-shared";
@@ -411,6 +412,8 @@ Between fights, every AREA_CHECK_MS: leave an outgrown area (leaveArea).
 */
 export function areaTick( this: Runtime, h: HuntState, now: number, level: number ) {
 	if ( h.returnTo || this.task || this.questing || this.held() ) return;
+	// Still here: the others' area choice keeps seeing this field as held.
+	seatHunt( this, h.plan.center, h.plan.radius );
 	// A few levels since the last check do not wait for the clock.
 	const levelled = this.areaCheckedLevel > 0 && level - this.areaCheckedLevel >= LEVELS_PER_MOVE;
 	if ( now < this.areaCheckAt && !levelled ) return;
@@ -608,7 +611,11 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 			supply: placePoints( "Herbalist" ),
 			...this.areaCaution(),
 			window,
-			maxWalk
+			maxWalk,
+			// Outgrown, the next field must hold stronger monsters: a level-38
+			// INT character left level 33 for 27, a tenth of the EXP a kill
+			// (playtest, 2026-11-30).
+			better: thin || tooHigh ? undefined : mean
 		}, walks );
 		// The search takes a while: the hunt it was for may be gone.
 		if ( this.hunt !== h || this.task || this.held() ) return;
@@ -844,9 +851,12 @@ export function shiftCentre( this: Runtime, h: HuntState, why: string ) {
 		x: h.plan.center.x + Math.cos( turn ) * step,
 		y: h.plan.center.y + Math.sin( turn ) * step
 	};
+	const pinned = !!h.plan.stay || h.plan.targets.length > 0;
 	this.client.note(
 		"hunt",
-		`${why[0]!.toUpperCase()}${why.slice( 1 )}: the area is pinned, so its centre moves to ${fmtPoint( center )}`
+		`${why[0]!.toUpperCase()}${why.slice( 1 )}: ${pinned ? "the area is pinned, so " : ""}its centre moves to ${
+			fmtPoint( center )
+		}`
 	);
 	this.startHunt( { ...h.plan, center } );
 }
@@ -883,10 +893,11 @@ leaveStuckArea
 
 A patrol frozen twice at one centre: the area walls the character in.
 Move the hunt to another area a walk reaches, away from every centre that
-stuck since the start. The hunt stops, for the model to choose a centre,
-only when the plan pins the area (stay, targets), the level is unknown or
-no area is found: a stopped hunt left the character idle for four hours
-(play, 2026-11-28).
+stuck since the start. A pinned plan (stay, targets), an unknown level or
+no area found moves the centre within the area instead (shiftCentre): a
+stopped hunt left the character idle for four hours (play, 2026-11-28),
+and two archers stopped this way within two minutes, waiting for the
+model (playtest, 2026-11-30).
 ================
 */
 export async function leaveStuckArea( this: Runtime, h: HuntState ): Promise<void> {
@@ -895,10 +906,9 @@ export async function leaveStuckArea( this: Runtime, h: HuntState ): Promise<voi
 	const stop = () =>
 		this.stopHunt( `${stuck}: choose another centre on open ground (sro_guide topic=hunt), then sro_hunt_start` );
 	const level = this.client.gameplay?.progression?.level;
-	if ( h.plan.stay || h.plan.targets.length ) return this.shiftCentre( h, stuck );
-	if ( !level ) return stop();
+	if ( h.plan.stay || h.plan.targets.length || !level ) return this.shiftCentre( h, stuck );
 	this.unsticking = h;
-	this.stuckCentres.push( centre );
+	noteTrouble( this, centre, "stuck" );
 	try {
 		const atlas = await loadAtlas( this.client );
 		const origin = walkOrigin( this.client, this.home );
@@ -912,7 +922,7 @@ export async function leaveStuckArea( this: Runtime, h: HuntState ): Promise<voi
 		}, this.journeys.lengthFor( () => traveller( this.client ) ) );
 		// The search takes a while: the hunt it was for may be gone.
 		if ( this.hunt !== h || this.task || this.held() ) return;
-		if ( !found ) return stop();
+		if ( !found ) return this.shiftCentre( h, `${stuck} and no other area is found` );
 		const { area } = found;
 		this.areaMovedAt = Date.now();
 		this.client.note(

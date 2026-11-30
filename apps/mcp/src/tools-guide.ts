@@ -35,6 +35,7 @@ import {
 	type StatStyle
 } from "./guide";
 import { levelEconomy, masteryName, masterySearch, nameForRef, nameForSkill, text, zoneName } from "./names";
+import { sharedTrouble } from "./runtime-escape";
 import { gearGuide } from "./tools-gear";
 import type { QuestCatalog } from "./quests";
 import { questGuide } from "./tools-quest";
@@ -43,6 +44,8 @@ const ATLAS_FETCH_TIMEOUT_MS = 15000;
 // Areas farther than this are another region's business: travel (a teleport
 // or a town of that region) comes first.
 const DEFAULT_MAX_DISTANCE = 3000;
+// A failure this far past an area's radius still counts against it.
+const FAILED_NEAR = 30;
 // The areas ranked before the walks to them are asked (areas.ts), and how
 // long one guide call waits for those answers: a tool answers within 50 s.
 const GUIDE_CANDIDATES = 12;
@@ -144,7 +147,9 @@ async function huntGuide(
 	// The town last stood in, where walks to areas start (runtime).
 	home: WorldPoint | undefined,
 	// The monster levels the character's gear allows (farm.ts).
-	windowFor: ( level: number ) => FarmWindow
+	windowFor: ( level: number ) => FarmWindow,
+	// Where walks, patrols and fights failed this session: areas there go last.
+	failed: readonly WorldPoint[] = []
 ): Promise<string> {
 	const here = c.localPosition();
 	const level = a.level ?? c.gameplay?.progression?.level ?? c.localEntity()?.level;
@@ -185,23 +190,32 @@ async function huntGuide(
 	// Only areas a walk reaches (a ferry or gate on the way) are offered,
 	// ranked by that walk.
 	const journeys = ctx.walks ? new Journeys( ctx.walks ) : undefined;
-	const reach = a.check_routes && journeys ?
-		await reachableAreas( sorted, origin, journeys.lengthFor( () => traveller( c ) ), {
+	const reachFrom = ( start: WorldPoint ) =>
+		reachableAreas( sorted, start, journeys!.lengthFor( () => traveller( c ) ), {
 			want: a.limit,
 			budgetMs: GUIDE_ROUTE_MS
-		} ) :
-		undefined;
+		} );
+	let reach = a.check_routes && journeys ? await reachFrom( origin ) : undefined;
+	// Nothing a walk reaches from the town last stood in: from here, then.
+	// A character in the field was told no area at all, all of them
+	// measured from a town it was not in (playtest, 2026-11-30).
+	if ( reach && !reach.reached.length && here && distance( here.point, origin ) > 1 ) {
+		const fromHere = await reachFrom( here.point );
+		if ( fromHere.reached.length ) reach = fromHere;
+	}
 	const walkOf = new Map( (reach?.reached ?? []).map( r => [ r.area, r.walk ] ) );
 	const walked = ( area: HuntArea ) => {
 		const walk = walkOf.get( area );
 		return (walk === undefined ? area.score : walkScore( area, walk )) * open( area );
 	};
-	const areas = (reach ?
+	const failedAt = ( area: HuntArea ) => failed.some( p => distance( p, area.center ) <= area.radius + FAILED_NEAR );
+	const offered = reach ?
 		[
 			...[ ...walkOf.keys() ].sort( ( x, y ) => walked( y ) - walked( x ) ),
 			...sorted.filter( x => reach.unchecked.includes( x ) )
 		] :
-		sorted).slice( 0, a.limit );
+		sorted;
+	const areas = [ ...offered.filter( x => !failedAt( x ) ), ...offered.filter( failedAt ) ].slice( 0, a.limit );
 	const unreached = reach?.unreached.length ?
 		`Left out, out of reach even by ferry or gate: ${
 			reach.unreached.map( x => fmtPoint( x.center ) ).join( ", " )
@@ -254,7 +268,7 @@ async function huntGuide(
 						Math.round( (walls.get( area ) ?? 0) * 100 )
 					}% of its spawn points are behind walls or ledges from the centre` :
 					""
-			}.`,
+			}${failedAt( area ) ? "; a walk, patrol or fight there failed this session" : ""}.`,
 			`   sro_hunt_start center_x=${Math.round( area.center.x )} center_y=${
 				Math.round( area.center.y )
 			} radius=${area.radius}${petLoots ? " loot=false" : ""}`
@@ -341,10 +355,16 @@ function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 		return lines.join( "\n" );
 	}
 	const def = buildByKey( build.key );
+	// The saved stats, not the preset's: a Force build saved 1:1 read "pure INT"
+	// (playtest, 2026-11-30).
+	const style = build.stats === "hybrid" ? "hybrid" : `pure ${build.stats.toUpperCase()}`;
 	lines.push(
-		`Build: ${def?.name ?? `custom (${build.masteries.map( masteryName ).join( " > " )}, ${build.stats})`}.${
-			build.stats === "hybrid" ? ` STR : INT ${(build.ratio ?? [ 1, 1 ]).join( " : " )}.` : ""
-		}${build.shopGear === false ? " Shop gear buying is off." : ""}`,
+		`Build: ${
+			def?.name.replace( /pure (STR|INT)/, style ) ??
+				`custom (${build.masteries.map( masteryName ).join( " > " )}, ${build.stats})`
+		}.${build.stats === "hybrid" ? ` STR : INT ${(build.ratio ?? [ 1, 1 ]).join( " : " )}.` : ""}${
+			build.shopGear === false ? " Shop gear buying is off." : ""
+		}`,
 		`Level ${p?.level ?? "?"}, SP ${p?.skillPoints ?? 0}, stat points ${p?.statPoints ?? 0}. Masteries: ${
 			build.masteries.map( id => `${masteryName( id )} ${p?.masteries.find( m => m.id === id )?.level ?? 0}` )
 				.join(
@@ -524,7 +544,12 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 		} ) => {
 			const { c, rt } = requireWorld( ctx );
 			if ( a.topic === "hunt" ) {
-				return ok( await huntGuide( ctx, c, a, rt.home, level => rt.farmWindowNow( level ) ) );
+				return ok(
+					await huntGuide( ctx, c, a, rt.home, level => rt.farmWindowNow( level ), [
+						...rt.stuckCentres,
+						...sharedTrouble( rt ).map( s => ({ x: s.x, y: s.y, dungeon: false }) )
+					] )
+				);
 			}
 			if ( a.topic === "skills" ) return ok( skillsGuide( c ) );
 			if ( a.topic === "gear" ) return ok( gearGuide( c, savedBuild( ctx.store, rt.character ) ) );

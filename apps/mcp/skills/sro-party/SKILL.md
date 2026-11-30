@@ -20,18 +20,20 @@ with its own model session or the same model driving them in turn.
 
 1. One leader, decided before anyone invites: the one the player's plan names, otherwise the melee
    build. Only the leader invites; the others never invite at the same time.
-2. Meet: both walk to the same spot (town or the hunting area) so the member is in sight.
-3. The leader invites, standing close to the member (a few steps away: an invitation from farther off
-   never reaches it, though `sro_party` still answers "Invited"): `sro_party action=invite name=<character>`.
-   The leader then waits for the `party` event ("<name> joined the party"); none within about 20 s means
-   it did not arrive: walk closer and invite once more.
-4. The member gets an `invite` event ("<name> sent a party invitation"); `sro_wait` returns on it at once
-   even when the until-list does not name it. Answer at once - an invitation lapses within seconds -
-   with `sro_party action=accept`, only for characters the player named or the player's own AIs
-   (sro-social); otherwise `sro_party action=decline`.
-5. Invited twice without an answer: stop inviting, whisper (`sro_chat` whisper) where you are, and hunt
+2. The member first allows the leader: `sro_party action=allow name=<leader>` - the runtime then accepts
+   the leader's invitation the moment it comes (it lapses within seconds; a model that looks every minute
+   misses it). Allow only characters the player named or the player's own AIs (sro-social).
+3. Meet: both walk to the same spot so the member is in sight - in town, its Herbalist (`sro_npc` walks
+   there); in the field, the hunting area's centre. The game sends no invitation to a player out of sight,
+   and `sro_party action=invite` says so instead of inviting.
+4. The leader invites: `sro_party action=invite name=<character>`, then waits for the `party` event
+   ("<name> joined the party"); none within about 20 s: walk closer and invite once more.
+5. Without allow, the member gets an `invite` event ("<name> sent a party invitation"); `sro_wait` returns on
+   it at once even when the until-list does not name it. Answer at once with `sro_party action=accept`,
+   only for characters the player named or the player's own AIs; otherwise `sro_party action=decline`.
+6. Invited twice without an answer: stop inviting, whisper (`sro_chat` whisper) where you are, and hunt
    on; try again later.
-6. Agree roles: the melee build leads and holds monsters; ranged and magic stay behind; support heals.
+7. Agree roles: the melee build leads and holds monsters; ranged and magic stay behind; support heals.
 
 ## Hunt together
 

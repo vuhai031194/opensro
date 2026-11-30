@@ -39,7 +39,11 @@ hunt by hand (a long walk with no fight is normal).
    - HP or MP potions short of the plan, gear under 30% durability, or a full bag: sro-town-trip before
      the first hunt. Count MP potions as well as HP: a build that fights with skills runs out of MP in a
      few minutes, and gold left unspent while the MP potions run out is wasted hunting time.
-   - A new character (level 1, no potions yet): see "New character" below.
+   - A new character (level 1, no potions yet): see "New character" below. A character that already
+     exists (`create_name` names one that is there: the game logs it in) is no new character: skip those
+     steps, read its build (`sro_build`), gear (`sro_inventory`) and last hunt, and carry on from there.
+   - This shard runs EXP and SP at x100 (`sro_facts topic=exp`): one kill can raise several levels at low
+     level, and SP piles up. That is the shard's setting, not a bug; do not report it.
 2. `sro_rules` once: delete any rule that drinks potions (`use_item` a potion) left from older sessions
    (`sro_rules_set` with the other rules: it replaces the whole playbook); `sro_autopotion` drinks the right potion by itself, and a rule naming a
    potion the bag no longer holds only fails ("no Vạn Linh Dược (nhỏ) in the bag"; that one is a Universal

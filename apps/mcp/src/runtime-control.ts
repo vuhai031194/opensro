@@ -13,8 +13,10 @@ opponent that is striking the character they are cast to hold it off.
 */
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import type { SkillMetadata } from "@/engine/foundation/gameplay/skill-catalog";
+import { potionSlot } from "./actions";
 import type { TrackedEntity } from "./client";
 import { skillGearFits } from "./gear";
+import { savedBuild } from "./growth";
 import { type ControlKind, controlSkillKind } from "./names";
 import type { HuntState } from "./runtime-shared";
 import type { HuntPlan, Runtime } from "./runtime";
@@ -40,6 +42,127 @@ const HELD_BITS = 0x4003;
 const CONTROL_AGAIN_MS = 8000;
 // The strongest hold first.
 const CONTROL_ORDER: Record<ControlKind, number> = { freeze: 0, stun: 1, slow: 2 };
+// Heals, cures and resurrections cast at a target are no attacks: a Force
+// hunt cast its resurrection at monsters, refused each time (playtest,
+// 2026-11-30). The self heal is the heal reflex's (runtime-heal.ts).
+export const SUPPORT_LINE = /_(SELFHEAL|HEAL|CURE|CUREAREA|RESURRECTION)_/;
+// A learned self heal answers HP under SELF_HEAL_PCT, before the potions:
+// a Force character fell to 10% on potions alone, its heal never cast
+// (playtest, 2026-11-30).
+const SELF_HEAL_LINE = /_SELFHEAL_/;
+const SELF_HEAL_PCT = 60;
+// A full-INT character takes no new target under REST_FROM_PCT HP: it rests
+// to REST_TO_PCT first (the potions drink meanwhile), REST_MOST_MS at most,
+// and fights back whatever strikes it.
+const REST_FROM_PCT = 50;
+const REST_TO_PCT = 75;
+const REST_MOST_MS = 60000;
+const restingSince = new WeakMap<Runtime, number>();
+
+/*
+================
+restBeforeNext
+
+True while a full-INT character, with no target, rests for HP before the
+next one. One took a new target at 25% HP on arrival and died in a second
+(playtest, 2026-11-30; owner: INT dies easily, survival first).
+================
+*/
+export function restBeforeNext( rt: Runtime, h: HuntState, now: number ): boolean {
+	const me = rt.client.localVitals();
+	const pct = me?.maxHp ? ((me.hp ?? me.maxHp) / me.maxHp) * 100 : 100;
+	const since = restingSince.get( rt );
+	const resting = since !== undefined ? pct < REST_TO_PCT && now - since < REST_MOST_MS : pct < REST_FROM_PCT;
+	if (
+		!resting || h.target || rt.underAttack() ||
+		savedBuild( rt.deps.store, rt.deps.character )?.stats !== "int"
+	) {
+		restingSince.delete( rt );
+		return false;
+	}
+	if ( since === undefined ) {
+		restingSince.set( rt, now );
+		rt.client.note( "hunt", `HP at ${Math.round( pct )}%: resting to ${REST_TO_PCT}% before the next target` );
+	}
+	return true;
+}
+
+// A skill the client lists as learned but the server refused as not
+// learned (a level raised a moment ago) waits FRESH_HOLD_MS, and is benched
+// only on the FRESH_TRIES-th refusal in a row.
+const FRESH_HOLD_MS = 3000;
+const FRESH_TRIES = 3;
+const freshRefusals = new WeakMap<Runtime, Map<number, number>>();
+
+/*
+================
+holdFreshSkill
+
+True when a "not learned" refusal only means the server has not caught up
+with a level just learned: the skill is held a moment instead of benched.
+Benched until the learned skills changed, a new level of the best attack
+stayed out of the rotation, since the client already counted it learned
+(playtest, 2026-11-30).
+================
+*/
+export function holdFreshSkill( rt: Runtime, id: number, now: number ): boolean {
+	const counts = freshRefusals.get( rt ) ?? new Map<number, number>();
+	freshRefusals.set( rt, counts );
+	const tries = (counts.get( id ) ?? 0) + 1;
+	if ( !rt.client.gameplay?.skills?.includes( id ) || tries >= FRESH_TRIES ) {
+		counts.delete( id );
+		return false;
+	}
+	counts.set( id, tries );
+	rt.pressHeldUntil.set( id, Math.max( rt.pressHeldUntil.get( id ) ?? 0, now + FRESH_HOLD_MS ) );
+	return true;
+}
+
+/*
+================
+selfHealTick
+
+Cast the strongest learned self heal that is ready when HP is low. True
+when it pressed.
+================
+*/
+export function selfHealTick( rt: Runtime ): boolean {
+	const c = rt.client, me = c.localVitals();
+	if ( !me?.maxHp || me.hp === undefined || me.hp * 100 >= me.maxHp * SELF_HEAL_PCT ) return false;
+	const g = c.gameplay, learned = new Set( g?.skills ?? [] );
+	const heals = (g?.skillCatalog ?? [])
+		.filter( s => learned.has( s.id ) && !s.passive && SELF_HEAL_LINE.test( s.name ) )
+		.sort( ( a, b ) => b.level - a.level )
+		.map( s => rt.currentSkill( s.id ) );
+	if ( !heals.length ) return false;
+	const ready = rt.readySkill( [ ...new Set( heals ) ] );
+	if ( ready === undefined ) return false;
+	rt.pressSkill( ready );
+	// Said now and then, so a run shows the heal worked or not.
+	const now = Date.now();
+	if ( now - (healSaidAt.get( rt ) ?? 0) >= HEAL_NOTE_GAP_MS ) {
+		healSaidAt.set( rt, now );
+		rt.client.note( "hunt", `Self heal at ${Math.round( me.hp * 100 / me.maxHp )}% HP` );
+	}
+	return true;
+}
+
+const HEAL_NOTE_GAP_MS = 30000;
+const healSaidAt = new WeakMap<Runtime, number>();
+
+/*
+================
+drinkForMp
+
+A cast refused for want of MP: an MP drink at once, whatever the
+auto-potion's line. A skill fighter stood refused with 3,000 MP potions in
+the bag, its line at 30% (playtest, 2026-11-30). True when it drank.
+================
+*/
+export function drinkForMp( rt: Runtime ): boolean {
+	const slot = potionSlot( rt.client, "mp", false, s => rt.coolingItem( s ) );
+	return slot !== undefined && rt.useItem( slot, false );
+}
 
 /*
 ================
@@ -87,7 +210,7 @@ export function attackSkills( this: Runtime, plan: HuntPlan ): readonly number[]
 	// skills belongs in the plan's buffs (a second imbue is refused).
 	const fits = ( id: number ) => {
 		const row = catalog.find( s => s.id === id );
-		if ( row && (!row.targetRequired || row.targetSelf) ) return false;
+		if ( row && (!row.targetRequired || row.targetSelf || SUPPORT_LINE.test( row.name )) ) return false;
 		return wornGearCasts( row, g?.inventory ?? [] );
 	};
 	const known = new Set( learned );
@@ -96,7 +219,7 @@ export function attackSkills( this: Runtime, plan: HuntPlan ): readonly number[]
 		catalog
 			.filter( s =>
 				known.has( s.id ) && s.trainable && !s.passive && s.targetRequired && !s.targetSelf &&
-				!s.groundTarget
+				!s.groundTarget && !SUPPORT_LINE.test( s.name )
 			)
 			.sort( ( a, b ) => b.level - a.level )
 			.map( s => s.id );

@@ -34,7 +34,7 @@ export function registerAlchemyTools( ctx: Ctx ) {
 			inputSchema: {
 				player_asked: z.boolean().default( false ),
 				auto_when_full: z.boolean().optional().describe(
-					"Instead of enhancing now: allow (true) or forbid (false) the runtime to use stored elixirs on the worn gear, up to +5, when the storage runs short of room or elixirs pile up"
+					"Instead of enhancing now: allow (true, the default by the owner's rule) or forbid (false) the runtime to use stored and carried elixirs on the worn gear, up to +5, on town trips"
 				),
 				item: z.union( [ z.number().int(), z.string() ] ).optional().describe(
 					"bag slot or part of the item's name"
@@ -63,7 +63,7 @@ export function registerAlchemyTools( ctx: Ctx ) {
 				rt.save();
 				return ok(
 					a.auto_when_full ?
-						"Allowed: when the storage runs short of room or elixirs pile up, they enhance the worn gear up to +5." :
+						"Allowed: on town trips, stored and carried elixirs enhance the worn gear up to +5." :
 						"Off: stored elixirs are left alone."
 				);
 			}

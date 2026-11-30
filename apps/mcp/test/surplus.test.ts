@@ -65,6 +65,16 @@ test("arrows beyond five thousand are surplus, from the later stacks", () => {
 	] );
 });
 
+test("elixirs beyond thirty of each kind are surplus, from the later stacks", () => {
+	// Owner, 2026-11-30: keep 30 a kind, sell the rest.
+	const bag = [
+		row( 13, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_B", 20 ),
+		row( 14, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_ARMOR_B", 25 ),
+		row( 15, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_B", 25 )
+	];
+	assert.deepEqual( surplusSupplies( client( bag ) ).map( x => [ x.item.slot, x.quantity ] ), [ [ 15, 15 ] ] );
+});
+
 test("seal gear under the worn degree is sold, gear for later is stored", () => {
 	const codenames = [
 		"ITEM_CH_BOW_04_C_RARE",

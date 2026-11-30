@@ -80,3 +80,29 @@ test("A notice repeated at once is told once; the pet's full-bag refusal is mark
 		mock.timers.reset();
 	}
 });
+
+test("A partner's party invitation is accepted at once; anyone else's is told", () => {
+	// Playtest, 2026-11-30: two AIs asked to party never did, each model looking every minute.
+	const c = Object.create( HeadlessClient.prototype ) as HeadlessClient;
+	const told: string[] = [], sent: object[] = [];
+	Object.assign( c, {
+		inviterName,
+		partners: new Set( [ "ai_swdstr" ] ),
+		entities: new Map( [
+			[ 5, { gid: 5, kind: "player", name: "AI_SwdStr" } ],
+			[ 6, { gid: 6, kind: "player", name: "Stranger" } ]
+		] ),
+		note: ( kind: string, words: string ) => told.push( `${kind}:${words}` ),
+		command: ( command: object ) => sent.push( command )
+	} );
+	const invite = ( gid: number ) =>
+		noteInvitation.call( c, { social: {} } as unknown as GameplayState, {
+			social: { invitation: { type: 2, gid } }
+		} as unknown as GameplayState );
+	invite( 5 );
+	assert.deepEqual( sent, [ { kind: "social-consent", accept: true } ] );
+	assert.ok( told.some( t => /^party:Accepted AI_SwdStr's party invitation/.test( t ) ) );
+	invite( 6 );
+	assert.equal( sent.length, 1, "a stranger's invitation is the model's to answer" );
+	assert.ok( told.some( t => /^invite:Stranger sent a party invitation/.test( t ) ) );
+});

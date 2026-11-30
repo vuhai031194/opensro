@@ -191,10 +191,26 @@ export function noteInvitation( this: HeadlessClient, before: GameplayState | nu
 	if ( now && (now.type !== was?.type || now.gid !== was?.gid) ) {
 		const who = this.inviterName( now.gid );
 		const what = INVITATION_KINDS[now.type] ?? `invitation (type ${now.type})`;
-		const answer = now.type === 2 || now.type === 3 ?
-			"answer with sro_party accept or decline" :
-			"decline it with sro_party decline unless the player asked for it";
-		this.note( "invite", `${who} sent a ${what}: ${answer}` );
+		const party = now.type === 2 || now.type === 3;
+		// A partner's party invitation is taken at once: it lapses in seconds,
+		// and two AIs asked to party never did, each model looking every
+		// minute (playtest, 2026-11-30).
+		let taken = false;
+		if ( party && this.partners?.has( who.toLowerCase() ) ) {
+			try {
+				this.command( { kind: "social-consent", accept: true } );
+				taken = true;
+				this.note( "party", `Accepted ${who}'s party invitation (a partner, sro_party allow)` );
+			} catch {
+				// The player holds the controls: the invitation is theirs.
+			}
+		}
+		if ( !taken ) {
+			const answer = party ?
+				"answer with sro_party accept or decline" :
+				"decline it with sro_party decline unless the player asked for it";
+			this.note( "invite", `${who} sent a ${what}: ${answer}` );
+		}
 	}
 	// The party as it changes: who joined, who left (the inviter heard
 	// nothing when its invitation was taken; playtest, 2026-11-27).

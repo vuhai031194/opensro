@@ -20,6 +20,7 @@ import { chatChannelName, type HeadlessClient } from "./client";
 import { fail, guard, ok, requireAlive, requireWorld, statusText, type Ctx } from "./context";
 import { distance } from "./geo";
 import { masteryCap } from "./guide";
+import { RIDING } from "./mount";
 import { savedBuild } from "./growth";
 import {
 	itemSearch,
@@ -251,6 +252,16 @@ export function registerActionTools( ctx: Ctx ) {
 					itemSearch( i.codename ).includes( wanted )
 				);
 			if ( !item ) return fail( "No such item in the bag." );
+			// A mount is spent by its summon and gone with its dismount, and the
+			// AI's walks and fights do not ride yet (mount.ts): one was used for
+			// nothing (playtest, 2026-11-30).
+			if ( !RIDING && /^ITEM_(?:EVENT_)?COS_C_/.test( item.codename ?? "" ) ) {
+				return fail(
+					`${
+						nameForCodename( item.codename )
+					} is a riding mount: the AI cannot ride yet (its walks and fights stay on foot), and the mount is spent once summoned. Keep it in the bag.`
+				);
+			}
 			c.command( { kind: "item-use", slot: item.slot } );
 			return ok( `Using ${nameForCodename( item.codename )} (slot ${item.slot}).` );
 		} )

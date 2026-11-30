@@ -25,6 +25,7 @@ import {
 	SUPPLY_TRIP_MAX,
 	SUPPLY_TRIP_ROUNDS,
 	AMMUNITION,
+	AMMO_LOW,
 	AMMO_SLOT,
 	SUPPLY_KEEP_GOLD
 } from "./runtime-shared";
@@ -886,11 +887,14 @@ export function reloadTick( this: Runtime, now: number ): boolean {
 	// fewer than the skill shoots) with some still loaded: top the socket
 	// up from the bag at once, else shoot what is left first.
 	const short = now - this.ammoShortAt < AMMO_SHORT_MS;
-	if ( ready && !short ) return false;
+	const stack = inventory
+		.filter( i => i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && ammo.codename.test( i.codename ?? "" ) )
+		.sort( ( a, b ) => b.quantity - a.quantity )[0];
+	// Running low with a bigger stack in the bag: topped up between shots, not
+	// when empty (a smaller one would only trade places with it).
+	const low = ready && loaded.quantity < AMMO_LOW && !!stack && stack.quantity > loaded.quantity;
+	if ( ready && !short && !low ) return false;
 	if ( g.inventoryPending ) return true;
-	const stack = inventory.find( i =>
-		i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && ammo.codename.test( i.codename ?? "" )
-	);
 	if ( ready && !stack ) {
 		this.ammoShortAt = 0;
 		return false;
@@ -949,7 +953,7 @@ export function drinkPotions( this: Runtime ) {
 	// (play, 2026-11-29). The pill goes first (cureTick), the potion after.
 	const zombie = zombied( this.client );
 	if ( !zombie && hpPct < rule.hpBelow && now - this.lastHpPotionAt > POTION_GAP_MS ) {
-		const slot = potionSlot( this.client, "hp" );
+		const slot = potionSlot( this.client, "hp", false, s => this.coolingItem( s ) );
 		if ( slot !== undefined ) {
 			if ( !this.coolingItem( slot ) ) {
 				this.useItem( slot, false );
@@ -974,7 +978,7 @@ export function drinkPotions( this: Runtime ) {
 	if ( me.maxMp ) {
 		const mpPct = ((me.mp ?? me.maxMp) / me.maxMp) * 100;
 		if ( mpPct < rule.mpBelow && now - this.lastMpPotionAt > POTION_GAP_MS ) {
-			const slot = potionSlot( this.client, "mp", zombie );
+			const slot = potionSlot( this.client, "mp", zombie, s => this.coolingItem( s ) );
 			if ( slot !== undefined && !this.coolingItem( slot ) ) {
 				this.useItem( slot, false );
 				this.lastMpPotionAt = now;

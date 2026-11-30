@@ -16,8 +16,9 @@ import { potionCount, potionSlot } from "./actions";
 import type { HeadlessClient } from "./client";
 import type { Copilot } from "./copilot";
 import type { KeyPlay } from "./key-play";
+import { rideText } from "./mount";
 import type { WorldPoint } from "./geo";
-import { experienceToLevel, zoneName } from "./names";
+import { experienceToLevel, nameForSkill, zoneName } from "./names";
 import type { Walks } from "./areas";
 import type { NavQuery } from "./nav";
 import type { ChatGuard } from "./policy";
@@ -196,7 +197,7 @@ export function statusText( c: HeadlessClient, rt: Runtime ): string {
 		here ?
 			`Position ${fmtPoint( here.point )} ${zoneName( here.regionId ) ?? ""} [region ${here.regionId}]${
 				g?.moving ? " (moving)" : ""
-			}` :
+			}${rideText( c ) ? ` | ${rideText( c )}` : ""}` :
 			"Position unknown",
 		`Target: ${
 			target ?
@@ -212,6 +213,17 @@ export function statusText( c: HeadlessClient, rt: Runtime ): string {
 	];
 	const ammo = rt.ammoStatus();
 	if ( ammo ) lines.push( ammo );
+	// The buffs running now: whether the hunt keeps one up was not to be seen
+	// (playtest, 2026-11-30: a sword-and-shield build's Fire Shield).
+	const catalog = c.gameplay?.skillCatalog ?? [];
+	const up = [
+		...new Set(
+			(c.gameplay?.buffSlots ?? []).filter( s => s.state === "active" ).map( s =>
+				nameForSkill( catalog.find( r => r.id === s.effect.skill )?.name ) || `skill ${s.effect.skill}`
+			)
+		)
+	];
+	lines.push( `Buffs up: ${up.length ? up.join( ", " ) : "none"}` );
 	lines.push( rt.premiumStatus() );
 	// The farm spots this character proved at about its level (spots.ts).
 	const spots = typeof p?.level === "number" ? rt.farmSpots( p.level ) : [];

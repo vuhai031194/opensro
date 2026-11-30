@@ -73,6 +73,9 @@ const UNREACHED_MS = 5 * 60000;
 // not reached this many times.
 const UNREACHED_TRIES = 2;
 const NO_ROUTE_MS = 2 * 60 * 60000;
+// A quest's stop farther than this lies by another town (reaches): the
+// towns stand about 3,000 apart (Jangan to Donwhang).
+const QUEST_STOP_FAR = 2500;
 // Replans while a plan keeps naming unreachable places.
 const REACH_ROUNDS = 3;
 // One NPC walk of an errand: town crossings take minutes.
@@ -536,8 +539,12 @@ export class QuestDuty {
 	}
 
 	// Whether a walk from here reaches a spot; true without a route service.
+	// A stop by another town is out of a quest's reach: two characters paid
+	// 10,000 to 15,000 gold in gate fees going to and fro for a tutorial step
+	// that was not finished when they got there (playtest, 2026-11-30).
 	private async reaches( at: WorldPoint ): Promise<boolean> {
 		const from = this.client.localPosition()?.point;
+		if ( from && distance( from, at ) > QUEST_STOP_FAR ) return false;
 		return !from || await this.routes.reach.length( from, at ) !== null;
 	}
 

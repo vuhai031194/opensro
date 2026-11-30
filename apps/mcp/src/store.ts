@@ -11,12 +11,28 @@ under one data folder; a damaged file is set aside, never trusted.
 ===========================================================================
 */
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Rule } from "./rules";
 import type { FarmSpot } from "./spots";
 
 const PAIRING_CODE_BYTES = 16;
+const TROUBLE_FILE = "trouble-spots.jsonl";
+const TROUBLE_KEPT_MS = 6 * 60 * 60000;
+// A hunt seat this old is a character no longer there.
+const SEAT_KEPT_MS = 20 * 60000;
+
+// A place one character found deadly or impassable (troubleSpots).
+export interface TroubleSpot {
+	readonly x: number;
+	readonly y: number;
+	readonly at: number;
+	// death, pack, stuck (a patrol or a walk), deadly (a ranked species that
+	// killed: species), and who found it.
+	readonly kind: string;
+	readonly who: string;
+	readonly species?: number;
+}
 
 export interface SavedHunt {
 	readonly targets: readonly string[];
@@ -55,7 +71,15 @@ export interface Playbook {
 	appointed?: { readonly x: number; readonly y: number; };
 }
 
-export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window" | "quests";
+export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window" | "quests" | "hunts";
+
+// Where a character hunts now, for the others (otherHunts).
+export interface HuntSeat {
+	readonly x: number;
+	readonly y: number;
+	readonly radius: number;
+	readonly at: number;
+}
 
 export interface ScoreRow {
 	readonly character: string;
@@ -166,6 +190,60 @@ export class Store {
 
 	private recordPath( kind: RecordKind, character: string ): string {
 		return join( this.dir, kind, `${character.replace( /[^A-Za-z0-9_-]/g, "_" )}.json` );
+	}
+
+	/*
+	================
+	troubleSpots / addTroubleSpot
+
+	Places any character this store serves found deadly or impassable: a
+	death on the way, a pack across a route, a patrol or a walk that stuck.
+	Shared, so one character's bad run warns the others: two archers died
+	on one walk six minutes apart (playtest, 2026-11-30). Kept
+	TROUBLE_KEPT_MS only, so one bad run does not shut a place for good.
+	Lines are appended, as several MCP processes write at once.
+	================
+	*/
+	troubleSpots( now = Date.now() ): TroubleSpot[] {
+		const path = join( this.dir, TROUBLE_FILE );
+		if ( !existsSync( path ) ) return [];
+		const spots: TroubleSpot[] = [];
+		for ( const line of readFileSync( path, "utf8" ).split( "\n" ) ) {
+			try {
+				const s = JSON.parse( line ) as TroubleSpot;
+				if ( Number.isFinite( s.x ) && Number.isFinite( s.y ) && now - s.at < TROUBLE_KEPT_MS ) spots.push( s );
+			} catch {
+				// A line cut short by a write in progress.
+			}
+		}
+		return spots;
+	}
+
+	addTroubleSpot( spot: TroubleSpot ) {
+		appendFileSync( join( this.dir, TROUBLE_FILE ), `${JSON.stringify( spot )}\n` );
+	}
+
+	/*
+	================
+	otherHunts
+
+	The fields the other characters this store serves hunt now (their
+	hunts/ records, written at each hunt's start, younger than
+	SEAT_KEPT_MS): three AIs shared one field and thinned it to under
+	five kills a minute (playtest, 2026-11-30).
+	================
+	*/
+	otherHunts( character: string, now = Date.now() ): (HuntSeat & { readonly who: string; })[] {
+		const dir = join( this.dir, "hunts" );
+		if ( !existsSync( dir ) ) return [];
+		const seats: (HuntSeat & { readonly who: string; })[] = [];
+		for ( const file of readdirSync( dir ) ) {
+			const who = file.replace( /\.json$/, "" );
+			if ( !file.endsWith( ".json" ) || who === character.replace( /[^A-Za-z0-9_-]/g, "_" ) ) continue;
+			const seat = this.loadRecord<HuntSeat>( "hunts", who );
+			if ( seat && Number.isFinite( seat.x ) && now - seat.at < SEAT_KEPT_MS ) seats.push( { ...seat, who } );
+		}
+		return seats;
 	}
 
 	addScore( row: ScoreRow ) {

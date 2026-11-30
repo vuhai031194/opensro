@@ -45,6 +45,9 @@ count. At no gap, a level's kill SP pays about three mastery levels of that leve
 masteries every level leaves nothing for skills, and a second or third mastery raised without a skill to
 open buys neither EXP nor SP.
 
+At this shard's x100 SP, thousands of SP left over at a mastery cap are normal: every mastery waits for
+the character's level, and nothing better is left to buy. Do not chase it with off-build skills.
+
 The hunt runs this plan by itself between fights ("Build: Pacheon 9 -> 10 (N SP)", "Learned X lvN"),
 whenever a level-up or new SP pays for its next step; `sro_build action=apply` runs the same plan at
 session start or out of a hunt. It spends in this order:

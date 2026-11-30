@@ -23,4 +23,7 @@ test("A grain goes first until the held bag restores more of the pool than it", 
 		}) as unknown as Parameters<typeof potionSlot>[0];
 	assert.equal( potionSlot( at( 4000 ), "hp" ), 14, "a quarter of 4000 beats 820" );
 	assert.equal( potionSlot( at( 2383 ), "hp" ), 13, "820 beats a quarter of 2383" );
+	// The grain on its cooldown: the bag is drunk meanwhile (playtest, 2026-11-30: MP sat at 0 for
+	// 45 s of a giant fight behind a grain's cooldown).
+	assert.equal( potionSlot( at( 4000 ), "hp", false, slot => slot === 14 ), 13 );
 });

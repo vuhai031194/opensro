@@ -37,11 +37,23 @@ test("each piece takes its own family's elixir", () => {
 	assert.equal( findElixir( bag, item( 9, "ITEM_CH_RING_05_C_RARE", 5, 0 ) ), undefined );
 });
 
-test("a full storage leaves the elixirs alone until the player allows", async () => {
-	const storage = { phase: "open", capacity: 150, items: new Array( 140 ).fill( { slot: 0 } ) };
-	const rt = { autoEnhance: false, client: { gameplay: { storage, inventory: [] } } };
+test("stored elixirs that fit a worn piece under +5 are used, unless the playbook said no", async () => {
+	// Owner, 2026-11-30: every worn piece to +5, not only when the storage fills.
+	const worn = item( 0, "ITEM_CH_W_CLOTHES_05_HA_C_RARE", 3, 1 );
+	const storage = {
+		phase: "open",
+		capacity: 150,
+		items: [ item( 3, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_ARMOR_B", 10, 0 ) ]
+	};
+	const rt = { autoEnhance: false, client: { gameplay: { storage, inventory: [ worn ] } } };
 	const notes = await enhanceFromStorage.call( rt as unknown as Runtime );
-	assert.match( notes[0]!, /only when the player allows/ );
+	assert.match( notes[0]!, /this playbook keeps them/ );
+	// Nothing fits the worn gear: nothing is said.
+	const none = {
+		autoEnhance: true,
+		client: { gameplay: { storage: { ...storage, items: [] }, inventory: [ worn ] } }
+	};
+	assert.deepEqual( await enhanceFromStorage.call( none as unknown as Runtime ), [] );
 });
 
 test("twenty elixirs of one family are far too many", () => {

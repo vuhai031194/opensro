@@ -31,7 +31,16 @@ const LEVEL_MARGIN = 20;
 // far from the one it leaves; the first MOVE_CHOICES reached of
 // MOVE_CANDIDATES are compared, asked for at most MOVE_BUDGET_MS.
 const MOVE_ABOVE = 1;
-const CAPPED_BELOW_MOST = 20;
+// A capped window looks at most this far down: monsters 4-6 levels under
+// pay 0.9 of the EXP a kill, 7 under 0.4, 9 and more 0.1 (sro_facts
+// exp.level-gap), and a kill in one cast is at most twice as quick.
+const CAPPED_BELOW_MOST = 6;
+// An outgrown area's successor holds monsters at least this much stronger.
+const BETTER_BY = 0.5;
+// A field another character hunts counts this share of its score: three
+// AIs on one field killed under five monsters a minute (playtest,
+// 2026-11-30).
+const CROWD_COST = 0.4;
 // Open ground: walks from an area's centre to its farthest nests, this
 // many of them. A walk much longer than the straight line means walls or
 // water inside the area; OPEN_LEAST bounds what that costs its score.
@@ -280,6 +289,10 @@ export async function betterArea(
 		readonly window?: FarmWindow;
 		// The longest walk worth taking, under MOVE_MAX_WALK.
 		readonly maxWalk?: number;
+		// The mean monster level an area must beat (the outgrown one's).
+		readonly better?: number;
+		// The fields other characters hunt now: shared, they score CROWD_COST.
+		readonly crowd?: readonly { readonly x: number; readonly y: number; readonly radius: number; }[];
 	},
 	walks: Pick<Walks, "length">
 ): Promise<{ area: HuntArea; walk: number; } | undefined> {
@@ -295,6 +308,7 @@ export async function betterArea(
 		maxDistance: MOVE_MAX_WALK,
 		supply: q.supply
 	} ).filter( a =>
+		(q.better === undefined || (a.minLevel + a.maxLevel) / 2 > q.better + BETTER_BY) &&
 		[ q.current, ...(q.avoid ?? []) ].every( left => distance( a.center, left ) > MOVE_FAR_ENOUGH ) &&
 		(q.fled ?? []).every( f => Math.hypot( a.center.x - f.x, a.center.y - f.y ) > DANGER_FAR_ENOUGH )
 	);
@@ -311,7 +325,10 @@ export async function betterArea(
 		} );
 		for ( const r of reached ) {
 			if ( r.walk === undefined || r.walk > Math.min( q.maxWalk ?? MOVE_MAX_WALK, MOVE_MAX_WALK ) ) continue;
-			const score = walkScore( r.area, r.walk ) * await openness( r.area, walks );
+			const crowded = (q.crowd ?? []).some( s =>
+				Math.hypot( r.area.center.x - s.x, r.area.center.y - s.y ) <= r.area.radius + s.radius
+			);
+			const score = walkScore( r.area, r.walk ) * await openness( r.area, walks ) * (crowded ? CROWD_COST : 1);
 			scored.push( { area: r.area, walk: r.walk, score } );
 		}
 		if ( scored.length ) break;

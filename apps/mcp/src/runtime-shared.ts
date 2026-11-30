@@ -8,9 +8,12 @@ modules (runtime.ts and runtime-*.ts) read.
 
 ===========================================================================
 */
+import type { InventoryItem } from "@/engine/contracts/gameplay";
+import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { type WorldPoint } from "./geo";
 import { AMMO_CODENAMES } from "./loot";
-import type { HuntPlan, Goal } from "./runtime";
+import { experienceToLevel } from "./names";
+import type { HuntPlan, Goal, Runtime } from "./runtime";
 
 export const TICK_MS = 300;
 export const PICKUP_TRIES = 2;
@@ -35,6 +38,52 @@ export const AMMUNITION: Readonly<
 	12: { codename: AMMO_CODENAMES[12], item: "bolt", mall: "ITEM_MALL_BOLT" }
 };
 export const AMMO_SLOT = 7;
+// The last normal kills the hunt's casts a kill are told from (huntRates).
+const RATE_KILLS = 20;
+
+/*
+================
+huntRates
+
+The hunt's pace for the status: minutes, kills, EXP a minute (and the share
+of the level it is), and the casts each of the last normal kills took. A
+full-INT farm is tuned by them: one cast a kill farms fastest (owner,
+2026-11-30).
+================
+*/
+export function huntRates( rt: Runtime, h: HuntState, minutes: number ): string {
+	const c = rt.client, kills = `${minutes.toFixed( 1 )} min, ${c.kills - h.killsAtStart} kills`;
+	const exp = c.expGained - h.expAtStart, level = c.gameplay?.progression?.level;
+	const need = level ? experienceToLevel( level ) : undefined;
+	const rate = minutes >= 1 ?
+		`, ${Math.round( exp / minutes )} EXP/min${
+			need ? ` (${(exp / minutes / need * 100).toFixed( 1 )}% of the level)` : ""
+		}` :
+		"";
+	const recent = (c.normalKills ?? []).slice( -RATE_KILLS ).filter( k => k.hits > 0 );
+	if ( !recent.length ) return `${kills}${rate}`;
+	const casts = recent.reduce( ( sum, k ) => sum + k.hits, 0 ) / recent.length;
+	const once = recent.filter( k => k.hits <= 1 ).length;
+	return `${kills}${rate}, ${casts.toFixed( 1 )} casts a kill (${once} of the last ${recent.length} in one)`;
+}
+// Fewer loaded than this, with a bigger stack in the bag: topped up before it
+// runs out (runtime-supplies.ts reloadTick). An archer ran down to 11 with
+// 3,450 in the bag, its shots stopped, and the hunt read the field as walled
+// and stopped (playtest, 2026-11-30).
+export const AMMO_LOW = 100;
+
+/*
+================
+shootingDry
+
+A bow or crossbow worn with fewer than AMMO_LOW loaded: its missed shots
+say nothing about the ground (leaveDeadGround).
+================
+*/
+export function shootingDry( inventory: readonly InventoryItem[] ): boolean {
+	if ( !AMMUNITION[equippedWeaponKind( inventory )] ) return false;
+	return (inventory.find( i => i.slot === AMMO_SLOT )?.quantity ?? 0) < AMMO_LOW;
+}
 // Automatic supply trips (rules, reflexes) keep this share of the gold for
 // teleports and repairs; an explicit sro_shop_buy spends as asked.
 export const SUPPLY_KEEP_GOLD = 0.25;

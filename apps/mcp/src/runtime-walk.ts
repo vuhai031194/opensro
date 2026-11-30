@@ -10,12 +10,14 @@ runtime's state stays in one place.
 ===========================================================================
 */
 import { closeNpc, holdsReturnScroll, inTown, potionCount, recallToTown } from "./actions";
+import { noteTrouble, seatHunt } from "./runtime-escape";
 import { crossToward } from "./travel";
 import { appointRecall } from "./recall";
 import { fmtPoint } from "./context";
 import { distance, type WorldPoint } from "./geo";
 import { reverseToSpot } from "./reverse";
 import { savedBuild } from "./growth";
+import { RIDE_MIN_WALK, ride, RIDING } from "./mount";
 import { walkTo } from "./nav";
 import { nameForSkill } from "./names";
 import { LEAVE_TOWN_DEFAULT, TRIP_TIMEOUT_MS, WALK_TASK, workingPlan } from "./runtime-shared";
@@ -37,8 +39,16 @@ const DEFEND_RADIUS = 15;
 const DEFEND_LEVELS = 99;
 const HIT_RECENT_MS = 2500;
 // On a walk, attackers no higher than the character and of no rank are
-// walked through while HP stays above WALK_FIGHT_HP of the maximum.
-const WALK_FIGHT_HP = 0.7;
+// walked through while HP stays above WALK_FIGHT_HP of the maximum (the
+// potions drunk on the move): at 0.7 a cloth INT walk stopped for nearly
+// every monster (playtest, 2026-11-30). Under it, tooHurtToFight.
+const WALK_FIGHT_HP = 0.4;
+// Defences on the way: PACK_DEFENCES within PACK_WINDOW_MS, PACK_SPAN
+// apart at most, are a pack the route runs through (packOnTheWay).
+const PACK_DEFENCES = 3;
+const PACK_WINDOW_MS = 150000;
+const PACK_SPAN = 100;
+const defencesOf = new WeakMap<Runtime, { at: number; where: WorldPoint; }[]>();
 // A walk to an area that got nowhere goes on in HOPS short walks of HOP map
 // units toward it: by hand such hops passed at once where the one long route
 // paced a corner (play, 2026-11-29).
@@ -227,6 +237,7 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 	this.follow = null;
 	this.save();
 	if ( returnTo ) return;
+	seatHunt( this, plan.center, plan.radius, true );
 	this.client.note(
 		"hunt",
 		`Hunt started: radius ${plan.radius} around (${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})${
@@ -248,13 +259,22 @@ const NOT_IN_WORLD = /^Not in the world/;
 const AWAY_WAIT_MS = 60000;
 // Struck on the way this hurt, the character goes to town (tooHurtToFight)
 // and sets out again from HEALED_PCT, or after HEAL_WAIT_MS.
-const HURT_PCT = 35;
+const HURT_PCT = 40;
 const HEALED_PCT = 80;
 const HEAL_WAIT_MS = 60000;
 const HURT_TRIP_GAP_MS = 2 * 60000;
 const hurtTripAt = new WeakMap<Runtime, number>();
 // Errands the hunt can do without: each is tried again at its next check.
 const OPTIONAL_ERRANDS: ReadonlySet<string> = new Set( [ "wear stored gear", "quests" ] );
+// A Magic POP draw too, asked for by the model, which hears why it failed:
+// one left a sword user standing until the model noticed (playtest,
+// 2026-11-30).
+const DRAW = /^gacha degree /;
+// A walk that ran out of time while still moving (nav.ts TIMED_OUT), and
+// how often in a row it is simply walked on.
+const TIMED_OUT = /time limit reached while still walking/;
+const TIMED_OUT_MOST = 3;
+const walkTimeouts = new WeakMap<Runtime, number>();
 // A walk or patrol stuck again this near the last place one stuck is trapped.
 const STUCK_FOR_GOOD = /^kept getting stuck/;
 const TRAPPED_NEAR = 20;
@@ -328,14 +348,18 @@ export function runTask(
 		// The record of the walk back, and whether it ended by saying why the
 		// hunt waits.
 		let back: Runtime["task"] = null, waits = false;
+		// Why the last attempt failed: a walk out of time is no stuck way.
+		let failWhy = "";
 		for ( let attempt = 1;; attempt++ ) {
 			try {
 				const summary = await work();
 				this.client.note( "task-done", `${name}: ${summary}` );
 				failed = false;
+				walkTimeouts.delete( this );
 			} catch ( error ) {
 				failed = true;
 				const why = error instanceof Error ? error.message : String( error );
+				failWhy = why;
 				away = !this.client.inWorld() || this.holds.size > 0 || NOT_IN_WORLD.test( why );
 				if ( !away ) closeNpc( this.client );
 				this.client.note( "task-failed", `${name} failed: ${why}` );
@@ -345,8 +369,13 @@ export function runTask(
 			if ( !mayRetry( this ) ) break;
 			this.client.note( "task", `${name}: trying once more` );
 		}
-		if ( failed && !away && mine.plan && OPTIONAL_ERRANDS.has( name ) && mayRetry( this ) ) {
-			this.client.note( "hunt", `${name} can wait: hunting on, it is tried again later` );
+		if ( failed && !away && mine.plan && (OPTIONAL_ERRANDS.has( name ) || DRAW.test( name )) && mayRetry( this ) ) {
+			this.client.note(
+				"hunt",
+				DRAW.test( name ) ?
+					`${name} can wait: hunting on; sro_gacha again once the cause above is fixed` :
+					`${name} can wait: hunting on, it is tried again later`
+			);
 			failed = false;
 		}
 		// Back to work after an errand that did its job. One that failed twice,
@@ -374,17 +403,46 @@ export function runTask(
 				// failing walk started again).
 				const before = walkTask ? this.hunted : undefined;
 				this.lastPlan = before ?? plan;
+				// No way there: area moves keep away from it, sro_guide says so,
+				// and the hunt takes another area at once. A ravine 206 units off
+				// on the map was picked again and again, walked for ten minutes
+				// each time, and a failed walk left the character idle until the
+				// model looked (playtest, 2026-11-30).
+				const unpinned = walkTask && !plan.stay && !plan.targets.length;
+				// Out of time while still walking (a ferry's walk has its own
+				// limit) is no stuck way: the walk goes on, up to TIMED_OUT_MOST
+				// times in a row (playtest, 2026-11-30).
+				const timedOut = unpinned && TIMED_OUT.test( failWhy ) &&
+					(walkTimeouts.get( this ) ?? 0) < TIMED_OUT_MOST;
+				walkTimeouts.set( this, timedOut ? (walkTimeouts.get( this ) ?? 0) + 1 : 0 );
+				if ( unpinned && !timedOut ) noteTrouble( this, plan.center, "stuck" );
 				this.save();
-				this.client.note(
-					"hunt-stopped",
-					before && before !== plan ?
-						`${name} failed, so the hunt waits here: sro_hunt_start resume=true goes back to ${
-							fmtPoint( before.center )
-						}, or start another area` :
-						`${name} failed, so the hunt waits here: fix it, then sro_hunt_start resume=true`
-				);
+				if ( timedOut ) {
+					this.client.note( "hunt", `${name}: out of time but still walking: walking on` );
+					this.startHunt( plan );
+				} else if ( unpinned ) {
+					this.client.note(
+						"hunt",
+						`${name} failed: the way to ${fmtPoint( plan.center )} is kept as stuck; another area next`
+					);
+					this.watch.wanted = true;
+					this.watch.reason = "the walk there failed";
+					void this.moveOn( plan, true );
+				} else {this.client.note(
+						"hunt-stopped",
+						before && before !== plan ?
+							`${name} failed, so the hunt waits here: sro_hunt_start resume=true goes back to ${
+								fmtPoint( before.center )
+							}, or start another area` :
+							`${name} failed, so the hunt waits here: fix it, then sro_hunt_start resume=true`
+					);}
 			} else if ( plan && this.defendPending ) {
 				this.defendPending = false;
+				// This errand is over: a trip the defence starts (a pack on the
+				// way, too hurt to fight) must find no task left, or it is
+				// refused and the walk goes back into the pack. One walk restarted
+				// eight times in 13 s (playtest, 2026-11-30).
+				if ( this.task === mine ) this.task = null;
 				this.startDefence( plan );
 			} else if ( plan && this.client.inWorld() && !this.client.isDead() ) {
 				back = { name: "walk back to the hunting area", startedAt: Date.now() };
@@ -396,8 +454,10 @@ export function runTask(
 					r = await this.walkToArea( plan );
 				}
 				if ( this.taskAborted ) return;
-				if ( r.attacked ) this.startDefence( plan );
-				else if ( r.reached ) this.startHunt( plan, false );
+				if ( r.attacked ) {
+					if ( this.task === back ) this.task = null;
+					this.startDefence( plan );
+				} else if ( r.reached ) this.startHunt( plan, false );
 				else {
 					waits = true;
 					this.client.note(
@@ -468,6 +528,12 @@ export async function walkToArea( this: Runtime, plan: HuntPlan ): Promise<{
 		return { reached: false, attacked: true, at: where() };
 	}
 	if ( crossing ) return { reached: false, attacked: false, at: where(), note: crossing };
+	// A long walk is ridden (mount.ts); the hunt gets off to fight.
+	const far = distance( where(), plan.center );
+	if ( RIDING && far >= RIDE_MIN_WALK && !this.taskAborted ) {
+		const foot = await ride( c, far, this.mallUsable() );
+		if ( foot ) c.note( "task", `Walking, not riding: ${foot}` );
+	}
 	for ( let walk = 0;; walk++ ) {
 		const r = await walkTo(
 			c,
@@ -601,6 +667,48 @@ function tooHurtToFight( rt: Runtime, plan: HuntPlan ): boolean {
 
 /*
 ================
+packOnTheWay
+
+Struck PACK_DEFENCES times about one spot on the way to the plan's area:
+the route runs through a pack, and each walk on after a fight went back
+into it, six times in two minutes until an archer died there (playtest,
+2026-11-30). The spot is kept as a danger, the character goes to town by
+return scroll when it holds one, and the hunt moves to another area. True
+when it took over.
+================
+*/
+function packOnTheWay( rt: Runtime, plan: HuntPlan, here: WorldPoint ): boolean {
+	const now = Date.now();
+	const near = (defencesOf.get( rt ) ?? []).filter( d =>
+		now - d.at < PACK_WINDOW_MS && distance( d.where, here ) <= PACK_SPAN
+	);
+	near.push( { at: now, where: here } );
+	defencesOf.set( rt, near );
+	if ( near.length < PACK_DEFENCES || plan.stay || plan.targets.length || inTown( rt.client ) ) return false;
+	defencesOf.delete( rt );
+	noteTrouble( rt, here, "pack" );
+	rt.client.note(
+		"hunt",
+		`Attacked ${near.length} times around ${fmtPoint( here )} on the way to ${
+			fmtPoint( plan.center )
+		}: monsters hold the way, so the hunt goes to another area`
+	);
+	rt.watch.wanted = true;
+	rt.watch.reason = "monsters on the way";
+	return rt.runTask(
+		"away from monsters on the way",
+		async () => {
+			const back = holdsReturnScroll( rt.client ) && await recallToTown( rt.client );
+			// Its search ends after this errand does, and starts the hunt then.
+			void rt.moveOn( plan, true );
+			return back ? "back in town by return scroll; another area next" : "no return scroll: another area next";
+		},
+		false
+	);
+}
+
+/*
+================
 startDefence
 
 Hit on the way to a hunt: hunt whatever is around the character for
@@ -611,7 +719,7 @@ nothing is left to fight (patrolTick).
 export function startDefence( this: Runtime, plan: HuntPlan ) {
 	const here = this.client.localPosition()?.point;
 	if ( !here || this.client.isDead() ) return;
-	if ( tooHurtToFight( this, plan ) ) return;
+	if ( packOnTheWay( this, plan, here ) || tooHurtToFight( this, plan ) ) return;
 	this.client.note( "hunt", "Attacked on the way: fighting back, then walking on" );
 	this.startHunt(
 		{
