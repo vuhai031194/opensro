@@ -29,6 +29,7 @@ import type { Ctx } from "./context";
 
 const MAX_BODY = 4096;
 const FORM_TOKEN = randomBytes( 16 ).toString( "hex" );
+const LOGIN_REFERRER_POLICY = "same-origin";
 
 type Lang = "vi" | "en";
 
@@ -97,7 +98,11 @@ export function handleLogin( ctx: Ctx, req: IncomingMessage, res: ServerResponse
 		"content-security-policy",
 		"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
 	);
-	res.setHeader( "referrer-policy", "no-referrer" );
+	// Never "no-referrer": under it the browser sends "Origin: null" on the
+	// form's own POST (Fetch, "append a request Origin header"), and
+	// originAllowed refuses every real sign-in. "same-origin" keeps the
+	// page's address from other sites and its real Origin on the POST.
+	res.setHeader( "referrer-policy", LOGIN_REFERRER_POLICY );
 	if ( req.method === "GET" ) {
 		page( res, 200, lang, formBody( ctx, words, "" ) );
 		return;

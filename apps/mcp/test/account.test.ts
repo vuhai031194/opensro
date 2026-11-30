@@ -20,7 +20,9 @@ import {
 	saveAccount,
 	validateAccount
 } from "../src/account";
-import { originAllowed } from "../src/login";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Ctx } from "../src/context";
+import { handleLogin, originAllowed } from "../src/login";
 
 function scratch(): string {
 	return mkdtempSync( path.join( tmpdir(), "sro-account-" ) );
@@ -105,4 +107,38 @@ test("Only the watch page itself may post the login form", () => {
 	assert.equal( originAllowed( "null", 7788 ), false );
 	assert.equal( originAllowed( "http://127.0.0.1:7789", 7788 ), false );
 	assert.equal( originAllowed( "https://evil.example", 7788 ), false );
+});
+
+// Fetch's "append a request Origin header": under these referrer policies a
+// browser's same-origin http form POST carries its real Origin. Under
+// "no-referrer" it carries "null", which originAllowed refuses, and no
+// player could sign the AI in (ZSro bug report, 2026-11-30).
+const POLICIES_KEEPING_ORIGIN = [
+	"same-origin",
+	"origin",
+	"origin-when-cross-origin",
+	"strict-origin",
+	"strict-origin-when-cross-origin",
+	"no-referrer-when-downgrade",
+	"unsafe-url"
+];
+
+test("The login page lets the browser post its own Origin back", () => {
+	const headers = new Map<string, string>();
+	const res = {
+		setHeader( name: string, value: string ) {
+			headers.set( name.toLowerCase(), value );
+		},
+		writeHead() {
+			return res;
+		},
+		end() {}
+	};
+	const req = { method: "GET", headers: {} } as unknown as IncomingMessage;
+	handleLogin( { env: {} } as unknown as Ctx, req, res as unknown as ServerResponse, 7788 );
+	const policy = headers.get( "referrer-policy" ) ?? "";
+	assert.ok(
+		POLICIES_KEEPING_ORIGIN.includes( policy ),
+		`referrer-policy "${policy}" makes the form post Origin: null`
+	);
 });
