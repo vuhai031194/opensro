@@ -217,7 +217,8 @@ GrantUnscaledExperience applies an unscaled experience grant (such as the
 fixed Academy graduation reward, which the server's graduation handler
 pays as 0x1E8480 through the player's experience-delta routine
 directly, without server rate scaling)
-inside one commit-door closure.
+inside one commit-door closure. The port-only flat EXP rate (exprate.go)
+does raise it, as it raises every source; off, the grant is native.
 ==================
 */
 func (rt *Runtime) GrantUnscaledExperience(character *enterworld.Character, expDelta int64) OpResult {
@@ -227,7 +228,8 @@ func (rt *Runtime) GrantUnscaledExperience(character *enterworld.Character, expD
 	var frames []wire.Frame
 	rt.deps.Update(character, "grant-unscaled-exp", func() bool {
 		var changed bool
-		frames, changed, _ = rt.commitExperience(character, expDelta, 0, 0)
+		rated, _ := rt.Rates.scale(expDelta, 0)
+		frames, changed, _ = rt.commitRated(character, rated, 0, 0)
 		return changed
 	})
 	return OpResult{
@@ -454,7 +456,8 @@ type goldBasisSource interface {
 ================
 applyExperience
 
-A gain or loss through the growth rates, then commitExperience.
+A gain or loss through the growth rates and the flat rates, then
+commitRated.
 ================
 */
 func (rt *Runtime) applyExperience(
@@ -466,7 +469,8 @@ func (rt *Runtime) applyExperience(
 		return nil, false
 	}
 	expDelta, skillExpDelta = rt.Growth.scale(rt.deps.LevelData(), characterLevel(character), expDelta, skillExpDelta)
-	frames, changed, spMinted := rt.commitExperience(character, expDelta, skillExpDelta, sourceGid)
+	expDelta, skillExpDelta = rt.Rates.scale(expDelta, skillExpDelta)
+	frames, changed, spMinted := rt.commitRated(character, expDelta, skillExpDelta, sourceGid)
 	if spMinted > 0 && rt.SPMintedHook != nil {
 		// Inside the caller's character transaction: the hook may only
 		// record (the guild GP accrual's in-memory note, issue #4051),

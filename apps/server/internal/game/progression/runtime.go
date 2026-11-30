@@ -173,6 +173,8 @@ type Runtime struct {
 	NowMs func() int64
 	// Growth is the closed-beta rate switch (growth.go); zero is native.
 	Growth GrowthRates
+	// Rates are the flat EXP and SP rates (exprate.go); zero is native.
+	Rates FlatRates
 	// LevelLimit is set at startup; zero keeps the native cap (levelcap.go).
 	LevelLimit int64
 	// MasteryTotalOverride is the beta budget; zero keeps native race rules.

@@ -759,7 +759,8 @@ type Runtime struct {
 
 	// PetExpPace is the closed-beta growth multiplier for an attack pet's
 	// EXP gain, read at the owner's level (progression GrowthRates.ExpPace,
-	// petgrowth.go). Nil is native; the growth switch sets it (port-only).
+	// petgrowth.go). Nil is native; the growth switch and the flat EXP rate
+	// (progression FlatRates.PetPace) set it (port-only).
 	PetExpPace func(ownerLevel int64) float64
 	// Port-only Hunter wolf pilot; off preserves native companion behavior.
 	AttackPetExpansion bool

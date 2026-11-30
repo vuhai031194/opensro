@@ -281,7 +281,14 @@ func (game *gameplayPlane) register(hub *transport.Hub, loadQuests questDefiniti
 		// Port-only, not native (owner 2026-11-27): the drops alone, at
 		// the beta's drop passes; EXP, skill EXP and gold stay native.
 		game.items.DropPassRate = rate
-		log.Infof("loot: drop-only rate ON (%s): a kill rolls each of its drops %d times; EXP, skill EXP and gold stay native", progression.EnvDropRate, rate)
+		log.Infof("loot: drop-only rate ON (%s): a kill rolls each of its drops %d times; it raises no EXP, skill EXP or gold", progression.EnvDropRate, rate)
+	}
+	// Port-only, not native (owner 2026-11-28): flat rates on every EXP and
+	// skill EXP gain, attack pets included.
+	if rates := progression.FlatRatesFromEnv(); rates.Active() {
+		stats.Rates = rates
+		game.items.PetExpPace = rates.PetPace(game.items.PetExpPace)
+		log.Infof("progression: flat rates ON: EXP x%d (%s, attack pets too), skill EXP / SP x%d (%s)", rates.Exp, progression.EnvExpRate, rates.SkillExp, progression.EnvSkillExpRate)
 	}
 	// Port-only, not native, beta balance (owner 2026-10-13): degree-9
 	// alchemy goods only from the shop.

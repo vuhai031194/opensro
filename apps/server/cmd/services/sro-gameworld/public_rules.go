@@ -184,6 +184,7 @@ func publicRules() publicstats.RulesResponse {
 	banditCap, _ := caravan.BanditCapFromEnv()
 	dropMix, _ := progression.BetaDropMixFromEnv()
 	growth := progression.BetaGrowthFromEnv()
+	flatRates := progression.FlatRatesFromEnv()
 	betaMastery, _ := progression.BetaMasteryFromEnv()
 	betaMasteryNow := "The native race-specific mastery totals apply."
 	if betaMastery > 0 {
@@ -324,6 +325,14 @@ func publicRules() publicstats.RulesResponse {
 				Native: "A transport's cargo bag holds its authored size.",
 				Now:    petInventoryPagesNow("transport", petPages.Transport),
 				Why:    "Owner-requested convenience: more transport cargo without a per-pet upgrade item."},
+			{Flag: progression.EnvExpRate, On: flatRates.Exp > 1,
+				Native: "Experience comes at the retail rate.",
+				Now:    fmt.Sprintf("Every experience gain, attack pets' included, is %d times as large.", flatRates.Exp),
+				Why:    "A private shard's owner sets how fast characters level."},
+			{Flag: progression.EnvSkillExpRate, On: flatRates.SkillExp > 1,
+				Native: "Skill experience comes at the retail rate.",
+				Now:    fmt.Sprintf("Every skill experience gain, and so skill points, is %d times as large.", flatRates.SkillExp),
+				Why:    "A private shard's owner sets how fast skills are trained."},
 			{Flag: progression.EnvBetaGrowth, On: progression.BetaGrowthFromEnv().Enabled,
 				Native: "Retail experience, skill point and drop rates.",
 				Now:    "Raised beta rates for experience, skill points and drops.",
