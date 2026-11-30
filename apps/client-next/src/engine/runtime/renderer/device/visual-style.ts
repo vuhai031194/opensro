@@ -99,7 +99,7 @@ export const MUC_MAI_DEFAULTS: MucMaiConfig = Object.freeze( {
 	mistMax: 0.78,
 	paperGrainAmp: 0.028,
 	vignetteStrength: 0.085,
-	saturationScale: 0.5
+	saturationScale: 0.25
 } );
 
 // 13 vec4f slots = 52 floats = 208 bytes (16-byte aligned).
