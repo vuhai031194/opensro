@@ -32,10 +32,14 @@ const SPOTS_MOST = 4000;
 const SEATS_MOST = 500;
 const OFF_CODES: ReadonlySet<string> = new Set( [ "AI_SHARED_DISABLED", "NO_KEY", "CONTROL_KEY_REQUIRED" ] );
 
-// A spot as the board shares it: by is the opaque tag of the reporter's
-// account (two tags agreeing make a spot trusted).
+// A spot as the board shares it: by is the reporter's account as this
+// reader sees it (two tags agreeing make a spot trusted). The board names
+// no one: who is this character's own name for its own spots, else the
+// tag, so no two accounts read as one.
 export type SharedSpot = TroubleSpot & { readonly by: string; };
-export type SharedSeat = HuntSeat & { readonly who: string; readonly by: string; };
+// A seat carries no name or tag (the board tells no one where a player
+// hunts): who only keeps the seats apart.
+export type SharedSeat = HuntSeat & { readonly who: string; };
 
 type BoardAnswer = {
 	now?: unknown;
@@ -47,12 +51,17 @@ type BoardAnswer = {
 ================
 readBoard
 
-The board's answer as local entries: ages measured against the board's
-own clock (now), so another machine's clock does not shift them. Rows
-that are not the board's shape are left out.
+The board's answer as local entries for character own: ages measured
+against the board's own clock (now), so another machine's clock does not
+shift them; own seats left out. Rows that are not the board's shape are
+left out.
 ================
 */
-export function readBoard( body: unknown, localNow: number ): { spots: SharedSpot[]; seats: SharedSeat[]; } {
+export function readBoard(
+	body: unknown,
+	localNow: number,
+	own: string
+): { spots: SharedSpot[]; seats: SharedSeat[]; } {
 	const answer = (body ?? {}) as BoardAnswer;
 	if ( typeof answer.now !== "number" ) return { spots: [], seats: [] };
 	const shift = localNow - answer.now;
@@ -62,13 +71,13 @@ export function readBoard( body: unknown, localNow: number ): { spots: SharedSpo
 	for ( const value of (Array.isArray( answer.spots ) ? answer.spots : []).slice( 0, SPOTS_MOST ) ) {
 		const s = row( value );
 		if ( !num( s.x ) || !num( s.y ) || !num( s.at ) || s.layer !== 0 ) continue;
-		if ( typeof s.kind !== "string" || typeof s.who !== "string" || typeof s.by !== "string" ) continue;
+		if ( typeof s.kind !== "string" || typeof s.by !== "string" ) continue;
 		spots.push( {
 			x: s.x as number,
 			y: s.y as number,
 			at: (s.at as number) + shift,
 			kind: s.kind,
-			who: s.who,
+			who: s.mine === true ? own : `~${s.by}`,
 			by: s.by,
 			...(num( s.species ) && (s.species as number) > 0 ? { species: s.species as number } : {})
 		} );
@@ -76,15 +85,15 @@ export function readBoard( body: unknown, localNow: number ): { spots: SharedSpo
 	const seats: SharedSeat[] = [];
 	for ( const value of (Array.isArray( answer.seats ) ? answer.seats : []).slice( 0, SEATS_MOST ) ) {
 		const s = row( value );
-		if ( !num( s.x ) || !num( s.y ) || !num( s.radius ) || !num( s.at ) || s.layer !== 0 ) continue;
-		if ( typeof s.who !== "string" || typeof s.by !== "string" ) continue;
+		if ( !num( s.x ) || !num( s.y ) || !num( s.radius ) || !num( s.at ) || s.layer !== 0 || s.mine === true ) {
+			continue;
+		}
 		seats.push( {
 			x: s.x as number,
 			y: s.y as number,
 			radius: s.radius as number,
 			at: (s.at as number) + shift,
-			who: s.who,
-			by: s.by
+			who: `~seat${seats.length}`
 		} );
 	}
 	return { spots, seats };
@@ -101,6 +110,9 @@ export class SharedBoard {
 	private readAt = 0;
 	private offUntil = 0;
 	private busy = false;
+	// Whether a read was ever answered, and why the board was turned off.
+	private readOk = false;
+	private offWhy = "";
 	private readonly queue: { spot?: Record<string, number | string>; seat?: Record<string, number>; }[] = [];
 
 	constructor(
@@ -118,6 +130,25 @@ export class SharedBoard {
 
 	others(): readonly SharedSeat[] {
 		return this.seats;
+	}
+
+	/*
+	================
+	summary
+
+	One status line: what the board holds for this character, or why it
+	is off; undefined before the first read.
+	================
+	*/
+	summary( now = Date.now() ): string | undefined {
+		if ( !this.enabled() ) return "Shared board: off (SRO_AI_SHARED=0)";
+		if ( now < this.offUntil && !this.readOk ) return `Shared board: off (${this.offWhy || "not answering"})`;
+		if ( !this.readOk ) return undefined;
+		const others = this.spots.filter( s => s.who.startsWith( "~" ) );
+		const accounts = new Set( others.map( s => s.by ) ).size;
+		return `Shared board: ${others.length} spots from ${accounts} other accounts, ${this.seats.length} seats, read ${
+			Math.round( (now - this.readAt) / 1000 )
+		} s ago`;
 	}
 
 	/*
@@ -184,11 +215,14 @@ export class SharedBoard {
 		try {
 			const answer = await c.aiShared( entry );
 			if ( answer.ok ) {
-				const board = readBoard( answer.body, Date.now() );
+				const board = readBoard( answer.body, Date.now(), c.session?.character ?? "" );
 				this.spots = board.spots;
 				this.seats = board.seats;
+				this.readOk = true;
 			} else if ( OFF_CODES.has( answer.code ?? "" ) || answer.status === 404 ) {
 				this.offUntil = Date.now() + OFF_MS;
+				this.offWhy = answer.code ?? `HTTP ${answer.status}`;
+				this.readOk = false;
 				this.queue.length = 0;
 			} else if ( answer.code === "RATE_LIMITED" ) {
 				this.offUntil = Date.now() + BUSY_MS;

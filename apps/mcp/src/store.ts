@@ -219,6 +219,10 @@ export class Store {
 		this.shared?.postSeat( seat, outdoors );
 	}
 
+	sharedSummary(): string | undefined {
+		return this.shared?.summary();
+	}
+
 	/*
 	================
 	otherHunts

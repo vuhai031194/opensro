@@ -10,12 +10,15 @@ hunts now (apps/mcp runtime-escape.ts). On one machine they share a file;
 this board shares them between every player's AI on the shard, so one
 character's bad run warns the others (owner, 2026-11-30).
 
-The board trusts no poster: the character comes from the key the Agent
-resolved (ai_shared.go), never the body; each account holds at most
-SpotsPerAccount live spots and SeatsPerAccount seats; repeated spots of
-one cell, kind and species refresh one row; entries carry an opaque tag of
-their account (By) so a reader can ask that two accounts agree before it
-trusts one. Kept in memory only: a restart empties it, and each MCP still
+The board trusts no poster: the character and shard come from the key the
+Agent resolved (ai_shared.go), never the body; each shard has its own
+entries; each account holds at most SpotsPerAccount live spots and
+SeatsPerAccount seats; repeated spots of one cell, kind and species refresh
+one row. A reader never learns who posted: no character names, and each
+spot carries a tag of its account that differs for every reader (By),
+enough to ask that two accounts agree, not to follow anyone; a seat
+carries no tag at all, so where a named player hunts is never told (PvP
+is on). Kept in memory only: a restart empties it, and each MCP still
 keeps its own. Entries lapse as the MCP's own do.
 
 ===========================================================================
@@ -44,8 +47,8 @@ const (
 	packKept = 90 * time.Minute
 	seatKept = 20 * time.Minute
 	// SpotsPerAccount and SeatsPerAccount bound what one account holds
-	// live: an account at the write pace would otherwise hold a third of
-	// the board (sro-62 review, 2026-11-30).
+	// live on a shard: an account at the write pace would otherwise hold a
+	// third of the board (sro-62 review, 2026-11-30).
 	SpotsPerAccount = 60
 	SeatsPerAccount = 3
 	maxSpots        = 4000
@@ -60,7 +63,7 @@ const (
 	maxRadius  = 150.0
 	maxSpecies = 1 << 24
 	maxLayer   = 65535
-	maxWho     = 40
+	maxName    = 40
 	tagBytes   = 4
 )
 
@@ -78,9 +81,8 @@ var spotKinds = map[string]bool{"death": true, "pack": true, "stuck": true, "dea
 ================
 Spot
 
-A place one character found deadly or impassable. Layer 0 is outdoors;
-another is a dungeon's own coordinate space, kept apart. Who, By and At
-are the board's, never the poster's.
+A place one character found deadly or impassable, as posted. Layer 0 is
+outdoors; another is a dungeon's own coordinate space, kept apart.
 ================
 */
 type Spot struct {
@@ -89,42 +91,71 @@ type Spot struct {
 	Layer   int     `json:"layer"`
 	Kind    string  `json:"kind"`
 	Species int     `json:"species,omitempty"`
-	Who     string  `json:"who"`
-	By      string  `json:"by"`
-	At      int64   `json:"at"`
-	account string
+}
+
+// heldSpot is a Spot as the board holds it.
+type heldSpot struct {
+	Spot
+	shard, account, character string
+	at                        int64
+}
+
+/*
+================
+SpotView
+
+A spot as one reader sees it: By tells accounts apart for this reader
+only; Mine marks the reader's own character's.
+================
+*/
+type SpotView struct {
+	Spot
+	By   string `json:"by"`
+	Mine bool   `json:"mine"`
+	At   int64  `json:"at"`
 }
 
 /*
 ================
 Seat
 
-Where one character hunts now: other AIs count the field as crowded.
+Where one character hunts now, as posted: other AIs count the field as
+crowded.
 ================
 */
 type Seat struct {
-	X       float64 `json:"x"`
-	Y       float64 `json:"y"`
-	Layer   int     `json:"layer"`
-	Radius  float64 `json:"radius"`
-	Who     string  `json:"who"`
-	By      string  `json:"by"`
-	At      int64   `json:"at"`
-	account string
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Layer  int     `json:"layer"`
+	Radius float64 `json:"radius"`
+}
+
+// heldSeat is a Seat as the board holds it.
+type heldSeat struct {
+	Seat
+	shard, account, character string
+	at                        int64
+}
+
+// SeatView is a seat as a reader sees it: no tag, no name.
+type SeatView struct {
+	Seat
+	Mine bool  `json:"mine"`
+	At   int64 `json:"at"`
 }
 
 /*
 ================
 View
 
-What a reader gets: the live entries and the board's clock, so a reader
-on another machine measures ages against it, not its own.
+What a reader gets: the shard's live entries and the board's clock, so a
+reader on another machine measures ages against it, not its own.
 ================
 */
 type View struct {
-	Now   int64  `json:"now"`
-	Spots []Spot `json:"spots"`
-	Seats []Seat `json:"seats"`
+	Now   int64      `json:"now"`
+	Spots []SpotView `json:"spots"`
+	Seats []SeatView `json:"seats"`
 }
 
 /*
@@ -136,8 +167,8 @@ type Board struct {
 	mu     sync.Mutex
 	now    func() time.Time
 	salt   string
-	spots  []Spot
-	seats  map[string]Seat
+	spots  []heldSpot
+	seats  map[string]heldSeat
 	writes map[string][]time.Time
 	reads  map[string][]time.Time
 }
@@ -155,8 +186,7 @@ func Enabled(getenv func(string) string) bool {
 ================
 New
 
-The salt makes By a tag that names no account and changes with each
-process.
+The salt makes the tags name no account and change with each process.
 ================
 */
 func New(now func() time.Time) (*Board, error) {
@@ -167,7 +197,7 @@ func New(now func() time.Time) (*Board, error) {
 	return &Board{
 		now:    now,
 		salt:   hex.EncodeToString(salt),
-		seats:  make(map[string]Seat),
+		seats:  make(map[string]heldSeat),
 		writes: make(map[string][]time.Time),
 		reads:  make(map[string][]time.Time),
 	}, nil
@@ -177,10 +207,11 @@ func New(now func() time.Time) (*Board, error) {
 ================
 Read
 
-The live entries, for one account's AI.
+The live entries of one shard, as the AI of character (of account) sees
+them.
 ================
 */
-func (b *Board) Read(account string) (View, error) {
+func (b *Board) Read(shard, account, character string) (View, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
@@ -188,28 +219,37 @@ func (b *Board) Read(account string) (View, error) {
 		return View{}, ErrRateLimited
 	}
 	b.prune(now)
-	seats := make([]Seat, 0, len(b.seats))
-	for _, seat := range b.seats {
-		seats = append(seats, seat)
+	view := View{Now: now.UnixMilli(), Spots: []SpotView{}, Seats: []SeatView{}}
+	for _, s := range b.spots {
+		if s.shard == shard {
+			view.Spots = append(view.Spots, SpotView{Spot: s.Spot, By: b.tag(account, s.account),
+				Mine: s.character == character, At: s.at})
+		}
 	}
-	return View{Now: now.UnixMilli(), Spots: append([]Spot(nil), b.spots...), Seats: seats}, nil
+	for _, s := range b.seats {
+		if s.shard == shard {
+			view.Seats = append(view.Seats, SeatView{Seat: s.Seat, Mine: s.character == character, At: s.at})
+		}
+	}
+	return view, nil
 }
 
 /*
 ================
 Post
 
-One spot or one seat (either may be nil) from character who of account.
+One spot or one seat (either may be nil) from character of account, on
+shard.
 ================
 */
-func (b *Board) Post(account, who string, spot *Spot, seat *Seat) error {
-	if account == "" || who == "" || utf8.RuneCountInString(who) > maxWho {
+func (b *Board) Post(shard, account, character string, posted *Spot, sitting *Seat) error {
+	if shard == "" || account == "" || character == "" || utf8.RuneCountInString(character) > maxName {
 		return ErrInvalid
 	}
-	if spot != nil && !validSpot(*spot) || seat != nil && !validSeat(*seat) {
+	if posted != nil && !validSpot(*posted) || sitting != nil && !validSeat(*sitting) {
 		return ErrInvalid
 	}
-	if spot == nil && seat == nil {
+	if posted == nil && sitting == nil {
 		return nil
 	}
 	b.mu.Lock()
@@ -219,14 +259,11 @@ func (b *Board) Post(account, who string, spot *Spot, seat *Seat) error {
 		return ErrRateLimited
 	}
 	b.prune(now)
-	by := b.tag(account)
-	if spot != nil {
-		b.addSpot(Spot{X: spot.X, Y: spot.Y, Layer: spot.Layer, Kind: spot.Kind, Species: spot.Species,
-			Who: who, By: by, At: now.UnixMilli(), account: account})
+	if posted != nil {
+		b.addSpot(heldSpot{Spot: *posted, shard: shard, account: account, character: character, at: now.UnixMilli()})
 	}
-	if seat != nil {
-		b.setSeat(Seat{X: seat.X, Y: seat.Y, Layer: seat.Layer, Radius: seat.Radius,
-			Who: who, By: by, At: now.UnixMilli(), account: account})
+	if sitting != nil {
+		b.setSeat(heldSeat{Seat: *sitting, shard: shard, account: account, character: character, at: now.UnixMilli()})
 	}
 	return nil
 }
@@ -235,33 +272,33 @@ func (b *Board) Post(account, who string, spot *Spot, seat *Seat) error {
 ================
 addSpot
 
-A spot of the same account, kind, species, layer and cell refreshes that
-row; else it is added, the account's oldest going past SpotsPerAccount and
-the board's oldest past maxSpots.
+A spot of the same shard, account, kind, species, layer and cell
+refreshes that row; else it is added, the account's oldest going past
+SpotsPerAccount and the board's oldest past maxSpots.
 ================
 */
-func (b *Board) addSpot(spot Spot) {
+func (b *Board) addSpot(added heldSpot) {
 	for i, old := range b.spots {
-		if old.account == spot.account && old.Kind == spot.Kind && old.Species == spot.Species &&
-			old.Layer == spot.Layer && sameCell(old.X, old.Y, spot.X, spot.Y) {
-			b.spots[i] = spot
+		if old.shard == added.shard && old.account == added.account && old.Kind == added.Kind &&
+			old.Species == added.Species && old.Layer == added.Layer && sameCell(old.X, old.Y, added.X, added.Y) {
+			b.spots[i] = added
 			return
 		}
 	}
 	held, oldest := 0, -1
 	for i, old := range b.spots {
-		if old.account != spot.account {
+		if old.shard != added.shard || old.account != added.account {
 			continue
 		}
 		held++
-		if oldest < 0 || old.At < b.spots[oldest].At {
+		if oldest < 0 || old.at < b.spots[oldest].at {
 			oldest = i
 		}
 	}
 	if held >= SpotsPerAccount {
 		b.spots = append(b.spots[:oldest], b.spots[oldest+1:]...)
 	}
-	b.spots = append(b.spots, spot)
+	b.spots = append(b.spots, added)
 	if len(b.spots) > maxSpots {
 		b.spots = b.spots[len(b.spots)-maxSpots:]
 	}
@@ -271,26 +308,27 @@ func (b *Board) addSpot(spot Spot) {
 ================
 setSeat
 
-One seat per character; an account's oldest seat goes past
-SeatsPerAccount.
+One seat per character of a shard; an account's oldest seat there goes
+past SeatsPerAccount.
 ================
 */
-func (b *Board) setSeat(seat Seat) {
-	delete(b.seats, seat.Who)
+func (b *Board) setSeat(added heldSeat) {
+	key := added.shard + "\x00" + added.character
+	delete(b.seats, key)
 	held, oldest := 0, ""
-	for who, old := range b.seats {
-		if old.account != seat.account {
+	for k, old := range b.seats {
+		if old.shard != added.shard || old.account != added.account {
 			continue
 		}
 		held++
-		if oldest == "" || old.At < b.seats[oldest].At {
-			oldest = who
+		if oldest == "" || old.at < b.seats[oldest].at {
+			oldest = k
 		}
 	}
 	if held >= SeatsPerAccount {
 		delete(b.seats, oldest)
 	}
-	b.seats[seat.Who] = seat
+	b.seats[key] = added
 }
 
 /*
@@ -303,25 +341,27 @@ Drops the entries past their time.
 func (b *Board) prune(now time.Time) {
 	ms := now.UnixMilli()
 	live := b.spots[:0]
-	for _, spot := range b.spots {
+	for _, s := range b.spots {
 		kept := spotKept
-		if spot.Kind == "pack" {
+		if s.Kind == "pack" {
 			kept = packKept
 		}
-		if ms-spot.At < kept.Milliseconds() {
-			live = append(live, spot)
+		if ms-s.at < kept.Milliseconds() {
+			live = append(live, s)
 		}
 	}
 	b.spots = live
-	for who, seat := range b.seats {
-		if ms-seat.At >= seatKept.Milliseconds() {
-			delete(b.seats, who)
+	for k, s := range b.seats {
+		if ms-s.at >= seatKept.Milliseconds() {
+			delete(b.seats, k)
 		}
 	}
 }
 
-func (b *Board) tag(account string) string {
-	sum := sha256.Sum256([]byte(b.salt + "\x00" + account))
+// tag is the author's account as one reader sees it: stable for that
+// reader, different for every other.
+func (b *Board) tag(reader, author string) string {
+	sum := sha256.Sum256([]byte(b.salt + "\x00" + reader + "\x00" + author))
 	return hex.EncodeToString(sum[:tagBytes])
 }
 

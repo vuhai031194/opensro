@@ -16,25 +16,29 @@ import { readBoard, SharedBoard } from "../src/shared-board";
 import { trustTrouble } from "../src/runtime-escape";
 import { Store, type TroubleSpot } from "../src/store";
 
-test("The board's ages are read against its own clock; rows not of its shape are left out", () => {
+test("The board's ages are read against its own clock; it names no one; rows not of its shape are left out", () => {
 	const body = {
 		now: 1_000_000,
 		spots: [
-			{ x: 10, y: 20, layer: 0, kind: "death", who: "Zin", by: "a1", at: 940_000 },
-			{ x: 10, y: 20, layer: 7, kind: "death", who: "Zin", by: "a1", at: 940_000 },
-			{ x: "10", y: 20, layer: 0, kind: "death", who: "Zin", by: "a1", at: 940_000 },
-			{ x: 1, y: 2, layer: 0, kind: "deadly", species: 1977, who: "Hero", by: "b2", at: 990_000 }
+			{ x: 10, y: 20, layer: 0, kind: "death", by: "a1", mine: true, at: 940_000 },
+			{ x: 10, y: 20, layer: 7, kind: "death", by: "a1", mine: false, at: 940_000 },
+			{ x: "10", y: 20, layer: 0, kind: "death", by: "a1", mine: false, at: 940_000 },
+			{ x: 1, y: 2, layer: 0, kind: "deadly", species: 1977, by: "b2", mine: false, at: 990_000 }
 		],
-		seats: [ { x: 5, y: 6, layer: 0, radius: 80, who: "Hero", by: "b2", at: 999_000 } ]
+		seats: [
+			{ x: 5, y: 6, layer: 0, radius: 80, mine: false, at: 999_000 },
+			{ x: 7, y: 8, layer: 0, radius: 80, mine: true, at: 999_000 }
+		]
 	};
-	const board = readBoard( body, 5_000_000 );
-	assert.deepEqual( board.spots.map( s => [ s.x, s.at, s.species ] ), [ [ 10, 4_940_000, undefined ], [
+	const board = readBoard( body, 5_000_000, "Zin" );
+	assert.deepEqual( board.spots.map( s => [ s.x, s.at, s.species, s.who ] ), [ [ 10, 4_940_000, undefined, "Zin" ], [
 		1,
 		4_990_000,
-		1977
-	] ] );
-	assert.deepEqual( board.seats.map( s => [ s.who, s.at ] ), [ [ "Hero", 4_999_000 ] ] );
-	assert.deepEqual( readBoard( { spots: [] }, 0 ), { spots: [], seats: [] }, "no clock, nothing" );
+		1977,
+		"~b2"
+	] ], "its own spots under its own name, the others' under their tag" );
+	assert.deepEqual( board.seats.map( s => [ s.x, s.at ] ), [ [ 5, 4_999_000 ] ], "its own seat is no crowd" );
+	assert.deepEqual( readBoard( { spots: [] }, 0, "Zin" ), { spots: [], seats: [] }, "no clock, nothing" );
 });
 
 test("A remote spot is trusted when a second account or this machine agrees; alone it only lowers a score", () => {

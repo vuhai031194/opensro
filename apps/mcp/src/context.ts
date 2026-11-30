@@ -221,6 +221,9 @@ export function statusText( c: HeadlessClient, rt: Runtime ): string {
 	// The farm spots this character proved at about its level (spots.ts).
 	const spots = typeof p?.level === "number" ? rt.farmSpots( p.level ) : [];
 	if ( spots.length ) lines.push( `Farm spots for level ${p?.level}: ${spots.join( "; " )}` );
+	// What every player's AI shares (shared-board.ts), so a run can see it arrive.
+	const board = rt.deps.store?.sharedSummary();
+	if ( board ) lines.push( board );
 	const berserk = c.berserkGauge();
 	lines.push(
 		`Berserk: ${berserk}/${BERSERK_FULL}${

@@ -65,12 +65,15 @@ func TestAISharedFilesUnderTheKeysCharacter(t *testing.T) {
 	post := func(body string) map[string]any {
 		return decodeObject(t, performJSON(t, fixture.handler, http.MethodPost, aiSharedPath, body, ""))
 	}
-	answer := post(`{"key":"SROC-1","serverId":"alpha","spot":{"x":-4084,"y":-1158,"kind":"death","who":"AI_NInt"}}`)
+	if forged := post(`{"key":"SROC-1","serverId":"alpha","spot":{"x":0,"y":0,"kind":"death","who":"AI_NInt"}}`); forged["code"] != "BAD_REQUEST" {
+		t.Fatalf("a body naming a character = %v", forged)
+	}
+	answer := post(`{"key":"SROC-1","serverId":"alpha","spot":{"x":-4084,"y":-1158,"kind":"death"}}`)
 	spots, _ := answer["spots"].([]any)
 	if answer["ok"] != true || len(spots) != 1 {
 		t.Fatalf("post = %v", answer)
 	}
-	if spot := spots[0].(map[string]any); spot["who"] != "Zin" || spot["by"] == "tester" {
+	if spot := spots[0].(map[string]any); spot["mine"] != true || spot["who"] != nil || spot["by"] == "tester" {
 		t.Fatalf("spot = %v", spot)
 	}
 	*fixture.now = fixture.now.Add(time.Minute)

@@ -8,9 +8,11 @@ board holds and why). The Silkroad MCP's AI plays with the character's
 control key, so the key is the credential here too: the Agent resolves it
 at the shard as a key sign-in does (key_entry.go), and the board files
 what the AI posts under the character the shard names, never one the body
-names. A view code reads nothing and posts nothing. A resolved key is
-remembered for aiSharedKeyLifetime by its hash, so a read a minute does
-not ask the shard each time. The key is never logged or kept.
+names, on the shard the key resolved at. A view code reads nothing and
+posts nothing. A resolved key is remembered for aiSharedKeyLifetime by its
+hash, so a read a minute does not ask the shard each time; the account is
+still checked on every call, so a blocked account stops at once and a
+revoked key within aiSharedKeyLifetime. The key is never logged or kept.
 
 One POST both posts (a spot, a seat, or neither) and answers the board.
 
@@ -33,12 +35,13 @@ const (
 	aiSharedPath = "/title/ai-shared"
 	// A resolved key's account and character are trusted this long: a key
 	// revoked meanwhile still reads and posts this long at most.
-	aiSharedKeyLifetime = 10 * time.Minute
+	aiSharedKeyLifetime = 2 * time.Minute
 	aiSharedKeysKept    = 1024
 )
 
-// aiSharedKnown is one resolved key: whose AI it is, until when.
+// aiSharedKnown is one resolved key: whose AI it is, where, until when.
 type aiSharedKnown struct {
+	shard     string
 	account   string
 	character string
 	until     time.Time
@@ -83,11 +86,11 @@ func (server *Server) handleAIShared(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "INVALID_ENTRY"})
 	}
-	if err := server.aiShared.Post(known.account, known.character, request.Spot, request.Seat); err != nil {
+	if err := server.aiShared.Post(known.shard, known.account, known.character, request.Spot, request.Seat); err != nil {
 		refuse(err)
 		return
 	}
-	view, err := server.aiShared.Read(known.account)
+	view, err := server.aiShared.Read(known.shard, known.account, known.character)
 	if err != nil {
 		refuse(err)
 		return
@@ -111,6 +114,14 @@ func (server *Server) aiSharedIdentity(w http.ResponseWriter, r *http.Request, k
 	known, found := server.aiSharedKeys[id]
 	server.aiSharedMu.Unlock()
 	if found && now.Before(known.until) {
+		// A blocked account resolves to no credential: its AI stops now,
+		// not when the remembered answer runs out.
+		if _, _, live := server.accounts.Credential(known.account); !live {
+			server.aiSharedMu.Lock()
+			delete(server.aiSharedKeys, id)
+			server.aiSharedMu.Unlock()
+			return aiSharedKnown{}, http.StatusOK, "ACCOUNT_BLOCKED"
+		}
 		return known, http.StatusOK, ""
 	}
 	definition, ok := server.catalog.Resolve(serverID)
@@ -133,7 +144,8 @@ func (server *Server) aiSharedIdentity(w http.ResponseWriter, r *http.Request, k
 		return aiSharedKnown{}, http.StatusForbidden, "CONTROL_KEY_REQUIRED"
 	}
 	server.keyAttempts.Return(clientIP(r))
-	known = aiSharedKnown{account: answer.AccountID, character: answer.CharacterName, until: now.Add(aiSharedKeyLifetime)}
+	known = aiSharedKnown{shard: definition.ID, account: answer.AccountID, character: answer.CharacterName,
+		until: now.Add(aiSharedKeyLifetime)}
 	server.aiSharedMu.Lock()
 	defer server.aiSharedMu.Unlock()
 	if len(server.aiSharedKeys) >= aiSharedKeysKept {

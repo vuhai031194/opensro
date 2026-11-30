@@ -8,8 +8,10 @@ board_test.go - the AI players' shared board
 package aishared
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -24,9 +26,9 @@ func newTestBoard(t *testing.T) (*Board, *time.Time) {
 	return board, &now
 }
 
-func read(t *testing.T, board *Board, account string) View {
+func read(t *testing.T, board *Board, shard, account, character string) View {
 	t.Helper()
-	view, err := board.Read(account)
+	view, err := board.Read(shard, account, character)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,34 +37,59 @@ func read(t *testing.T, board *Board, account string) View {
 
 /*
 ================
-TestBoardSharesSpotsAndSeatsUnderTheBoardsOwnNames
+TestBoardNamesNoOne
 
-Who, By and At are the board's; By names no account and differs by
-account.
+A reader sees no character name, its own entries marked, and each
+author's account under a tag that is its own: two readers cannot match
+tags to follow one player (security review, 2026-11-30: PvP is on).
 ================
 */
-func TestBoardSharesSpotsAndSeatsUnderTheBoardsOwnNames(t *testing.T) {
+func TestBoardNamesNoOne(t *testing.T) {
 	board, now := newTestBoard(t)
-	if err := board.Post("acc1", "Zin", &Spot{X: -4084, Y: -1158, Kind: "death", Who: "Forged"},
+	if err := board.Post("alpha", "acc1", "Zin", &Spot{X: -4084, Y: -1158, Kind: "death"},
 		&Seat{X: 100, Y: 200, Radius: 80}); err != nil {
 		t.Fatal(err)
 	}
-	if err := board.Post("acc2", "Other", &Spot{X: 10, Y: 10, Kind: "deadly", Species: 1977}, nil); err != nil {
+	if err := board.Post("alpha", "acc2", "Hero", &Spot{X: 10, Y: 10, Kind: "deadly", Species: 1977}, nil); err != nil {
 		t.Fatal(err)
 	}
-	view := read(t, board, "acc3")
-	if len(view.Spots) != 2 || len(view.Seats) != 1 || view.Now != now.UnixMilli() {
-		t.Fatalf("view = %+v", view)
+	zin := read(t, board, "alpha", "acc1", "Zin")
+	other := read(t, board, "alpha", "acc3", "Other")
+	if len(zin.Spots) != 2 || len(zin.Seats) != 1 || zin.Now != now.UnixMilli() {
+		t.Fatalf("view = %+v", zin)
 	}
-	first := view.Spots[0]
-	if first.Who != "Zin" || first.At != now.UnixMilli() || first.By == "" || first.By == "acc1" {
-		t.Fatalf("spot = %+v", first)
+	if !zin.Spots[0].Mine || zin.Spots[1].Mine || !zin.Seats[0].Mine || other.Seats[0].Mine {
+		t.Fatalf("mine marks: %+v / %+v", zin, other)
 	}
-	if first.By == view.Spots[1].By {
+	if zin.Spots[0].By == zin.Spots[1].By {
 		t.Fatal("two accounts share one tag")
 	}
-	if view.Seats[0].Who != "Zin" || view.Seats[0].By != first.By {
-		t.Fatalf("seat = %+v", view.Seats[0])
+	if zin.Spots[1].By == other.Spots[1].By {
+		t.Fatal("two readers see one author under the same tag")
+	}
+	encoded, err := json.Marshal(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"Zin", "Hero", "acc1", "acc2", "who"} {
+		if strings.Contains(string(encoded), leak) {
+			t.Fatalf("the view tells %q: %s", leak, encoded)
+		}
+	}
+}
+
+/*
+================
+TestBoardKeepsShardsApart
+================
+*/
+func TestBoardKeepsShardsApart(t *testing.T) {
+	board, _ := newTestBoard(t)
+	if err := board.Post("alpha", "acc", "Zin", &Spot{Kind: "death"}, &Seat{Radius: 80}); err != nil {
+		t.Fatal(err)
+	}
+	if view := read(t, board, "beta", "acc", "Zin"); len(view.Spots) != 0 || len(view.Seats) != 0 {
+		t.Fatalf("another shard reads %+v", view)
 	}
 }
 
@@ -81,14 +108,14 @@ func TestBoardRefusesWhatNoAIWouldSend(t *testing.T) {
 		"negative layer":   {Kind: "stuck", Layer: -1},
 		"negative species": {Kind: "pack", Species: -3},
 	} {
-		if err := board.Post("acc", "Zin", &spot, nil); !errors.Is(err, ErrInvalid) {
+		if err := board.Post("alpha", "acc", "Zin", &spot, nil); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("%s: err = %v", name, err)
 		}
 	}
-	if err := board.Post("acc", "Zin", nil, &Seat{Radius: 400}); !errors.Is(err, ErrInvalid) {
+	if err := board.Post("alpha", "acc", "Zin", nil, &Seat{Radius: 400}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("a seat wider than a hunt: err = %v", err)
 	}
-	if err := board.Post("acc", "", &Spot{Kind: "death"}, nil); !errors.Is(err, ErrInvalid) {
+	if err := board.Post("alpha", "acc", "", &Spot{Kind: "death"}, nil); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("no character: err = %v", err)
 	}
 }
@@ -106,34 +133,34 @@ func TestBoardHoldsLittlePerAccount(t *testing.T) {
 	board, now := newTestBoard(t)
 	for i := 0; i < 5; i++ {
 		*now = now.Add(time.Second)
-		if err := board.Post("acc", "Zin", &Spot{X: 100 + float64(i), Y: 100, Kind: "death"}, nil); err != nil {
+		if err := board.Post("alpha", "acc", "Zin", &Spot{X: 100 + float64(i), Y: 100, Kind: "death"}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if view := read(t, board, "acc"); len(view.Spots) != 1 || view.Spots[0].At != now.UnixMilli() {
+	if view := read(t, board, "alpha", "acc", "Zin"); len(view.Spots) != 1 || view.Spots[0].At != now.UnixMilli() {
 		t.Fatalf("one cell = %+v", view.Spots)
 	}
 	for i := 0; i < SpotsPerAccount+10; i++ {
 		*now = now.Add(time.Second)
-		if err := board.Post("acc", "Zin", &Spot{X: float64(i) * 100, Y: 0, Kind: "stuck"}, nil); err != nil {
+		if err := board.Post("alpha", "acc", "Zin", &Spot{X: float64(i) * 100, Y: 0, Kind: "stuck"}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if view := read(t, board, "acc"); len(view.Spots) != SpotsPerAccount {
+	if view := read(t, board, "alpha", "acc", "Zin"); len(view.Spots) != SpotsPerAccount {
 		t.Fatalf("an account holds %d spots", len(view.Spots))
 	}
-	for _, who := range []string{"A", "B", "C", "D"} {
+	for i, who := range []string{"A", "B", "C", "D"} {
 		*now = now.Add(time.Second)
-		if err := board.Post("acc", who, nil, &Seat{X: 1, Y: 1, Radius: 80}); err != nil {
+		if err := board.Post("alpha", "acc", who, nil, &Seat{X: float64(i), Y: 1, Radius: 80}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	view := read(t, board, "acc")
+	view := read(t, board, "alpha", "acc", "Zin")
 	if len(view.Seats) != SeatsPerAccount {
 		t.Fatalf("an account holds %d seats", len(view.Seats))
 	}
 	for _, seat := range view.Seats {
-		if seat.Who == "A" {
+		if seat.X == 0 {
 			t.Fatal("the oldest seat stayed")
 		}
 	}
@@ -148,22 +175,22 @@ A pack after 90 minutes, a seat after 20, other trouble after 6 hours.
 */
 func TestBoardForgetsAsTheMCPDoes(t *testing.T) {
 	board, now := newTestBoard(t)
-	if err := board.Post("acc", "Zin", &Spot{Kind: "pack"}, &Seat{Radius: 80}); err != nil {
+	if err := board.Post("alpha", "acc", "Zin", &Spot{Kind: "pack"}, &Seat{Radius: 80}); err != nil {
 		t.Fatal(err)
 	}
-	if err := board.Post("acc", "Zin", &Spot{X: 500, Kind: "death"}, nil); err != nil {
+	if err := board.Post("alpha", "acc", "Zin", &Spot{X: 500, Kind: "death"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	*now = now.Add(21 * time.Minute)
-	if view := read(t, board, "acc"); len(view.Seats) != 0 || len(view.Spots) != 2 {
+	if view := read(t, board, "alpha", "acc", "Zin"); len(view.Seats) != 0 || len(view.Spots) != 2 {
 		t.Fatalf("after 21 minutes = %+v", view)
 	}
 	*now = now.Add(70 * time.Minute)
-	if view := read(t, board, "acc"); len(view.Spots) != 1 || view.Spots[0].Kind != "death" {
+	if view := read(t, board, "alpha", "acc", "Zin"); len(view.Spots) != 1 || view.Spots[0].Kind != "death" {
 		t.Fatalf("after 91 minutes = %+v", view.Spots)
 	}
 	*now = now.Add(5 * time.Hour)
-	if view := read(t, board, "acc"); len(view.Spots) != 0 {
+	if view := read(t, board, "alpha", "acc", "Zin"); len(view.Spots) != 0 {
 		t.Fatalf("after 6 hours = %+v", view.Spots)
 	}
 }
@@ -176,18 +203,18 @@ TestBoardPacesEachAccount
 func TestBoardPacesEachAccount(t *testing.T) {
 	board, now := newTestBoard(t)
 	for i := 0; i < WritesPerHour; i++ {
-		if err := board.Post("acc", "Zin", nil, &Seat{Radius: 80}); err != nil {
+		if err := board.Post("alpha", "acc", "Zin", nil, &Seat{Radius: 80}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := board.Post("acc", "Zin", nil, &Seat{Radius: 80}); !errors.Is(err, ErrRateLimited) {
+	if err := board.Post("alpha", "acc", "Zin", nil, &Seat{Radius: 80}); !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("past the pace: err = %v", err)
 	}
-	if err := board.Post("other", "Hero", nil, &Seat{Radius: 80}); err != nil {
+	if err := board.Post("alpha", "other", "Hero", nil, &Seat{Radius: 80}); err != nil {
 		t.Fatalf("another account: err = %v", err)
 	}
 	*now = now.Add(time.Hour)
-	if err := board.Post("acc", "Zin", nil, &Seat{Radius: 80}); err != nil {
+	if err := board.Post("alpha", "acc", "Zin", nil, &Seat{Radius: 80}); err != nil {
 		t.Fatalf("an hour on: err = %v", err)
 	}
 }
