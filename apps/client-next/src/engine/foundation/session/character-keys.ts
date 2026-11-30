@@ -21,6 +21,8 @@ import type {
 } from "@/engine/contracts/session";
 
 const MAX_KEY_LENGTH = 64;
+// Far above the server's viewer places: only a nonsense count is dropped.
+const MAX_VIEWER_COUNT = 1000;
 const MAX_TOKEN_LENGTH = 512;
 const MAX_NAME_LENGTH = 64;
 const MAX_URL_LENGTH = 2048;
@@ -186,6 +188,15 @@ export function keysCommand( action: CharacterKeysAction, apiBase: string ): Ses
 
 /*
 ================
+viewerCount
+================
+*/
+function viewerCount( value: unknown ): boolean {
+	return Number.isInteger( value ) && (value as number) >= 0 && (value as number) <= MAX_VIEWER_COUNT;
+}
+
+/*
+================
 readCharacterKeys
 ================
 */
@@ -205,6 +216,7 @@ export function readCharacterKeys( operationId: number, httpOk: boolean, body: u
 		viewKey: flag( value.viewKey ),
 		spendSilk: flag( value.spendSilk ),
 		showPrivateChat: flag( value.showPrivateChat ),
-		...(typeof value.key === "string" && value.key.length <= MAX_KEY_LENGTH ? { key: value.key } : {})
+		...(typeof value.key === "string" && value.key.length <= MAX_KEY_LENGTH ? { key: value.key } : {}),
+		...(viewerCount( value.viewers ) ? { viewers: value.viewers as number } : {})
 	};
 }

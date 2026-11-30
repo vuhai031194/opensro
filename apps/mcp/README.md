@@ -109,7 +109,10 @@ Port-only: the server has them when it runs with `SRO_CHARACTER_KEYS=1`. The cha
   see the world, the character, the bag and the AI's status line, and nothing they do reaches the game.
   Private chat and letters are hidden unless the owner shows them.
 
-Each key is shown once and stored only as a hash. **Replace** or **Revoke** ends its sessions at once.
+**Show** brings an issued key up again for the owner: the server matches keys by their hash and keeps each text only
+sealed, under a key in its own file (`character-keys.seal`) beside the database. A key issued before that has no copy
+and can only be replaced. The view code's row says how many are watching; **Refresh** reads it again. **Replace** or
+**Revoke** ends a key's sessions at once.
 
 The owner may sign in with their own password while the AI plays: they join it instead of replacing it, use
 every panel, and move only after **Take the controls** (the AI waits until **Let the AI play**). A password

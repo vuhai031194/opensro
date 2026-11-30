@@ -63,7 +63,7 @@ export interface CharacterKeysCommand {
 	readonly kind: "character-keys";
 	readonly operationId: number;
 	readonly characterName: string;
-	readonly action: "status" | "issue" | "revoke" | "options";
+	readonly action: "status" | "issue" | "revoke" | "options" | "reveal";
 	readonly role?: CharacterKeyRole;
 	readonly spendSilk?: boolean;
 	readonly showPrivateChat?: boolean;
@@ -77,7 +77,9 @@ export interface CharacterKeysResult {
 	readonly viewKey?: boolean;
 	readonly spendSilk?: boolean;
 	readonly showPrivateChat?: boolean;
-	/** The key just issued, shown to the owner once. */
+	/** How many watch with the view code now; absent where the server counts none. */
+	readonly viewers?: number;
+	/** The key just issued, or the one the owner asked to see again. */
 	readonly key?: string;
 }
 /** This session's part in a character another session plays or helps. */

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/security/characterkey"
 )
 
@@ -157,5 +158,103 @@ func TestAReplacedControlKeyStopsWorking(t *testing.T) {
 	}
 	if enter(first)["ok"] != false || enter(second)["role"] != "control" {
 		t.Fatal("only the newest control key may work")
+	}
+}
+
+/*
+================
+TestTheOwnerSeesAnIssuedCodeAgain
+================
+*/
+func TestTheOwnerSeesAnIssuedCodeAgain(t *testing.T) {
+	api, _ := newTestAPI(t)
+	api.characterKeys = true
+	handler := authenticatedHandler(t, api, testAccount)
+	postJSON(t, handler, "/character/create", createBody("KeyHero"))
+	manage := func(account string, body map[string]any) map[string]any {
+		body["characterName"] = "KeyHero"
+		return postJSON(t, authenticatedHandler(t, api, account), CharacterKeysPath, body)
+	}
+	if none := manage(testAccount, map[string]any{"action": "reveal", "role": "view"}); none["code"] != "NOT_ISSUED" {
+		t.Fatalf("reveal before any code = %v", none)
+	}
+	code, _ := manage(testAccount, map[string]any{"action": "issue", "role": "view"})["key"].(string)
+	shown := manage(testAccount, map[string]any{"action": "reveal", "role": "view"})
+	if shown["ok"] != true || shown["key"] != code || code == "" {
+		t.Fatalf("reveal = %v, issued %q", shown, code)
+	}
+	if foreign := manage("someone-else", map[string]any{"action": "reveal", "role": "view"}); foreign["code"] != "UNKNOWN_CHARACTER" || foreign["key"] != nil {
+		t.Fatalf("another account read the code: %v", foreign)
+	}
+	if bad := manage(testAccount, map[string]any{"action": "reveal"}); bad["code"] != "BAD_REQUEST" {
+		t.Fatalf("reveal without a role = %v", bad)
+	}
+	// Showing a code ends nobody's session.
+	var ended int
+	api.keyRevoked = func(string, string, characterkey.Role) { ended++ }
+	manage(testAccount, map[string]any{"action": "reveal", "role": "view"})
+	if ended != 0 {
+		t.Fatalf("a reveal ended %d sessions", ended)
+	}
+	manage(testAccount, map[string]any{"action": "revoke", "role": "view"})
+	if gone := manage(testAccount, map[string]any{"action": "reveal", "role": "view"}); gone["code"] != "NOT_ISSUED" {
+		t.Fatalf("a revoked code is still shown: %v", gone)
+	}
+}
+
+/*
+================
+TestACodeWithNoStoredTextSaysSo
+
+A code issued before texts were kept (or whose copy is gone) can only be
+replaced.
+================
+*/
+func TestACodeWithNoStoredTextSaysSo(t *testing.T) {
+	api, authority := newTestAPI(t)
+	api.characterKeys = true
+	handler := authenticatedHandler(t, api, testAccount)
+	postJSON(t, handler, "/character/create", createBody("KeyHero"))
+	var charID int64
+	var division string
+	for _, shard := range authority.DivisionIDs() {
+		authority.ReadCharacters(shard, func(characters []*domain.Character) {
+			for _, c := range characters {
+				if c.Name == "KeyHero" {
+					charID, division = c.ID, shard
+				}
+			}
+		})
+	}
+	if _, err := authority.UpdateCharacterKeys(division, charID, func(keys *domain.CharacterKeys) {
+		keys.ViewHash = "a-hash-with-no-copy"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	answer := postJSON(t, handler, CharacterKeysPath, map[string]any{"characterName": "KeyHero", "action": "reveal", "role": "view"})
+	if answer["code"] != "NOT_STORED" || answer["key"] != nil {
+		t.Fatalf("reveal = %v", answer)
+	}
+}
+
+/*
+================
+TestTheStatusCountsTheViewers
+================
+*/
+func TestTheStatusCountsTheViewers(t *testing.T) {
+	api, _ := newTestAPI(t)
+	api.characterKeys = true
+	api.viewerCount = func(_, name string) int {
+		if name == "KeyHero" {
+			return 3
+		}
+		return 0
+	}
+	handler := authenticatedHandler(t, api, testAccount)
+	postJSON(t, handler, "/character/create", createBody("KeyHero"))
+	status := postJSON(t, handler, CharacterKeysPath, map[string]any{"characterName": "KeyHero", "action": "status"})
+	if status["viewers"] != float64(3) {
+		t.Fatalf("status = %v", status)
 	}
 }

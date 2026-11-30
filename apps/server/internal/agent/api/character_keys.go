@@ -5,7 +5,8 @@ character_keys.go - issuing a character's keys and entering the world with one
 
 Port-only, not native (SRO_CHARACTER_KEYS; owner decision, 2026-11-28).
 Two routes. /character/keys is the owner's, under the account session: read,
-issue and revoke the control key and the view code, and set their switches.
+issue, show again and revoke the control key and the view code, set their
+switches, and count who watches.
 /auth/key-entry is the key holder's, with no session: the key itself buys
 the same short-lived transport and EnterWorld tickets a session would, for
 its one character. The shard remembers which transport tickets came from a
@@ -25,12 +26,14 @@ import (
 
 	log "github.com/sirupsen/logrus"
 
+	"opensro.online/server/internal/data/store"
 	"opensro.online/server/internal/domain"
 	"opensro.online/server/internal/security/auth"
 	"opensro.online/server/internal/security/characterkey"
 )
 
-// The routes, and the actions and tickets they accept.
+// The routes, and the actions and tickets they accept. reveal answers an
+// issued key's text again, to the owner only.
 const (
 	CharacterKeysPath = "/character/keys"
 	KeyEntryPath      = "/auth/key-entry"
@@ -39,6 +42,7 @@ const (
 	keyActionIssue   = "issue"
 	keyActionRevoke  = "revoke"
 	keyActionOptions = "options"
+	keyActionReveal  = "reveal"
 
 	keyTicketResolve    = "resolve"
 	keyTicketTransport  = "transport"
@@ -168,7 +172,7 @@ func (api *API) handleCharacterKeys(w http.ResponseWriter, r *http.Request) {
 	var issued, hash string
 	switch request.Action {
 	case keyActionStatus, keyActionOptions:
-	case keyActionIssue, keyActionRevoke:
+	case keyActionIssue, keyActionRevoke, keyActionReveal:
 		if role != characterkey.RoleControl && role != characterkey.RoleView {
 			writeKeyRefusal(w, "BAD_REQUEST")
 			return
@@ -194,7 +198,7 @@ func (api *API) handleCharacterKeys(w http.ResponseWriter, r *http.Request) {
 	})
 	var keys domain.CharacterKeys
 	var err error
-	if request.Action == keyActionStatus || pending {
+	if request.Action == keyActionStatus || request.Action == keyActionReveal || pending {
 		keys, err = api.store.CharacterKeys(division, charID)
 	} else {
 		keys, err = api.store.UpdateCharacterKeys(division, charID, func(next *domain.CharacterKeys) {
@@ -219,6 +223,35 @@ func (api *API) handleCharacterKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	slot := store.CharacterKeySlot{Division: division, CharID: charID, Role: string(role), Hash: keys.ViewHash}
+	if role == characterkey.RoleControl {
+		slot.Hash = keys.ControlHash
+	}
+	if request.Action == keyActionReveal {
+		if slot.Hash == "" {
+			writeKeyRefusal(w, "NOT_ISSUED")
+			return
+		}
+		text, found, err := api.store.CharacterKeyText(slot)
+		if err != nil {
+			log.WithError(err).Error("agentapi: character key text unavailable")
+			writeKeyRefusal(w, "INTERNAL")
+			return
+		}
+		if !found {
+			writeKeyRefusal(w, "NOT_STORED")
+			return
+		}
+		issued = text
+		log.WithFields(log.Fields{"character": name, "role": role}).Info("agentapi: the owner read a character key again")
+	}
+	if !pending && (request.Action == keyActionIssue || request.Action == keyActionRevoke) {
+		// A key that cannot be kept for showing again still works.
+		if err := api.store.SetCharacterKeyText(slot, issued); err != nil {
+			log.WithError(err).Warn("agentapi: character key text not stored")
+		}
+	}
+
 	// A replaced or revoked key ends its sessions; changed switches make
 	// them enter again under the new ones.
 	for _, ended := range endedRoles(request, role) {
@@ -237,6 +270,9 @@ func (api *API) handleCharacterKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	if issued != "" {
 		response["key"] = issued
+	}
+	if api.viewerCount != nil {
+		response["viewers"] = api.viewerCount(division, name)
 	}
 	writeJSON(w, http.StatusOK, response)
 }

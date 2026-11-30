@@ -5,8 +5,8 @@ keys-panel.ts - character keys over the game
 
 Port-only, not native (SRO_CHARACTER_KEYS). Shown only where the server
 offers keys: on the title, a button that opens the view-code sign-in; on
-the character list, the owner's keys for a character (issue, revoke, the
-two switches, and the new key shown once with Copy); in the world, a badge
+the character list, the owner's keys for a character (issue, show again,
+revoke, the two switches, a key with Copy, and how many watch); in the world, a badge
 while the character is shared - who is playing, the AI's status line, and
 the button that takes or returns the controls.
 
@@ -33,6 +33,8 @@ const WAITING_TEXT = {
 const REFUSAL_TEXT: Readonly<Record<string, string>> = {
 	DISABLED: "Character keys are off on this server.",
 	UNKNOWN_CHARACTER: "That character is not on this account.",
+	NOT_ISSUED: "There is no such key any more.",
+	NOT_STORED: "This key was made before keys could be shown again. Replace it to get one you can show.",
 	NO_SESSION: "Sign in again to manage keys."
 };
 
@@ -159,14 +161,17 @@ export function createKeysPanel( signal: AbortSignal ): KeysPanel {
 	keyRow
 	================
 	*/
-	function keyRow( label: string, role: "control" | "view", issued: boolean ) {
+	function keyRow( label: string, role: "control" | "view", issued: boolean, watching?: number ) {
 		const row = element( "div", "sro-keys__row" );
 		const name = element( "span", "sro-keys__label", label );
-		const state = element( "span", "sro-keys__state", issued ? "issued" : "none" );
-		const act = ( action: "issue" | "revoke" ) => () => {
+		const counted = issued && watching !== undefined ? `, ${watching} watching` : "";
+		const state = element( "span", "sro-keys__state", issued ? `issued${counted}` : "none" );
+		const act = ( action: "issue" | "revoke" | "reveal" ) => () => {
 			pending = { kind: "manage", operationId: ++operation, characterName: character, action, role };
 		};
-		row.append( name, state, button( issued ? "Replace" : "Create", act( "issue" ) ) );
+		row.append( name, state );
+		if ( issued ) row.append( button( "Show", act( "reveal" ) ) );
+		row.append( button( issued ? "Replace" : "Create", act( "issue" ) ) );
 		if ( issued ) row.append( button( "Revoke", act( "revoke" ) ) );
 		return row;
 	}
@@ -216,14 +221,19 @@ export function createKeysPanel( signal: AbortSignal ): KeysPanel {
 		}
 		if ( !result.ok ) {
 			const why = REFUSAL_TEXT[result.code ?? ""] ?? "The server refused the request.";
-			panel.append( element( "p", "sro-keys__note sro-keys__note--error", why ) );
+			panel.append(
+				element( "p", "sro-keys__note sro-keys__note--error", why ),
+				button( "Back to the keys", askStatus )
+			);
 			return;
 		}
 		panel.append(
 			keyRow( "Control key (AI plays)", "control", result.controlKey === true ),
-			keyRow( "View code (watch only)", "view", result.viewKey === true ),
+			keyRow( "View code (watch only)", "view", result.viewKey === true, result.viewers ),
 			toggle( "The AI may spend silk", result.spendSilk === true, "spendSilk" ),
-			toggle( "Viewers see private chat", result.showPrivateChat === true, "showPrivateChat" )
+			toggle( "Viewers see private chat", result.showPrivateChat === true, "showPrivateChat" ),
+			// The count is read when asked: nothing pushes it.
+			button( "Refresh", askStatus )
 		);
 		if ( !result.key ) return;
 		const issued = element( "div", "sro-keys__issued" );
@@ -243,8 +253,8 @@ export function createKeysPanel( signal: AbortSignal ): KeysPanel {
 				"p",
 				"sro-keys__note",
 				/^SROC/.test( result.key ) ?
-					"Shown only once. Keep it secret: it plays this character." :
-					"Shown only once. Anyone with this code can watch this character."
+					"Keep it secret: it plays this character. Show brings it up again." :
+					"Anyone with this code can watch this character. Show brings it up again."
 			)
 		);
 		panel.append( issued );

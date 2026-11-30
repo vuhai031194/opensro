@@ -144,3 +144,19 @@ test("a key sign-in answer is read strictly and a refusal keeps its code", () =>
 		code: "DISABLED"
 	} );
 });
+
+test("the keys answer carries the viewer count and a shown code, and nothing malformed", () => {
+	const answer = keys.readCharacterKeys( 4, true, {
+		ok: true,
+		characterName: "Zin",
+		viewKey: true,
+		viewers: 2,
+		key: "SROV-AB"
+	} );
+	assert.equal( answer.viewers, 2 );
+	assert.equal( answer.key, "SROV-AB" );
+	for ( const viewers of [ -1, 1.5, "2", 1e9, null ] ) {
+		assert.equal( keys.readCharacterKeys( 5, true, { ok: true, viewers } ).viewers, undefined, String( viewers ) );
+	}
+	assert.equal( keys.readCharacterKeys( 6, true, { ok: false, code: "NOT_STORED" } ).code, "NOT_STORED" );
+});

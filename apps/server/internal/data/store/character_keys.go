@@ -33,6 +33,13 @@ CREATE TABLE IF NOT EXISTS character_keys (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS character_keys_control ON character_keys (division, control_hash);
 CREATE INDEX IF NOT EXISTS character_keys_view ON character_keys (division, view_hash);
+CREATE TABLE IF NOT EXISTS character_key_texts (
+  division TEXT    NOT NULL,
+  char_id  INTEGER NOT NULL,
+  role     TEXT    NOT NULL,
+  sealed   BLOB    NOT NULL,
+  PRIMARY KEY (division, char_id, role)
+) WITHOUT ROWID;
 `
 
 /*

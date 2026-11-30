@@ -479,3 +479,38 @@ func TestViewersAreCappedAndCountAgainstNoAccount(t *testing.T) {
 		t.Fatal("revoking the view code ended the playing session")
 	}
 }
+
+/*
+================
+TestCountViewersCountsThoseWatchingACharacter
+================
+*/
+func TestCountViewersCountsThoseWatchingACharacter(t *testing.T) {
+	fixture := newMirrorFixture(t)
+	playing, _ := fixture.session("alice", Grant{Role: GrantControl, Character: mirrorName}, true)
+	view := Grant{Role: GrantView, Character: mirrorName}
+	first, _ := fixture.session("alice", view, false)
+	second, _ := fixture.session("alice", view, false)
+	// A code entered while nobody is followed is not watching yet.
+	if n := fixture.hub.CountViewers(mirrorName); n != 0 {
+		t.Fatalf("before anyone follows: %d", n)
+	}
+	for _, viewer := range []*Session{first, second} {
+		if !fixture.hub.Follow(viewer, playing, mirrorDivision, mirrorName) {
+			t.Fatal("a viewer was refused")
+		}
+	}
+	// The owner sharing the controls is not a viewer.
+	owner, _ := fixture.session("alice", Grant{}, false)
+	fixture.hub.Follow(owner, playing, mirrorDivision, mirrorName)
+	if n := fixture.hub.CountViewers("ALPHA"); n != 2 {
+		t.Fatalf("two watching, counted %d", n)
+	}
+	if n := fixture.hub.CountViewers("someone"); n != 0 {
+		t.Fatalf("another character counted %d", n)
+	}
+	fixture.hub.closeSession(first, nil)
+	if n := fixture.hub.CountViewers(mirrorName); n != 1 {
+		t.Fatalf("after one left: %d", n)
+	}
+}

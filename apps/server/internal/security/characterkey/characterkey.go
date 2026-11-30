@@ -11,8 +11,9 @@ turns a key into short-lived admission tickets for that one character, so a
 key holder never gets an account session.
 
 A key is 16 random bytes in Crockford base32 behind a role prefix, grouped
-for typing. Only its SHA-256 is stored. The two keys are independent, so a
-view code says nothing about the control key.
+for typing. A key is matched by its SHA-256; its text is stored only sealed,
+for the owner to read again. The two keys are independent, so a view code
+says nothing about the control key.
 
 ===========================================================================
 */

@@ -771,6 +771,27 @@ func (h *Hub) mirrorSessionClosed(s *Session) {
 
 /*
 ================
+CountViewers
+
+How many sessions admitted with the character's view code follow it now. A
+code entered while nobody plays waits, and does not count yet.
+================
+*/
+func (h *Hub) CountViewers(characterName string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	viewers := 0
+	for _, candidate := range h.sessions {
+		grant := candidate.Grant()
+		if grant.Role == GrantView && strings.EqualFold(grant.Character, characterName) && candidate.Following() {
+			viewers++
+		}
+	}
+	return viewers
+}
+
+/*
+================
 EvictGrant
 
 Ends every session admitted with the character's key of the role: the owner

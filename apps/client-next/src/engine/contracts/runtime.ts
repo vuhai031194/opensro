@@ -161,7 +161,7 @@ export type CharacterKeysAction =
 		readonly kind: "manage";
 		readonly operationId: number;
 		readonly characterName: string;
-		readonly action: "status" | "issue" | "revoke" | "options";
+		readonly action: "status" | "issue" | "revoke" | "options" | "reveal";
 		readonly role?: import("./session").CharacterKeyRole;
 		readonly spendSilk?: boolean;
 		readonly showPrivateChat?: boolean;

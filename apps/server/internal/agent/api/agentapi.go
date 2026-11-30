@@ -284,6 +284,9 @@ type Config struct {
 	// KeyRevoked ends the live sessions a character's key of the role
 	// admitted; nil in tests with no live sessions.
 	KeyRevoked func(divisionID, characterName string, role characterkey.Role)
+	// ViewerCount is how many sessions watch the character with its view
+	// code now; nil in tests with no live sessions.
+	ViewerCount func(divisionID, characterName string) int
 }
 
 // API serves the agent HTTP surface.
@@ -332,6 +335,7 @@ type API struct {
 	moonlitThiefSuit        bool
 	characterKeys           bool
 	keyRevoked              func(divisionID, characterName string, role characterkey.Role)
+	viewerCount             func(divisionID, characterName string) int
 	keys                    keyBook
 
 	allowedOrigins map[string]struct{}
@@ -416,6 +420,7 @@ func New(config Config) (*API, error) {
 		moonlitThiefSuit:        config.MoonlitThiefSuit,
 		characterKeys:           config.CharacterKeys,
 		keyRevoked:              config.KeyRevoked,
+		viewerCount:             config.ViewerCount,
 		allowedOrigins:          allowedOrigins,
 		revocations:             newAccountRevoker(),
 	}

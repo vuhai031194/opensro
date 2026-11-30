@@ -424,6 +424,9 @@ func openAuthorityPlane(
 	config.KeyRevoked = func(_, characterName string, role characterkey.Role) {
 		ts.Hub.EvictGrant(grantRole(role), characterName)
 	}
+	config.ViewerCount = func(_, characterName string) int {
+		return ts.Hub.CountViewers(characterName)
+	}
 	config.CharacterInPlay = func(divisionID, characterName string) bool {
 		key := divisionID + ":" + strings.ToLower(characterName)
 		_, bound := ts.Hub.BoundSession(key)
