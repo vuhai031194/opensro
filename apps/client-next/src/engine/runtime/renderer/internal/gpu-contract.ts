@@ -97,7 +97,12 @@ before world labels and UI draw.
 */
 export interface VisualStyleDraw {
 	readonly view: GPUTextureView;
-	encode( encoder: GPUCommandEncoder, target: GPUTextureView, depth: GPUTextureView ): void;
+	encode(
+		encoder: GPUCommandEncoder,
+		target: GPUTextureView,
+		depth: GPUTextureView,
+		timing?: GpuTimingFrame
+	): void;
 }
 /*
 ================
@@ -227,7 +232,9 @@ export interface DeviceOwner extends Disposable {
 	visualStyle(
 		width: number,
 		height: number,
-		style: import("@/engine/foundation/rendering/video-options").VisualStyle | undefined
+		style: import("@/engine/foundation/rendering/video-options").VisualStyle | undefined,
+		camera?: import("@/engine/contracts/scene").WorldCamera,
+		skyTint?: readonly [number, number, number]
 	): VisualStyleDraw | undefined;
 	brightness( width: number, height: number, gamma: number ): BloomDraw | undefined;
 	msaa( width: number, height: number, enabled: boolean ): MsaaDraw | undefined;

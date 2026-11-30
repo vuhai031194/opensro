@@ -412,6 +412,8 @@ for (
 		"createSampler",
 		"createTexture",
 		"createBindGroup",
+		"createBuffer",
+		"writeBuffer",
 		"beginRenderPass"
 	]
 ) rules[name].push( visualStyle );

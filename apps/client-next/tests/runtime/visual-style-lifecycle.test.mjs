@@ -23,8 +23,8 @@ const { expandTextRuns } = await import( "../../src/engine/foundation/rendering/
 globalThis.GPUBufferUsage = GPU_BUFFER_USAGE;
 globalThis.GPUTextureUsage = GPU_TEXTURE_USAGE;
 
-test("Default owns nothing, muc-mai allocates lazily, caches depth bind group, and disposes cleanly", () => {
-	const gpu = createStrictGpu(), pipelines = [], shaders = [], bindGroups = [], passes = [];
+test("Default owns nothing, muc-mai runs 2 passes lazily, caches bind groups, and releases everything on Default/dispose", () => {
+	const gpu = createStrictGpu(), pipelines = [], shaders = [], bindGroups = [], passes = [], writes = [];
 	const device = {
 		...gpu.device,
 		createShaderModule( descriptor ) {
@@ -38,6 +38,17 @@ test("Default owns nothing, muc-mai allocates lazily, caches depth bind group, a
 		createBindGroup( descriptor ) {
 			bindGroups.push( descriptor );
 			return gpu.device.createBindGroup( descriptor );
+		},
+		queue: {
+			...gpu.device.queue,
+			writeBuffer( buffer, offset, data ) {
+				writes.push( {
+					buffer,
+					offset,
+					data: new Float32Array( data.buffer, data.byteOffset, data.byteLength / 4 ).slice()
+				} );
+				return gpu.device.queue.writeBuffer( buffer );
+			}
 		}
 	};
 	const stage = createVisualStyle( /** @type {any} */ (device), "bgra8unorm" );
@@ -46,12 +57,14 @@ test("Default owns nothing, muc-mai allocates lazily, caches depth bind group, a
 	const depthB = gpu.device.createTexture( { label: "depth-b", size: [ 64, 64 ] } );
 	const depthViewA = depthA.createView();
 	const depthViewB = depthB.createView();
+	const baselineLive = gpu.live(); // output + depthA + depthB
+	const camera = /** @type {any} */ ({ eye: [ 0, 0, 0 ], target: [ 0, 0, 1 ], fov: Math.PI / 3, near: 1, far: 3500 });
 	/*
 	================
 	encode
 	================
 	*/
-	function encode( draw, depthView ) {
+	function encode( draw, depthView, timing ) {
 		const encoder = gpu.device.createCommandEncoder();
 		const tracked = {
 			...encoder,
@@ -60,33 +73,62 @@ test("Default owns nothing, muc-mai allocates lazily, caches depth bind group, a
 				return encoder.beginRenderPass( descriptor );
 			}
 		};
-		draw.encode( tracked, output.createView(), depthView );
+		draw.encode( tracked, output.createView(), depthView, timing );
 		gpu.device.queue.submit( [ encoder.finish() ] );
 	}
 	try {
-		assert.equal( stage.prepare( 32, 32, "default" ), undefined );
-		assert.equal( stage.prepare( 32, 32, undefined ), undefined );
+		assert.equal( stage.prepare( 32, 32, "default", camera ), undefined );
+		assert.equal( stage.prepare( 32, 32, undefined, camera ), undefined );
 		assert.equal( pipelines.length, 0, "Default compiles no visual-style pipeline" );
 		assert.equal( shaders.length, 0, "Default compiles no shader module" );
-		const first = stage.prepare( 32, 32, "muc-mai" );
+		assert.equal( gpu.live(), baselineLive, "Default allocates zero GPU textures or buffers" );
+
+		const first = stage.prepare( 32, 32, "muc-mai", camera, [ 0.85, 0.82, 0.78 ] );
 		assert.ok( first, "muc-mai returns a VisualStyleDraw" );
-		assert.equal( pipelines.length, 1 );
-		assert.equal( shaders.length, 1 );
-		encode( first, depthViewA );
-		assert.equal( passes[0].label, "visual-style" );
+		assert.equal( pipelines.length, 2, "2-pass Muc Mai compiles wash + composite pipelines" );
+		assert.equal( shaders.length, 2, "2-pass Muc Mai compiles wash + composite shaders" );
+		assert.equal( writes.length, 1, "uniforms written lazily on first prepare" );
+		// sceneColor + washTex + uniformBuffer = 3 owned GPU resources
+		assert.equal( gpu.live(), baselineLive + 3, "allocates sceneColor, washTex, and uniform buffer" );
+		// Verify camera near/far linearization units (10 units = 1 metre: 1->0.1m, 3500->350m).
+		assert.ok( Math.abs( writes[0].data[0] - 0.1 ) < 1e-5, "near converted to metres (0.1 m)" );
+		assert.ok( Math.abs( writes[0].data[1] - 350.0 ) < 1e-4, "far converted to metres (350 m)" );
+
+		const timedPasses = [];
+		const fakeTiming = {
+			pass( name ) {
+				timedPasses.push( name );
+				return { querySet: {}, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 };
+			}
+		};
+		encode( first, depthViewA, fakeTiming );
+		assert.deepEqual(
+			passes.map( p => p.label ),
+			[ "visual-style-wash", "visual-style-composite" ],
+			"exactly 2 fullscreen passes in wash -> composite order"
+		);
+		assert.deepEqual( timedPasses, [ "visual-style-wash", "visual-style-composite" ] );
 		assert.equal( passes[0].colorAttachments[0].loadOp, "clear" );
-		assert.equal( bindGroups.length, 1 );
-		// Repeating with the same depth view reuses the cached bind group.
-		encode( stage.prepare( 32, 32, "muc-mai" ), depthViewA );
-		assert.equal( bindGroups.length, 1, "steady-state frames allocate no new bind group" );
-		// Resizing retires the previous target and rebinds without recompiling.
-		const resized = stage.prepare( 64, 64, "muc-mai" );
+		assert.equal( passes[1].colorAttachments[0].loadOp, "clear" );
+		assert.equal( bindGroups.length, 2, "1 composite bind group + 1 wash bind group" );
+
+		// Steady-state frames reuse both bind groups and skip redundant uniform uploads.
+		encode( stage.prepare( 32, 32, "muc-mai", camera, [ 0.85, 0.82, 0.78 ] ), depthViewA );
+		assert.equal( bindGroups.length, 2, "steady-state frames allocate no new bind group" );
+		assert.equal( writes.length, 1, "steady-state frames skip identical uniform upload" );
+
+		// Resizing retires sceneColor + washTex and rebinds without recompiling.
+		const resized = stage.prepare( 64, 64, "muc-mai", camera, [ 0.85, 0.82, 0.78 ] );
 		assert.throws( () => encode( first, depthViewA ), /Stale visual style target/ );
+		assert.equal( gpu.live(), baselineLive + 3, "old textures retired on resize" );
 		encode( resized, depthViewB );
-		assert.equal( pipelines.length, 1, "resize rebinds without recompiling the pipeline" );
-		assert.equal( bindGroups.length, 2 );
-		// Switching back to Default retires the intermediate target.
-		assert.equal( stage.prepare( 64, 64, "default" ), undefined );
+		assert.equal( pipelines.length, 2, "resize rebinds without recompiling pipelines" );
+		assert.equal( bindGroups.length, 4, "resize creates fresh composite + wash bind groups" );
+		assert.equal( writes.length, 2, "resize updates invWidth/invHeight uniform" );
+
+		// Switching back to Default retires sceneColor, washTex, and uniformBuffer completely.
+		assert.equal( stage.prepare( 64, 64, "default", camera ), undefined );
+		assert.equal( gpu.live(), baselineLive, "switching back to Default frees all stage textures and buffers" );
 		assert.throws( () => encode( resized, depthViewB ), /Stale visual style target/ );
 	} finally {
 		stage.dispose();
@@ -94,8 +136,8 @@ test("Default owns nothing, muc-mai allocates lazily, caches depth bind group, a
 		depthA.destroy();
 		depthB.destroy();
 	}
-	assert.equal( gpu.live(), 0, "all GPU textures released on dispose" );
-	assert.throws( () => stage.prepare( 32, 32, "muc-mai" ), /Visual style owner disposed/ );
+	assert.equal( gpu.live(), 0, "all GPU textures and buffers released on dispose" );
+	assert.throws( () => stage.prepare( 32, 32, "muc-mai", camera ), /Visual style owner disposed/ );
 });
 
 /*

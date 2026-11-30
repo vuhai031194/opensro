@@ -1042,7 +1042,13 @@ export function createRenderer(
 						visualStyle: device.visualStyle(
 							viewport.width,
 							viewport.height,
-							preview ? "default" : video.visualStyle
+							preview ? "default" : video.visualStyle,
+							scene.camera,
+							[
+								(scene.environment[0]! + scene.environment[4]!) * 0.5,
+								(scene.environment[1]! + scene.environment[5]!) * 0.5,
+								(scene.environment[2]! + scene.environment[6]!) * 0.5
+							]
 						),
 						// The video page's brightness step (#3908): prepared
 						// against the presented size, since its intermediate

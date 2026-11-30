@@ -478,7 +478,7 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 						sceneScale.resolveDepth( encoder );
 						depthResolved = true;
 					}
-					visualStyle.encode( encoder, composedView, uiDepth );
+					visualStyle.encode( encoder, composedView, uiDepth, timing );
 				}
 				if ( flares ) {
 					const compute = encoder.beginComputePass( {

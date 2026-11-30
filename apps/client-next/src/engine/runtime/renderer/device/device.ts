@@ -631,9 +631,9 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		while Visual is Default.
 		================
 		*/
-		visualStyle( width, height, style ) {
+		visualStyle( width, height, style, camera, skyTint ) {
 			if ( phase !== "running" || !visualStyleStage ) throw Error( "Visual style device is not ready" );
-			return visualStyleStage.prepare( width, height, style );
+			return visualStyleStage.prepare( width, height, style, camera, skyTint );
 		},
 		/*
 		================
