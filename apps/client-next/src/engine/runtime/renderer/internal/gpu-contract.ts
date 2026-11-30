@@ -97,6 +97,8 @@ before world labels and UI draw.
 */
 export interface VisualStyleDraw {
 	readonly view: GPUTextureView;
+	readonly normalMatView: GPUTextureView;
+	readonly msaaNormalMatView?: GPUTextureView;
 	encode(
 		encoder: GPUCommandEncoder,
 		target: GPUTextureView,
@@ -229,12 +231,17 @@ export interface DeviceOwner extends Disposable {
 	experimentalVideo( value: import("@/engine/foundation/ui/experimental-options").ExperimentalVideo ): void;
 	bloom( width: number, height: number, enabled: boolean ): BloomDraw | undefined;
 	hdr( width: number, height: number, enabled: boolean ): HdrDraw | undefined;
+	visualStyleMode( style: import("@/engine/foundation/rendering/video-options").VisualStyle ): void;
 	visualStyle(
 		width: number,
 		height: number,
 		style: import("@/engine/foundation/rendering/video-options").VisualStyle | undefined,
 		camera?: import("@/engine/contracts/scene").WorldCamera,
-		skyTint?: readonly [number, number, number]
+		skyTint?: readonly [number, number, number],
+		sceneWidth?: number,
+		sceneHeight?: number,
+		msaa?: boolean,
+		diffuseTint?: readonly [number, number, number]
 	): VisualStyleDraw | undefined;
 	brightness( width: number, height: number, gamma: number ): BloomDraw | undefined;
 	msaa( width: number, height: number, enabled: boolean ): MsaaDraw | undefined;
@@ -453,8 +460,9 @@ export interface GeometryCommands {
 	// scratch target consumed by HdrDraw.encodePreview. Portraits use the
 	// original draws because their UI consumer retains native alpha blending.
 	hdrPreview( draws: readonly GeometryDraw[] ): readonly GeometryDraw[];
-	// Port-only, not native: the MSAA stage's draws for single-sampled passes.
-	singleSampled( draws: readonly GeometryDraw[] ): readonly GeometryDraw[];
+	// Port-only, not native: single-sampled siblings (and optional 1-target
+	// native siblings for portraits/dolls when ink-wash MRT is active).
+	singleSampled( draws: readonly GeometryDraw[], nativeTarget?: boolean ): readonly GeometryDraw[];
 	waterReflection(
 		input: { matrix?: Float32Array; height: number; above: boolean; seconds: number; },
 		draws: readonly GeometryDraw[]

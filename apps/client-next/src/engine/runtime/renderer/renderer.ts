@@ -66,6 +66,7 @@ export function createRenderer(
 	diagnostics: import("@/engine/contracts/runtime").RuntimeDiagnostics = {}
 ): Renderer {
 	let video = defaultVideoOptions();
+	let appliedVisualStyle: import("@/engine/foundation/rendering/video-options").VisualStyle = "default";
 	// Experimental > Video, all off (native) until the saved preference arrives.
 	let experimental = experimentalVideo( experimentalOptions() );
 	// #1806: a phone gets the Phone resolution cap. Read once, through the
@@ -156,6 +157,24 @@ export function createRenderer(
 	// Port-only (the 3D viewer): the studio light written over the frame
 	// environment, or null for the environment's own.
 	let viewerLight: import("@/engine/contracts/runtime").ViewerLight | null = null;
+	/*
+	================
+	syncVisualStyleMode
+
+	Keeps the device's lazy ink-wash / MRT pipeline mode aligned with the
+	active frame's effective visual style (always "default" in preview mode).
+	================
+	*/
+	const syncVisualStyleMode = ( nextStyle: import("@/engine/foundation/rendering/video-options").VisualStyle ) => {
+		if ( nextStyle === appliedVisualStyle ) return;
+		appliedVisualStyle = nextStyle;
+		device.visualStyleMode( nextStyle );
+		if ( draw ) {
+			device.images()?.release( draw );
+			draw = null;
+		}
+		frame = null;
+	};
 	return {
 		/*
 		================
@@ -219,6 +238,7 @@ export function createRenderer(
 				device.textureOptions( after[8] === 1, after[9]! );
 				frame = null;
 			}
+			syncVisualStyleMode( preview ? "default" : video.visualStyle ?? "default" );
 		},
 		/*
 		================
@@ -648,6 +668,7 @@ export function createRenderer(
 					followFeatures( device );
 					device.textureOptions( video.records[video.active][8] === 1, video.records[video.active][9]! );
 					device.experimentalVideo( experimental );
+					device.visualStyleMode( appliedVisualStyle );
 					for ( const id of uiTextures.keys() ) dirtyUi.add( id );
 				}
 				if ( device.phase() === "failed" && !(device.recoverable() && deviceRecovery.pending()) ) {
@@ -659,6 +680,7 @@ export function createRenderer(
 				deviceRecovery.running( nowMs );
 				open = device;
 				open.beginFrame();
+				syncVisualStyleMode( preview ? "default" : video.visualStyle ?? "default" );
 				if ( !surface ) {
 					surface = createSurface( canvas, device.surfaceCommands()!, device.format() );
 					frame = createFrame( device.commands()! );
@@ -813,7 +835,8 @@ export function createRenderer(
 							target: device.portraitTarget( "__portrait" + (i + 1) ),
 							depth: portraitDepth!.view,
 							draws: device.geometry()!.singleSampled(
-								staleDraws.live( "party-portrait-" + (i + 1), draws )
+								staleDraws.live( "party-portrait-" + (i + 1), draws ),
+								true
 							)
 						};
 				} ).filter( ( r ): r is NonNullable<typeof r> => r !== null );
@@ -872,7 +895,7 @@ export function createRenderer(
 					partyDraws.push( {
 						target: device.portraitTarget( DOLL2_TEXTURE, w2, h2 ),
 						depth: doll2Depth.view,
-						draws: device.geometry()!.singleSampled( staleDraws.live( "doll2", draws ) )
+						draws: device.geometry()!.singleSampled( staleDraws.live( "doll2", draws ), true )
 					} );
 				}
 				if ( dollTarget && (!dollDepth || dollWidth !== width || dollHeight !== height) ) {
@@ -984,14 +1007,17 @@ export function createRenderer(
 						{
 							target: portraitTarget,
 							depth: portraitDepth!.view,
-							draws: device.geometry()!.singleSampled( staleDraws.live( "portrait", portraitDraws ) )
+							draws: device.geometry()!.singleSampled(
+								staleDraws.live( "portrait", portraitDraws ),
+								true
+							)
 						} :
 						undefined,
 					dollTarget ?
 						{
 							target: dollTarget,
 							depth: dollDepth!.view,
-							draws: device.geometry()!.singleSampled( staleDraws.live( "doll", dollDraws ) )
+							draws: device.geometry()!.singleSampled( staleDraws.live( "doll", dollDraws ), true )
 						} :
 						undefined,
 					partyDraws,
@@ -1048,6 +1074,14 @@ export function createRenderer(
 								(scene.environment[0]! + scene.environment[4]!) * 0.5,
 								(scene.environment[1]! + scene.environment[5]!) * 0.5,
 								(scene.environment[2]! + scene.environment[6]!) * 0.5
+							],
+							sceneWidth,
+							sceneHeight,
+							experimental.msaa,
+							[
+								scene.environment[8]!,
+								scene.environment[9]!,
+								scene.environment[10]!
 							]
 						),
 						// The video page's brightness step (#3908): prepared

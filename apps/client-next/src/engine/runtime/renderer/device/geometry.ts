@@ -159,15 +159,16 @@ export function createGeometryResources(
 ) {
 	let filtered = true, detail = 2, anisotropic = false, mixedCpuUploadBytes = 0;
 	// The HDR stage's scene intermediate flips the colour format every
-	// geometry pipeline renders into, and the MSAA stage flips the sample
-	// count; sceneBindings swaps every draw over to the current pair.
-	let floatScene = false, msaaScene = false, shadowEnabled = false;
+	// geometry pipeline renders into, the MSAA stage flips the sample count,
+	// and Muc Mai flips the ink-wash MRT sibling; sceneBindings swaps all draws.
+	let floatScene = false, msaaScene = false, inkWashScene = false, shadowEnabled = false;
 	const waterReflection = createWaterReflection( created, format, retire );
 	// 8BA130 fixes water MIN/MAG to linear independently of the video filter.
 	const waterSampler = worldSampler;
 	const reflectedBindings = new WeakMap<GeometryDraw, { source: GPUBindGroup; draw: GeometryDraw; }>();
 	const previewBindings = new WeakMap<GeometryDraw, { source: GPUBindGroup; draw: GeometryDraw; }>();
 	const singleSampledBindings: typeof previewBindings = new WeakMap();
+	const nativeBindings: typeof previewBindings = new WeakMap();
 	const geometryBuffers = new Map<GeometryDraw, GPUBuffer[]>();
 	// The shared skinned meshes by their positions array, and the one each
 	// draw uses (sharedMesh, releaseMesh).
@@ -603,14 +604,19 @@ export function createGeometryResources(
 	for each prepared frame.
 	================
 	*/
-	function passSibling( draw: GeometryDraw, bindings: typeof previewBindings, previewCoverage: boolean ) {
+	function passSibling(
+		draw: GeometryDraw,
+		bindings: typeof previewBindings,
+		previewCoverage: boolean,
+		inkWash = false
+	) {
 		const meta = metadata.get( draw ), buffers = geometryBuffers.get( draw );
 		if ( !meta || !buffers ) throw Error( "Unknown or released sibling draw" );
 		let cached = bindings.get( draw );
 		if ( !cached || cached.source !== draw.binding ) {
 			const pipeline = pipelines(
 				meta.state,
-				{ sceneFloat: floatScene, fullscreenPreview: previewCoverage },
+				{ sceneFloat: floatScene, fullscreenPreview: previewCoverage, inkWash, inkWashMrt: false },
 				!!meta.rowStates
 			);
 			cached = {
@@ -648,25 +654,30 @@ export function createGeometryResources(
 
 		Port-only, not native: only the fullscreen preview resolve consumes
 		coverage alpha. Portrait and doll UI textures retain authored alpha.
-		The preview pass is single-sampled, so the MSAA stage needs siblings
-		here even without HDR.
+		The preview pass is single-sampled and single-target, so MSAA and
+		ink-wash MRT need native 1-target siblings here even without HDR.
 		================
 		*/
 		hdrPreview( draws: readonly GeometryDraw[] ): readonly GeometryDraw[] {
-			if ( !floatScene && !msaaScene ) return draws;
-			return draws.map( draw => passSibling( draw, previewBindings, floatScene ) );
+			if ( !floatScene && !msaaScene && !inkWashScene ) return draws;
+			return draws.map( draw => passSibling( draw, previewBindings, floatScene, false ) );
 		},
 		/*
 		================
 		singleSampled
 
-		Port-only, not native: the siblings of the MSAA stage's 4x draws for
-		passes that stay single-sampled (portraits, dolls, deferred particles).
+		Port-only, not native: single-sampled siblings for deferred particles
+		under MSAA, or 1-target native siblings (nativeTarget = true) for
+		portraits and dolls so HUD portraits never see ink-wash or MRT.
 		================
 		*/
-		singleSampled( draws: readonly GeometryDraw[] ): readonly GeometryDraw[] {
+		singleSampled( draws: readonly GeometryDraw[], nativeTarget = false ): readonly GeometryDraw[] {
+			if ( nativeTarget ) {
+				if ( !msaaScene && !inkWashScene ) return draws;
+				return draws.map( draw => passSibling( draw, nativeBindings, false, false ) );
+			}
 			if ( !msaaScene ) return draws;
-			return draws.map( draw => passSibling( draw, singleSampledBindings, false ) );
+			return draws.map( draw => passSibling( draw, singleSampledBindings, false, inkWashScene ) );
 		},
 		/*
         ================
@@ -710,7 +721,7 @@ export function createGeometryResources(
 				if ( !cached || cached.source !== draw.binding ) {
 					const pipeline = pipelines(
 						meta.state,
-						{ sceneFloat: floatScene, msaa: msaaScene },
+						{ sceneFloat: floatScene, msaa: msaaScene, inkWash: inkWashScene, inkWashMrt: false },
 						!!meta.rowStates
 					);
 					const binding = geometryBinding(
@@ -771,10 +782,11 @@ export function createGeometryResources(
 						undefined;
 				},
 				// The receiver draws land in the scene target: the getters
-				// follow the HDR stage's format and the MSAA stage's samples.
+				// follow the HDR stage's format, MSAA samples, and ink-wash MRT.
 				() => (floatScene ? "rgba16float" : format),
 				() => (msaaScene ? MSAA_SAMPLE_COUNT : 1),
-				retire
+				retire,
+				() => inkWashScene
 			);
 			return shadows.prepare( requests, blob );
 		},
@@ -1489,7 +1501,7 @@ export function createGeometryResources(
 						slice( materialSlabs.allocate( materialData.byteLength ), materialData );
 				const selected = pipelines(
 						geometryPipelineState( mat ),
-						{ sceneFloat: floatScene, msaa: msaaScene },
+						{ sceneFloat: floatScene, msaa: msaaScene, inkWash: inkWashScene, inkWashMrt: inkWashScene },
 						!!data.rowStates
 					),
 					clampedSampling = !!(mat?.lightmap || mat?.decal) && !mat?.groundDecal;
@@ -1759,13 +1771,18 @@ export function createGeometryResources(
 		pass. Nothing renders between the flip and the walk's completion.
 		================
 		*/
-		sceneBindings( sceneFloat: boolean, sceneMsaa = false ) {
-			if ( floatScene === sceneFloat && msaaScene === sceneMsaa ) return;
+		sceneBindings( sceneFloat: boolean, sceneMsaa = false, sceneInkWash = false ) {
+			if ( floatScene === sceneFloat && msaaScene === sceneMsaa && inkWashScene === sceneInkWash ) return;
 			floatScene = sceneFloat;
 			msaaScene = sceneMsaa;
+			inkWashScene = sceneInkWash;
 			waterReflection.reformat( sceneFloat ? "rgba16float" : format, sceneMsaa ? MSAA_SAMPLE_COUNT : 1 );
 			for ( const [draw, meta] of metadata ) {
-				const pipeline = pipelines( meta.state, { sceneFloat, msaa: sceneMsaa }, !!meta.rowStates );
+				const pipeline = pipelines(
+					meta.state,
+					{ sceneFloat, msaa: sceneMsaa, inkWash: sceneInkWash, inkWashMrt: sceneInkWash },
+					!!meta.rowStates
+				);
 				DeviceDraw.repipeline(
 					meta.selection,
 					pipeline,

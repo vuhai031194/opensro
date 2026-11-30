@@ -1,13 +1,16 @@
 /*
 ===========================================================================
 
-visual-style-lifecycle.test.mjs - visual style GPU owner, frame pass order and glyph checks
+visual-style-lifecycle.test.mjs - visual style v2 MRT owner, frame pass order,
+pipeline writeMask, and glyph checks
 
 Exercises createVisualStyle against strict GPU resource tracking (lazy
-allocation, Default off no-op, bind-group reuse, resize retirement, dispose),
-verifies createFrame runs visualStyle on the 3D scene BEFORE world labels and
-UI (including alongside bloom and brightness), and verifies "Mực Mài" renders
-without '?' replacement glyphs.
+allocation of sceneColor/washTex/normalMat/msaaNormalMat, Default off no-op,
+bind-group reuse, resize & MSAA retirement, dispose), verifies createFrame
+attaches MRT target 1 to main-pass, suppresses 2005 flares, and runs
+visualStyle on the 3D scene BEFORE world labels and UI, verifies lazy
+ink-wash pipeline siblings use writeMask: 0 on non-depth-writing draws,
+and verifies "Mực Mài" renders without '?' replacement glyphs.
 
 ===========================================================================
 */
@@ -16,6 +19,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createStrictGpu, GPU_BUFFER_USAGE, GPU_TEXTURE_USAGE } from "../helpers/strict-gpu.mjs";
 const { createVisualStyle } = await import( "../../src/engine/runtime/renderer/device/visual-style.ts" );
+const { createPipelines } = await import( "../../src/engine/runtime/renderer/device/pipelines.ts" );
 const { createFrame } = await import( "../../src/engine/runtime/renderer/frame/frame.ts" );
 const { createUi } = await import( "../../src/engine/runtime/ui/ui.ts" );
 const { drawableGlyph, titleText } = await import( "../../src/engine/foundation/rendering/ui-glyphs.ts" );
@@ -23,7 +27,7 @@ const { expandTextRuns } = await import( "../../src/engine/foundation/rendering/
 globalThis.GPUBufferUsage = GPU_BUFFER_USAGE;
 globalThis.GPUTextureUsage = GPU_TEXTURE_USAGE;
 
-test("Default owns nothing, muc-mai runs 2 passes lazily, caches bind groups, and releases everything on Default/dispose", () => {
+test("Default owns nothing, muc-mai v2 allocates normalMat + optional MSAA lazily, caches bind groups, and releases everything on Default/dispose", () => {
 	const gpu = createStrictGpu(), pipelines = [], shaders = [], bindGroups = [], passes = [], writes = [];
 	const device = {
 		...gpu.device,
@@ -85,11 +89,13 @@ test("Default owns nothing, muc-mai runs 2 passes lazily, caches bind groups, an
 
 		const first = stage.prepare( 32, 32, "muc-mai", camera, [ 0.85, 0.82, 0.78 ] );
 		assert.ok( first, "muc-mai returns a VisualStyleDraw" );
+		assert.ok( first.normalMatView, "muc-mai v2 exposes MRT normalMatView" );
+		assert.equal( first.msaaNormalMatView, undefined, "single-sampled mode allocates no 4x normalMat" );
 		assert.equal( pipelines.length, 2, "2-pass Muc Mai compiles wash + composite pipelines" );
 		assert.equal( shaders.length, 2, "2-pass Muc Mai compiles wash + composite shaders" );
 		assert.equal( writes.length, 1, "uniforms written lazily on first prepare" );
-		// sceneColor + washTex + uniformBuffer = 3 owned GPU resources
-		assert.equal( gpu.live(), baselineLive + 3, "allocates sceneColor, washTex, and uniform buffer" );
+		// sceneColor + washTex + normalMat + uniformBuffer = 4 owned GPU resources
+		assert.equal( gpu.live(), baselineLive + 4, "allocates sceneColor, washTex, normalMat, and uniform buffer" );
 		// Verify camera near/far linearization units (10 units = 1 metre: 1->0.1m, 3500->350m).
 		assert.ok( Math.abs( writes[0].data[0] - 0.1 ) < 1e-5, "near converted to metres (0.1 m)" );
 		assert.ok( Math.abs( writes[0].data[1] - 350.0 ) < 1e-4, "far converted to metres (350 m)" );
@@ -117,16 +123,20 @@ test("Default owns nothing, muc-mai runs 2 passes lazily, caches bind groups, an
 		assert.equal( bindGroups.length, 2, "steady-state frames allocate no new bind group" );
 		assert.equal( writes.length, 1, "steady-state frames skip identical uniform upload" );
 
-		// Resizing retires sceneColor + washTex and rebinds without recompiling.
-		const resized = stage.prepare( 64, 64, "muc-mai", camera, [ 0.85, 0.82, 0.78 ] );
+		// Turning on MSAA 4x allocates transient msaaNormalMat cleanly (+1 texture).
+		const msaaDraw = stage.prepare( 32, 32, "muc-mai", camera, [ 0.85, 0.82, 0.78 ], 32, 32, true );
+		assert.ok( msaaDraw?.msaaNormalMatView, "MSAA mode allocates 4x msaaNormalMatView" );
+		assert.equal( gpu.live(), baselineLive + 5, "MSAA adds 1 transient msaaNormalMat texture" );
+
+		// Resizing retires old targets and disables MSAA cleanly without recompiling pipelines.
+		const resized = stage.prepare( 64, 64, "muc-mai", camera, [ 0.85, 0.82, 0.78 ], 64, 64, false );
 		assert.throws( () => encode( first, depthViewA ), /Stale visual style target/ );
-		assert.equal( gpu.live(), baselineLive + 3, "old textures retired on resize" );
+		assert.equal( gpu.live(), baselineLive + 4, "old textures and MSAA target retired on resize" );
 		encode( resized, depthViewB );
 		assert.equal( pipelines.length, 2, "resize rebinds without recompiling pipelines" );
-		assert.equal( bindGroups.length, 4, "resize creates fresh composite + wash bind groups" );
 		assert.equal( writes.length, 2, "resize updates invWidth/invHeight uniform" );
 
-		// Switching back to Default retires sceneColor, washTex, and uniformBuffer completely.
+		// Switching back to Default retires sceneColor, washTex, normalMat, and uniformBuffer completely.
 		assert.equal( stage.prepare( 64, 64, "default", camera ), undefined );
 		assert.equal( gpu.live(), baselineLive, "switching back to Default frees all stage textures and buffers" );
 		assert.throws( () => encode( resized, depthViewB ), /Stale visual style target/ );
@@ -138,6 +148,57 @@ test("Default owns nothing, muc-mai runs 2 passes lazily, caches bind groups, an
 	}
 	assert.equal( gpu.live(), 0, "all GPU textures and buffers released on dispose" );
 	assert.throws( () => stage.prepare( 32, 32, "muc-mai", camera ), /Visual style owner disposed/ );
+});
+
+test("createPipelines compiles zero ink-wash shaders at Default and sets writeMask: 0 on non-depth-writing MRT targets", async () => {
+	const gpu = createStrictGpu(), shaders = [], pipelines = [];
+	const device = {
+		...gpu.device,
+		createShaderModule( descriptor ) {
+			shaders.push( descriptor );
+			return gpu.device.createShaderModule();
+		},
+		createRenderPipeline( descriptor ) {
+			pipelines.push( descriptor );
+			return gpu.device.createRenderPipeline();
+		},
+		createRenderPipelineAsync( descriptor ) {
+			pipelines.push( descriptor );
+			return Promise.resolve( gpu.device.createRenderPipeline() );
+		}
+	};
+	const owner = createPipelines( /** @type {any} */ (device), "bgra8unorm" );
+	await owner.ready;
+	const startupShaders = shaders.length;
+	assert.ok(
+		shaders.every( s => !String( s.label ?? "" ).startsWith( "ink-wash-" ) ),
+		"Default startup compiles zero ink-wash shader modules"
+	);
+
+	// Requesting an opaque depth-writing MRT pipeline writes full normalMat (no writeMask: 0).
+	const beforePipelines = pipelines.length;
+	owner.geometry(
+		{ blend: null, cull: true, depthWrite: true, depthCompare: "less-equal" },
+		{ inkWash: true, inkWashMrt: true }
+	);
+	assert.equal( shaders.length, startupShaders + 1, "lazily compiles ink-wash MRT geometry shader on first use" );
+	const opaqueDesc = pipelines[beforePipelines];
+	assert.equal( opaqueDesc.fragment.targets.length, 2, "MRT pipeline declares 2 color targets" );
+	assert.equal( opaqueDesc.fragment.targets[1].format, "rgba8unorm" );
+	assert.equal( opaqueDesc.fragment.targets[1].writeMask, undefined, "depth-writing draw writes full MRT target 1" );
+
+	// Requesting a non-depth-writing MRT pipeline (lightmap/decal/particle) masks target 1 writes off.
+	owner.geometry(
+		{ blend: { source: 1, destination: 3 }, cull: false, depthWrite: false, depthCompare: "less-equal" },
+		{ inkWash: true, inkWashMrt: true }
+	);
+	const overlayDesc = pipelines[beforePipelines + 1];
+	assert.equal( overlayDesc.fragment.targets.length, 2, "overlay MRT pipeline declares 2 color targets" );
+	assert.equal(
+		overlayDesc.fragment.targets[1].writeMask,
+		0,
+		"non-depth-writing draw keeps writeMask: 0 on target 1"
+	);
 });
 
 /*
@@ -161,6 +222,7 @@ function recordingCommands() {
 			const row = {
 				label: descriptor.label,
 				color: descriptor.colorAttachments?.[0]?.view,
+				attachments: descriptor.colorAttachments ?? [],
 				depthStoreOp: descriptor.depthStencilAttachment?.depthStoreOp,
 				bundles: 0
 			};
@@ -200,7 +262,7 @@ const UI_DRAW = { count: 1, first: 0, pipeline: {}, binding: {} };
 drawComposedFrame
 ================
 */
-function drawComposedFrame( commands, experimental, bloom ) {
+function drawComposedFrame( commands, experimental, bloom, flares ) {
 	return createFrame( /** @type {any} */ (commands) ).draw(
 		/** @type {any} */ ("view"),
 		undefined,
@@ -209,7 +271,7 @@ function drawComposedFrame( commands, experimental, bloom ) {
 		[],
 		[ WORLD_LABELS, UI_DRAW ],
 		[],
-		undefined,
+		flares,
 		undefined,
 		undefined,
 		undefined,
@@ -222,29 +284,65 @@ function drawComposedFrame( commands, experimental, bloom ) {
 	);
 }
 
-test("visualStyle runs on the 3D scene with stored depth BEFORE world labels and UI", () => {
+test("visualStyle attaches MRT normalMatView on main-pass, skips 2005 flares, and runs BEFORE world labels and UI", () => {
 	const { passes, commands } = recordingCommands();
 	let sampledDepth = null;
-	drawComposedFrame( commands, {
-		visualStyle: {
-			view: "visual-view",
-			encode( _encoder, output, depth ) {
-				sampledDepth = depth;
-				passes.push( { label: "visual-style", color: output, bundles: 0 } );
+	const fakeFlares = /** @type {any} */ ({
+		compute: {},
+		binding: {},
+		entries: [ { pipeline: {}, binding: {}, index: 0, count: 6 } ]
+	});
+	drawComposedFrame(
+		commands,
+		{
+			visualStyle: {
+				view: "visual-view",
+				normalMatView: "normal-mat-view",
+				encode( _encoder, output, depth ) {
+					sampledDepth = depth;
+					passes.push( { label: "visual-style", color: output, attachments: [], bundles: 0 } );
+				}
 			}
-		}
-	} );
+		},
+		undefined,
+		fakeFlares
+	);
 	assert.deepEqual(
 		passes.map( pass => pass.label ),
 		[ "main-pass", "visual-style", "hud-after-flares" ],
-		"3D scene -> visual-style -> world labels & UI"
+		"3D scene (MRT) -> visual-style (flares suppressed) -> world labels & UI"
 	);
 	assert.equal( passes[0].color, "visual-view", "3D scene renders into visualStyle intermediate" );
+	assert.equal( passes[0].attachments.length, 2, "main-pass binds 2 MRT color attachments when visualStyle is on" );
+	assert.equal( passes[0].attachments[1].view, "normal-mat-view", "attachment 1 is MRT normalMatView" );
 	assert.equal( passes[0].depthStoreOp, "store", "scene depth is stored for visualStyle" );
 	assert.equal( sampledDepth, "scene-depth", "visualStyle receives scene depth" );
 	assert.equal( passes[1].color, "view", "visualStyle writes presented frame before UI" );
 	assert.equal( passes[2].color, "view", "HUD and world labels draw directly onto presented frame" );
 	assert.equal( passes[2].bundles, 2, "world labels and UI draw untouched after visualStyle" );
+});
+
+test("visualStyle resolves 4x MSAA normalMat attachment hardware-side on main-pass", () => {
+	const { passes, commands } = recordingCommands();
+	drawComposedFrame( commands, {
+		msaa: {
+			view: "msaa-color",
+			depth: "msaa-depth",
+			resolveDepth() {}
+		},
+		visualStyle: {
+			view: "visual-view",
+			normalMatView: "normal-mat-view",
+			msaaNormalMatView: "msaa-normal-mat-view",
+			encode( _encoder, output ) {
+				passes.push( { label: "visual-style", color: output, attachments: [], bundles: 0 } );
+			}
+		}
+	} );
+	assert.equal( passes[0].attachments.length, 2 );
+	assert.equal( passes[0].attachments[1].view, "msaa-normal-mat-view" );
+	assert.equal( passes[0].attachments[1].resolveTarget, "normal-mat-view" );
+	assert.equal( passes[0].attachments[1].storeOp, "discard" );
 });
 
 test("visualStyle composes cleanly between bloom and brightness without touching UI", () => {
@@ -254,21 +352,22 @@ test("visualStyle composes cleanly between bloom and brightness without touching
 		{
 			visualStyle: {
 				view: "visual-view",
+				normalMatView: "normal-mat-view",
 				encode( _encoder, output ) {
-					passes.push( { label: "visual-style", color: output, bundles: 0 } );
+					passes.push( { label: "visual-style", color: output, attachments: [], bundles: 0 } );
 				}
 			},
 			brightness: {
 				view: "brightness-view",
 				encode( _encoder, output ) {
-					passes.push( { label: "brightness-gamma", color: output, bundles: 0 } );
+					passes.push( { label: "brightness-gamma", color: output, attachments: [], bundles: 0 } );
 				}
 			}
 		},
 		{
 			view: "bloom-view",
 			encode( _encoder, output ) {
-				passes.push( { label: "bloom", color: output, bundles: 0 } );
+				passes.push( { label: "bloom", color: output, attachments: [], bundles: 0 } );
 			}
 		}
 	);

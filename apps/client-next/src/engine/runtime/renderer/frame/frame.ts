@@ -338,13 +338,30 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 						}
 					} :
 					{}),
-				colorAttachments: [ {
-					view: msaa ? msaa.view : sceneView,
-					...(msaa ? { resolveTarget: sceneView } : {}),
-					clearValue: { r: 0.035, g: 0.07, b: 0.09, a: 1 },
-					loadOp: "clear",
-					storeOp: msaa ? "discard" as const : "store" as const
-				} ]
+				colorAttachments: [
+					{
+						view: msaa ? msaa.view : sceneView,
+						...(msaa ? { resolveTarget: sceneView } : {}),
+						clearValue: { r: 0.035, g: 0.07, b: 0.09, a: 1 },
+						loadOp: "clear",
+						storeOp: msaa ? "discard" as const : "store" as const
+					},
+					...(visualStyle ?
+						[ {
+							view: msaa && visualStyle.msaaNormalMatView ?
+								visualStyle.msaaNormalMatView :
+								visualStyle.normalMatView,
+							...(msaa && visualStyle.msaaNormalMatView ?
+								{ resolveTarget: visualStyle.normalMatView } :
+								{}),
+							clearValue: { r: 0.5, g: 0.5, b: 0.0, a: 0.0 },
+							loadOp: "clear" as const,
+							storeOp: msaa && visualStyle.msaaNormalMatView ?
+								"discard" as const :
+								"store" as const
+						} ] :
+						[])
+				]
 			} );
 			pass.setBlendConstant( blendFactor );
 			if ( bundles.length ) pass.executeBundles( bundles );
@@ -413,7 +430,16 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 					const tail = encoder.beginRenderPass( {
 						label: "deferred-particles",
 						timestampWrites: timing?.pass( "deferred-particles" ),
-						colorAttachments: [ { view: sceneView, loadOp: "load", storeOp: "store" } ],
+						colorAttachments: [
+							{ view: sceneView, loadOp: "load", storeOp: "store" },
+							...(!msaa && visualStyle ?
+								[ {
+									view: visualStyle.normalMatView,
+									loadOp: "load" as const,
+									storeOp: "store" as const
+								} ] :
+								[])
+						],
 						...(depth ?
 							{
 								depthStencilAttachment: {
@@ -480,7 +506,9 @@ export function createFrame( commands: FrameCommands ): FrameOwner {
 					}
 					visualStyle.encode( encoder, composedView, uiDepth, timing );
 				}
-				if ( flares ) {
+				// Suppress 2005 lens flares while Muc Mai visual style is active so
+				// bright lens discs never clash with the warm Xuan paper sky.
+				if ( flares && !visualStyle ) {
 					const compute = encoder.beginComputePass( {
 						timestampWrites: timing?.pass( "flare-visibility" ),
 						label: "flare-visibility"

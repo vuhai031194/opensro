@@ -44,11 +44,12 @@ export function createCharacterShadows(
 	texture: ( image: ImageDraw ) => GPUTexture,
 	binding: ( draw: GeometryDraw ) => ShadowBinding | undefined,
 	// The receiver draws land in the scene target; the getters follow the
-	// HDR stage's scene format and the MSAA stage's sample count.
+	// HDR stage's scene format, the MSAA stage's sample count, and MRT mode.
 	format: () => GPUTextureFormat,
 	samples: () => number,
 	// The frame that drew a slot may still be recording: the device destroys it.
-	retire: Retire = destroyNow
+	retire: Retire = destroyNow,
+	mrt: () => boolean = () => false
 ) {
 	const caster = device.createShaderModule( {
 		label: "character-shadow-caster",
@@ -110,7 +111,7 @@ struct Out {@builtin(position) p:vec4f,@location(0) uv:vec2f};
 		fragment: { module: resample, entryPoint: "fs", targets: [ { format: "rgba8unorm" } ] },
 		primitive: { topology: "triangle-list" }
 	} );
-	const groundPipeline = ( target: GPUTextureFormat, sampleCount: number ) =>
+	const groundPipeline = ( target: GPUTextureFormat, sampleCount: number, hasMrt: boolean ) =>
 		device.createRenderPipeline( {
 			label: "character-shadow-ground",
 			layout: "auto",
@@ -129,13 +130,16 @@ struct Out {@builtin(position) p:vec4f,@location(0) uv:vec2f};
 			fragment: {
 				module: receiver,
 				entryPoint: "fs",
-				targets: [ {
-					format: target,
-					blend: {
-						color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
-						alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" }
-					}
-				} ]
+				targets: [
+					{
+						format: target,
+						blend: {
+							color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+							alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" }
+						}
+					},
+					...(hasMrt ? [ { format: "rgba8unorm" as const, writeMask: 0 } ] : [])
+				]
 			},
 			primitive: { topology: "triangle-list", cullMode: "none" },
 			depthStencil: {
@@ -147,7 +151,10 @@ struct Out {@builtin(position) p:vec4f,@location(0) uv:vec2f};
 			},
 			multisample: { count: sampleCount }
 		} );
-	let groundFormat = format(), groundSamples = samples(), ground = groundPipeline( groundFormat, groundSamples );
+	let groundFormat = format(),
+		groundSamples = samples(),
+		groundMrt = mrt(),
+		ground = groundPipeline( groundFormat, groundSamples, groundMrt );
 	const sampler = device.createSampler( {
 		minFilter: "linear",
 		magFilter: "linear",
@@ -312,11 +319,12 @@ struct Out {@builtin(position) p:vec4f,@location(0) uv:vec2f};
 					}
 				}
 				const groundTexture = r.blob ? texture( blob! ) : s.filtered;
-				const sceneFormat = format(), sceneSamples = samples();
-				if ( sceneFormat !== groundFormat || sceneSamples !== groundSamples ) {
-					ground = groundPipeline( sceneFormat, sceneSamples );
+				const sceneFormat = format(), sceneSamples = samples(), sceneMrt = mrt();
+				if ( sceneFormat !== groundFormat || sceneSamples !== groundSamples || sceneMrt !== groundMrt ) {
+					ground = groundPipeline( sceneFormat, sceneSamples, sceneMrt );
 					groundFormat = sceneFormat;
 					groundSamples = sceneSamples;
+					groundMrt = sceneMrt;
 				}
 				if ( s.groundTexture !== groundTexture || s.groundPipeline !== ground ) {
 					s.groundTexture = groundTexture;

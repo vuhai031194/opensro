@@ -9,6 +9,12 @@ mip generation, and the samplers they bind.
 ===========================================================================
 */
 import { NATIVE_CHARACTER_LIGHTING } from "@/engine/foundation/rendering/video-options";
+import {
+	ENVIRONMENT_STRUCT_WGSL,
+	INK_WASH_IMAGE_MRT_SOURCE,
+	inkWashGeometrySource,
+	inkWashSkyShaderSource
+} from "./ink-wash-shader";
 import { MSAA_SAMPLE_COUNT } from "./msaa";
 import {
 	D3DBLEND_BLENDFACTOR,
@@ -45,6 +51,8 @@ export interface SceneSurface {
 	readonly sceneFloat?: boolean;
 	readonly msaa?: boolean;
 	readonly fullscreenPreview?: boolean;
+	readonly inkWash?: boolean;
+	readonly inkWashMrt?: boolean;
 }
 
 /*
@@ -55,8 +63,10 @@ The one cache key for a surface's stage pair: the sky and image pipeline
 families here and the device's sky draws (device.ts) key by it.
 ================
 */
-export function sceneStageKey( { sceneFloat = false, msaa = false }: SceneSurface ) {
-	return (sceneFloat ? "hdr" : "ldr") + (msaa ? "|msaa" : "");
+export function sceneStageKey(
+	{ sceneFloat = false, msaa = false, inkWash = false, inkWashMrt = false }: SceneSurface
+) {
+	return (sceneFloat ? "hdr" : "ldr") + (msaa ? "|msaa" : "") + (inkWash ? "|iw" : "") + (inkWashMrt ? "|mrt" : "");
 }
 
 // The pair a material that blends without naming one draws with.
@@ -279,8 +289,7 @@ struct Out {@builtin(position) position:vec4f,@location(0) uv:vec2f}
 	// bloom chain, they compile lazily on first enabled use: a native-only
 	// device never compiles them. The float target format is the one owner.
 	const SCENE_FLOAT_FORMAT: GPUTextureFormat = "rgba16float";
-	const environmentStruct =
-		`struct Environment {zenith:vec4f,horizon:vec4f,diffuse:vec4f,ambient:vec4f,forward:vec4f,right:vec4f,up:vec4f,fog:vec4f,settings:vec4f,water:vec4f,shadow:vec4f,scatter:vec4f,skyTime:vec4f,sun:vec4f,lunar:vec4f,stars:array<vec4f,3>,terrainFog:vec4f,terrainBand:vec4f,reflection:vec4f,sunDirection:vec4f,stages:vec4f,stages2:vec4f,shadowMatrix:mat4x4f}`;
+	const environmentStruct = ENVIRONMENT_STRUCT_WGSL;
 	const skyShader = created.createShaderModule( {
 		code: environmentStruct + `
 @group(0) @binding(0) var<uniform> env:Environment;
@@ -331,6 +340,11 @@ fn skyNoise(p:vec2f)->f32{
 	// lazily-filled map keyed by the pair.
 	const skyStagePipelines = new Map<string, GPURenderPipeline>(),
 		imageStagePipelines = new Map<string, GPURenderPipeline>();
+	// Lazy Muc Mai v2 shader modules: compiled only when Visual === "muc-mai",
+	// so a Default device never compiles or allocates them.
+	let inkWashSkyShader: GPUShaderModule | undefined,
+		inkWashSkyMrtShader: GPUShaderModule | undefined,
+		imageMrtShader: GPUShaderModule | undefined;
 	/*
 	================
 	stageSibling
@@ -343,9 +357,9 @@ fn skyNoise(p:vec2f)->f32{
 	function stageSibling(
 		family: Map<string, GPURenderPipeline>,
 		module: GPUShaderModule,
-		{ sceneFloat = false, msaa = false }: SceneSurface
+		{ sceneFloat = false, msaa = false, inkWash = false, inkWashMrt = false }: SceneSurface
 	) {
-		const key = sceneStageKey( { sceneFloat, msaa } );
+		const key = sceneStageKey( { sceneFloat, msaa, inkWash, inkWashMrt } );
 		let selected = family.get( key );
 		if ( !selected ) {
 			selected = created.createRenderPipeline( {
@@ -354,7 +368,10 @@ fn skyNoise(p:vec2f)->f32{
 				fragment: {
 					module,
 					entryPoint: "fs",
-					targets: [ { format: sceneFloat ? SCENE_FLOAT_FORMAT : format } ]
+					targets: [
+						{ format: sceneFloat ? SCENE_FLOAT_FORMAT : format },
+						...(inkWashMrt ? [ { format: "rgba8unorm" as const } ] : [])
+					]
 				},
 				primitive: { topology: "triangle-list" },
 				depthStencil: { format: "depth24plus", depthWriteEnabled: false, depthCompare: "always" },
@@ -771,6 +788,11 @@ if(env.stages2.w>0.5&&material.reflection.z>0.5&&material.skin.z==0.0&&material.
 	const geometryShader = created.createShaderModule( { code: geometrySource( false ) } );
 	// The row-state variant, compiled when the first draw with row states asks.
 	let rowStateShader: GPUShaderModule | undefined;
+	// Lazy Muc Mai v2 geometry shader siblings (compiled only when Visual === "muc-mai").
+	let inkWashGeometryShader: GPUShaderModule | undefined,
+		inkWashGeometryMrtShader: GPUShaderModule | undefined,
+		inkWashRowStateShader: GPUShaderModule | undefined,
+		inkWashRowStateMrtShader: GPUShaderModule | undefined;
 	/*
 	================
 	geometryDescriptor
@@ -783,7 +805,8 @@ if(env.stages2.w>0.5&&material.reflection.z>0.5&&material.skin.z==0.0&&material.
 		state: GeometryPipelineState,
 		target: GPUTextureFormat = format,
 		previewCoverage = false,
-		module = geometryShader
+		module = geometryShader,
+		inkWashMrt = false
 	): GPURenderPipelineDescriptor => {
 		const blend = state.blend ? blendState( state.blend ) : undefined;
 		const overwrite = blend?.color.srcFactor === "one" && blend.color.dstFactor === "zero";
@@ -818,7 +841,18 @@ if(env.stages2.w>0.5&&material.reflection.z>0.5&&material.skin.z==0.0&&material.
 			fragment: {
 				module,
 				entryPoint: previewCoverage && (!blend || overwrite) ? "fsPreviewOpaque" : "fs",
-				targets: [ { format: target, ...(blend ? { blend } : {}) } ]
+				targets: [
+					{ format: target, ...(blend ? { blend } : {}) },
+					// Non-depth-writing overlays (lightmaps, terrain overlays, decals, particles,
+					// sky meshes) keep writeMask: 0 so they never corrupt underlying normal/matID.
+					...(inkWashMrt ?
+						[
+							state.depthWrite ?
+								{ format: "rgba8unorm" as const } :
+								{ format: "rgba8unorm" as const, writeMask: 0 }
+						] :
+						[])
+				]
 			},
 			primitive: {
 				topology: "triangle-list",
@@ -902,40 +936,92 @@ if(env.stages2.w>0.5&&material.reflection.z>0.5&&material.skin.z==0.0&&material.
 			return anisotropic ? anisotropicLightmapSampler : lightmapSampler;
 		},
 		sky( surface: SceneSurface = {} ) {
-			if ( !surface.sceneFloat && !surface.msaa ) return skyPipeline!;
-			return stageSibling( skyStagePipelines, skyShader, surface );
+			if ( !surface.sceneFloat && !surface.msaa && !surface.inkWash && !surface.inkWashMrt ) return skyPipeline!;
+			const module = surface.inkWash ?
+				(surface.inkWashMrt ?
+					(inkWashSkyMrtShader ??= created.createShaderModule( {
+						label: "ink-wash-sky-mrt",
+						code: inkWashSkyShaderSource( true )
+					} )) :
+					(inkWashSkyShader ??= created.createShaderModule( {
+						label: "ink-wash-sky",
+						code: inkWashSkyShaderSource( false )
+					} ))) :
+				skyShader;
+			return stageSibling( skyStagePipelines, module, surface );
 		},
 		mips: () => mipPipeline!,
 		image( surface: SceneSurface = {} ) {
-			if ( !surface.sceneFloat && !surface.msaa ) return pipeline!;
-			return stageSibling( imageStagePipelines, shader, surface );
+			if ( !surface.sceneFloat && !surface.msaa && !surface.inkWashMrt ) return pipeline!;
+			const module = surface.inkWashMrt ?
+				(imageMrtShader ??= created.createShaderModule( {
+					label: "ink-wash-image-mrt",
+					code: INK_WASH_IMAGE_MRT_SOURCE
+				} )) :
+				shader;
+			return stageSibling( imageStagePipelines, module, surface );
 		},
 		/*
 ================
 geometry
 
 The geometry pipeline for state, compiled on first use. The HDR stage's
-rgba16float sibling and the MSAA stage's 4x sibling compile lazily under
-the same rule, and so does each one's row-state variant (rowStates, for a
-draw uploaded with Geometry.rowStates).
+rgba16float sibling, the MSAA stage's 4x sibling, and the Muc Mai v2
+ink-wash/MRT siblings compile lazily under the same rule, and so does
+each one's row-state variant (rowStates, for a draw uploaded with
+Geometry.rowStates).
 ================
 		*/
 		geometry(
 			state: GeometryPipelineState,
-			{ sceneFloat = false, fullscreenPreview = false, msaa = false }: SceneSurface = {},
+			{
+				sceneFloat = false,
+				fullscreenPreview = false,
+				msaa = false,
+				inkWash = false,
+				inkWashMrt = false
+			}: SceneSurface = {},
 			rowStates = false
 		) {
 			const previewCoverage = sceneFloat && fullscreenPreview;
 			const key = geometryPipelineKey( state ) + (sceneFloat ? "|hdr" : "") +
-				(previewCoverage ? "|preview" : "") + (msaa ? "|msaa" : "") + (rowStates ? "|rows" : "");
+				(previewCoverage ? "|preview" : "") + (msaa ? "|msaa" : "") + (inkWash ? "|iw" : "") +
+				(inkWashMrt ? "|mrt" : "") + (rowStates ? "|rows" : "");
 			let selected = geometryPipelines.get( key );
 			if ( !selected ) {
-				if ( rowStates ) rowStateShader ??= created.createShaderModule( { code: geometrySource( true ) } );
+				let module: GPUShaderModule;
+				if ( inkWash ) {
+					if ( rowStates ) {
+						module = inkWashMrt ?
+							(inkWashRowStateMrtShader ??= created.createShaderModule( {
+								label: "ink-wash-geometry-rows-mrt",
+								code: inkWashGeometrySource( true, true )
+							} )) :
+							(inkWashRowStateShader ??= created.createShaderModule( {
+								label: "ink-wash-geometry-rows",
+								code: inkWashGeometrySource( true, false )
+							} ));
+					} else {
+						module = inkWashMrt ?
+							(inkWashGeometryMrtShader ??= created.createShaderModule( {
+								label: "ink-wash-geometry-mrt",
+								code: inkWashGeometrySource( false, true )
+							} )) :
+							(inkWashGeometryShader ??= created.createShaderModule( {
+								label: "ink-wash-geometry",
+								code: inkWashGeometrySource( false, false )
+							} ));
+					}
+				} else {
+					if ( rowStates ) rowStateShader ??= created.createShaderModule( { code: geometrySource( true ) } );
+					module = rowStates ? rowStateShader! : geometryShader;
+				}
 				const descriptor = geometryDescriptor(
 					state,
 					sceneFloat ? SCENE_FLOAT_FORMAT : format,
 					previewCoverage,
-					rowStates ? rowStateShader : geometryShader
+					module,
+					inkWashMrt
 				);
 				if ( msaa ) descriptor.multisample = { count: MSAA_SAMPLE_COUNT };
 				selected = created.createRenderPipeline( descriptor );

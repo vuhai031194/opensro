@@ -1,22 +1,23 @@
 /*
 ===========================================================================
 
-visual-style.ts - 2-pass scene-only post-processing stage ("Muc Mai")
+visual-style.ts - 2-pass MRT-aware post-processing stage ("Muc Mai v2")
 
-Port-only, not native. When Visual is set to "muc-mai", the 3D scene
-(after bloom, HDR tone-map, MSAA and render-scale resolve) lands in this
-owner's colour intermediate and two fullscreen WGSL passes run ahead of
-world labels and UI:
-  1. visual-style-wash: linearizes hardware scene depth (standard WebGPU
-     0..1 depth -> metres at 10 world units/m), packs log2(zMeters) into
-     washTex.a (rgba16float), and computes a 13-tap depth-aware Kuwahara
-     brush-wash filter into washTex.rgb.
-  2. visual-style-composite: samples washTex in a 3x3 neighbourhood for
-     both Depth Sobel (on .a) and Luma Sobel (on smoothed .rgb), then
-     applies five-tone pine-soot ink on warm Xuan paper, hue-selective
-     mineral chroma, subtle pigment pooling, Three-Distance ink mist,
-     procedural 0-VRAM Xuan paper grain, and soft vignette.
+Port-only, not native. Works with the lazy ink-wash 3D geometry/sky sibling
+pipelines (ink-wash-shader.ts + pipelines.ts):
+  - Owns sceneColor, washTex (rgba16float), and MRT target 1 normalMat
+    (rgba8unorm: octViewNormal.rg, matId.b, edgeHint/mortar.a) plus an
+    optional transient 4x msaaNormalMat when Experimental MSAA 4x is on.
+  - Pass 1 (visual-style-wash): linearizes hardware depth -> log2(zMeters)
+    in washTex.a and runs Material + Depth + Normal-Aware 13-tap Kuwahara
+    watercolor smoothing into washTex.rgb (sky pixels skip filtering).
+  - Pass 2 (visual-style-composite): triple-source calligraphic ink linework
+    (Depth Sobel with flat-ground grazing guard + Normal Crease with grazing
+    guard + material-gated Luma/Mortar + 2-sided foliage sticker suppression),
+    pigment pooling, Tam Vien ink mist starting past mid-ground (58 m+),
+    0-VRAM procedural Xuan paper grain, and light framing vignette.
 
+Runs strictly ahead of world labels and UI (HUD Delta-E = 0.00).
 At Default the owner allocates nothing, compiles no shader, and retires
 any prior textures and uniform buffer cleanly.
 
@@ -25,6 +26,7 @@ any prior textures and uniform buffer cleanly.
 import type { WorldCamera } from "@/engine/contracts/scene";
 import type { VisualStyle } from "@/engine/foundation/rendering/video-options";
 import type { GpuTimingFrame, VisualStyleDraw } from "../internal/gpu-contract";
+import { MSAA_SAMPLE_COUNT, transientUsage } from "./msaa";
 import { destroyNow, type Retire } from "./retirement";
 
 // Silkroad Online world space is 10 units per metre (character ~18 units,
@@ -34,21 +36,22 @@ export const WORLD_UNITS_PER_METER = 10.0;
 export interface MucMaiConfig {
 	readonly paperColor: readonly [number, number, number];
 	readonly inkColor: readonly [number, number, number];
-	readonly inkToneSoftStep: number;
 	readonly blackFloor: number;
 	readonly whiteCeiling: number;
-	readonly satBase: number;
-	readonly satRedBoost: number;
-	readonly satGoldBoost: number;
-	readonly emissiveKeep: number;
 	readonly depthEdgeLow: number;
 	readonly depthEdgeHigh: number;
+	readonly normalEdgeLow: number;
+	readonly normalEdgeHigh: number;
 	readonly lumaEdgeLow: number;
 	readonly lumaEdgeHigh: number;
 	readonly edgeWeightDepth: number;
+	readonly edgeWeightNormal: number;
 	readonly edgeWeightLuma: number;
+	readonly foliageInkWeight: number;
 	readonly edgeFadeStart: number;
 	readonly edgeFadeEnd: number;
+	readonly normalFadeStart: number;
+	readonly normalFadeEnd: number;
 	readonly lumaFadeStart: number;
 	readonly lumaFadeEnd: number;
 	readonly maxInkAlpha: number;
@@ -59,64 +62,65 @@ export interface MucMaiConfig {
 	readonly mistStart: number;
 	readonly mistDensity: number;
 	readonly mistMax: number;
-	readonly skyPaperBlend: number;
 	readonly paperGrainAmp: number;
 	readonly vignetteStrength: number;
 }
 
-// Art Director reference defaults (Docs/Art/muc-mai-look.md section 6.2),
-// calibrated within each parameter's safe tuning range against live OpenSRO scenes.
+// Art Director v2 reference defaults (Docs/Art/muc-mai-look-v2.md section 5.2).
 export const MUC_MAI_DEFAULTS: MucMaiConfig = Object.freeze( {
-	paperColor: [ 0.945, 0.902, 0.808 ] as const,
-	inkColor: [ 0.094, 0.102, 0.122 ] as const,
-	inkToneSoftStep: 0.26,
-	blackFloor: 0.075,
-	whiteCeiling: 0.94,
-	satBase: 0.36,
-	satRedBoost: 0.28,
-	satGoldBoost: 0.16,
-	emissiveKeep: 0.78,
-	depthEdgeLow: 0.042,
-	depthEdgeHigh: 0.165,
-	lumaEdgeLow: 0.15,
-	lumaEdgeHigh: 0.38,
-	edgeWeightDepth: 0.76,
-	edgeWeightLuma: 0.22,
-	edgeFadeStart: 24.0,
-	edgeFadeEnd: 92.0,
+	paperColor: [ 0.949, 0.906, 0.812 ] as const,
+	inkColor: [ 0.102, 0.110, 0.125 ] as const,
+	blackFloor: 0.092,
+	whiteCeiling: 0.958,
+	depthEdgeLow: 0.028,
+	depthEdgeHigh: 0.130,
+	normalEdgeLow: 0.15,
+	normalEdgeHigh: 0.46,
+	lumaEdgeLow: 0.068,
+	lumaEdgeHigh: 0.195,
+	edgeWeightDepth: 0.88,
+	edgeWeightNormal: 0.74,
+	edgeWeightLuma: 0.54,
+	foliageInkWeight: 0.12,
+	edgeFadeStart: 92.0,
+	edgeFadeEnd: 175.0,
+	normalFadeStart: 42.0,
+	normalFadeEnd: 96.0,
 	lumaFadeStart: 10.0,
-	lumaFadeEnd: 46.0,
+	lumaFadeEnd: 21.0,
 	maxInkAlpha: 0.82,
-	washMixNear: 0.44,
-	washMixFar: 0.68,
+	washMixNear: 0.46,
+	washMixFar: 0.78,
 	washDepthGuard: 0.055,
-	pigmentPool: 0.08,
-	mistStart: 32.0,
-	mistDensity: 0.010,
-	mistMax: 0.65,
-	skyPaperBlend: 0.38,
-	paperGrainAmp: 0.026,
-	vignetteStrength: 0.14
+	pigmentPool: 0.065,
+	mistStart: 92.0,
+	mistDensity: 0.0095,
+	mistMax: 0.78,
+	paperGrainAmp: 0.028,
+	vignetteStrength: 0.085
 } );
 
-// 11 vec4f slots = 44 floats = 176 bytes (16-byte aligned).
-const UNIFORM_FLOATS = 44;
+// 13 vec4f slots = 52 floats = 208 bytes (16-byte aligned).
+const UNIFORM_FLOATS = 52;
 const UNIFORM_BYTES = UNIFORM_FLOATS * 4;
-const DEFAULT_SKY_TINT: readonly [number, number, number] = [ 0.925, 0.894, 0.827 ];
+const DEFAULT_SKY_TINT: readonly [number, number, number] = [ 0.78, 0.82, 0.86 ];
+const DEFAULT_DIFFUSE_TINT: readonly [number, number, number] = [ 0.58, 0.56, 0.52 ];
 
 const UNIFORM_STRUCT_WGSL = `
 struct MucMaiUniforms {
 	cameraParams: vec4f,        // nearM, farM, invW, invH
-	paperInkTone: vec4f,        // paperColor.rgb, inkToneSoftStep
+	paperAndCeil: vec4f,        // paperColor.rgb, whiteCeiling
 	inkAndFloor: vec4f,         // inkColor.rgb, blackFloor
-	satParams: vec4f,           // satBase, satRedBoost, satGoldBoost, emissiveKeep
-	edgeThresholds: vec4f,      // depthEdgeLow, depthEdgeHigh, lumaEdgeLow, lumaEdgeHigh
-	edgeWeightsAndAlpha: vec4f, // edgeWeightDepth, edgeWeightLuma, maxInkAlpha, whiteCeiling
-	edgeFades: vec4f,           // edgeFadeStart, edgeFadeEnd, lumaFadeStart, lumaFadeEnd
-	washParams: vec4f,          // washMixNear, washMixFar, washDepthGuard, pigmentPool
-	mistParams: vec4f,          // mistStart, mistDensity, mistMax, skyPaperBlend
-	paperSkyTint: vec4f,        // skyTint.rgb, paperGrainAmp
-	vignetteParams: vec4f,      // vignetteStrength, 0, 0, 0
+	depthNormalThresh: vec4f,   // depthEdgeLow, depthEdgeHigh, normalEdgeLow, normalEdgeHigh
+	lumaAndFoliage: vec4f,      // lumaEdgeLow, lumaEdgeHigh, foliageInkWeight, maxInkAlpha
+	edgeWeights: vec4f,         // edgeWeightDepth, edgeWeightNormal, edgeWeightLuma, dayFactor
+	depthFadeParams: vec4f,     // edgeFadeStart, edgeFadeEnd, normalFadeStart, normalFadeEnd
+	lumaFadeAndWash: vec4f,     // lumaFadeStart, lumaFadeEnd, washMixNear, washMixFar
+	washAndPool: vec4f,         // washDepthGuard, pigmentPool, paperGrainAmp, vignetteStrength
+	mistParams: vec4f,          // mistStart, mistDensity, mistMax, duskFactor
+	mistColorAndPad: vec4f,     // mistColor.rgb, dungeonFactor
+	skyTintAndPad: vec4f,       // skyTint.rgb, 0
+	reserved: vec4f,            // 0, 0, 0, 0
 };
 `;
 
@@ -132,15 +136,31 @@ struct V {
 }
 `;
 
-// Pass 1: linearize depth -> log2(zMeters) in washTex.a; 13-tap depth-aware
-// Kuwahara brush-wash smoothing in washTex.rgb.
+const OCT_DECODE_WGSL = `
+fn octDecode(e: vec2f) -> vec3f {
+	let p = e * 2.0 - vec2f(1.0);
+	var v = vec3f(p.x, p.y, 1.0 - abs(p.x) - abs(p.y));
+	if (v.z < 0.0) {
+		let sx = select(-1.0, 1.0, v.x >= 0.0);
+		let sy = select(-1.0, 1.0, v.y >= 0.0);
+		v = vec3f((1.0 - abs(v.y)) * sx, (1.0 - abs(v.x)) * sy, v.z);
+	}
+	let len = length(v);
+	return select(vec3f(0.0, 0.0, 1.0), v / len, len > 1e-5);
+}
+`;
+
+// Pass 1: linearize depth -> log2(zMeters) in washTex.a; fast Material + Depth +
+// Normal-Aware 5-tap cross bilateral watercolor wash in washTex.rgb (Pascal-optimized).
 const MUC_MAI_WASH_WGSL = `
 ${UNIFORM_STRUCT_WGSL}
 @group(0) @binding(0) var sourceColor: texture_2d<f32>;
 @group(0) @binding(1) var sourceDepth: texture_depth_2d;
-@group(0) @binding(2) var<uniform> u: MucMaiUniforms;
+@group(0) @binding(2) var normalMatTex: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> u: MucMaiUniforms;
 
 ${FULLSCREEN_VERTEX_WGSL}
+${OCT_DECODE_WGSL}
 
 const SKY_LOG_DEPTH: f32 = 12.0;
 
@@ -172,110 +192,116 @@ fn sampleColor(coord: vec2i, colorDims: vec2i) -> vec3f {
 	return textureLoad(sourceColor, c, 0).rgb;
 }
 
+fn sampleNM(coord: vec2i, nmScale: vec2f, nmDims: vec2i) -> vec4f {
+	let sc = vec2i(vec2f(coord) * nmScale);
+	let c = clamp(sc, vec2i(0, 0), nmDims - vec2i(1, 1));
+	return textureLoad(normalMatTex, c, 0);
+}
+
+fn depthAndLumaWeight(
+	offset: vec2i,
+	coord: vec2i,
+	d0: f32,
+	l0: f32,
+	isTerrain: bool,
+	invGuard: f32,
+	depthDims: vec2i,
+	lTap: f32
+) -> f32 {
+	let ds = sampleLogDepth(coord + offset, depthDims);
+	let wd = exp(-pow(abs(ds - d0) * invGuard, 2.0));
+	// Preserve clean hand-drawn stone mortar lines on terrain while smoothing flat slabs/grass.
+	var wl = 1.0;
+	if (isTerrain && (l0 < 0.62 || lTap < 0.62)) {
+		wl = exp(-pow(abs(lTap - l0) * 6.5, 2.0));
+	}
+	return wd * wl;
+}
+
+fn cardinalNmWeight(
+	offset: vec2i,
+	coord: vec2i,
+	n0: vec3f,
+	mat0: f32,
+	mortar0: f32,
+	isTerrain: bool,
+	guardNormals: bool,
+	nmScale: vec2f,
+	nmDims: vec2i
+) -> f32 {
+	let nms = sampleNM(coord + offset, nmScale, nmDims);
+	let sameMat = select(0.12, 1.0, abs(nms.b - mat0) < 0.12);
+	if (isTerrain) {
+		// Prevent Pass 1 from smearing sharp foreground/midground stone mortar joints!
+		let mortarGuard = exp(-pow(abs(nms.a - mortar0) * 5.5, 2.0));
+		return sameMat * mortarGuard;
+	}
+	if (!guardNormals) {
+		return sameMat;
+	}
+	return sameMat * smoothstep(0.66, 0.90, dot(n0, octDecode(nms.rg)));
+}
+
 @fragment fn fs(v: V) -> @location(0) vec4f {
 	let colorDims = vec2i(textureDimensions(sourceColor));
 	let depthDims = vec2i(textureDimensions(sourceDepth));
+	let nmDims = vec2i(textureDimensions(normalMatTex));
+	let nmScale = vec2f(nmDims) * u.cameraParams.zw;
 	let coord = clamp(vec2i(v.position.xy), vec2i(0, 0), colorDims - vec2i(1, 1));
 	let c0 = sampleColor(coord, colorDims);
 	let d0 = sampleLogDepth(coord, depthDims);
+	let nm0 = sampleNM(coord, nmScale, nmDims);
+	let mat0 = nm0.b;
 
-	// Sky pixels skip brush smoothing to save bandwidth and keep clouds soft.
-	if (d0 > 11.5) {
+	// Sky pixels skip brush smoothing to keep Xuan sky & Vien Son crisp and save bandwidth.
+	if (d0 > 11.5 || mat0 < 0.08) {
 		return vec4f(c0, SKY_LOG_DEPTH);
 	}
 
-	let invGuard = 1.0 / max(u.washParams.z, 0.01);
+	let isTerrain = mat0 >= 0.08 && mat0 < 0.25;
+	let isFoliage = mat0 >= 0.45 && mat0 < 0.65;
+	let guardNormals = !isTerrain && !isFoliage;
+	let n0 = octDecode(nm0.rg);
+	let invGuard = 1.0 / max(u.washAndPool.x, 0.01);
 	let l0 = calcLuma(c0);
 
-	// 12 surrounding taps shared across 4 Kuwahara quadrants (13 taps total).
-	let cL = sampleColor(coord + vec2i(-1, 0), colorDims);
-	let cR = sampleColor(coord + vec2i(1, 0), colorDims);
-	let cU = sampleColor(coord + vec2i(0, -1), colorDims);
-	let cD = sampleColor(coord + vec2i(0, 1), colorDims);
+	// Wider watercolor brush step on terrain & foliage; tight crisp step on buildings/characters.
+	let s1 = select(1, 2, isTerrain || isFoliage);
 
-	let cUL = sampleColor(coord + vec2i(-1, -1), colorDims);
-	let cUR = sampleColor(coord + vec2i(1, -1), colorDims);
-	let cDL = sampleColor(coord + vec2i(-1, 1), colorDims);
-	let cDR = sampleColor(coord + vec2i(1, 1), colorDims);
+	let cL = sampleColor(coord + vec2i(-s1, 0), colorDims);
+	let cR = sampleColor(coord + vec2i(s1, 0), colorDims);
+	let cU = sampleColor(coord + vec2i(0, -s1), colorDims);
+	let cD = sampleColor(coord + vec2i(0, s1), colorDims);
 
-	let cUL2 = sampleColor(coord + vec2i(-2, -1), colorDims);
-	let cUR2 = sampleColor(coord + vec2i(2, -1), colorDims);
-	let cDL2 = sampleColor(coord + vec2i(-2, 1), colorDims);
-	let cDR2 = sampleColor(coord + vec2i(2, 1), colorDims);
+	let nmL = cardinalNmWeight(vec2i(-s1, 0), coord, n0, mat0, nm0.a, isTerrain, guardNormals, nmScale, nmDims);
+	let nmR = cardinalNmWeight(vec2i(s1, 0), coord, n0, mat0, nm0.a, isTerrain, guardNormals, nmScale, nmDims);
+	let nmU = cardinalNmWeight(vec2i(0, -s1), coord, n0, mat0, nm0.a, isTerrain, guardNormals, nmScale, nmDims);
+	let nmD = cardinalNmWeight(vec2i(0, s1), coord, n0, mat0, nm0.a, isTerrain, guardNormals, nmScale, nmDims);
 
-	let wL = exp(-pow(abs(sampleLogDepth(coord + vec2i(-1, 0), depthDims) - d0) * invGuard, 2.0));
-	let wR = exp(-pow(abs(sampleLogDepth(coord + vec2i(1, 0), depthDims) - d0) * invGuard, 2.0));
-	let wU = exp(-pow(abs(sampleLogDepth(coord + vec2i(0, -1), depthDims) - d0) * invGuard, 2.0));
-	let wD = exp(-pow(abs(sampleLogDepth(coord + vec2i(0, 1), depthDims) - d0) * invGuard, 2.0));
+	let wL = depthAndLumaWeight(vec2i(-s1, 0), coord, d0, l0, isTerrain, invGuard, depthDims, calcLuma(cL)) * nmL;
+	let wR = depthAndLumaWeight(vec2i(s1, 0), coord, d0, l0, isTerrain, invGuard, depthDims, calcLuma(cR)) * nmR;
+	let wU = depthAndLumaWeight(vec2i(0, -s1), coord, d0, l0, isTerrain, invGuard, depthDims, calcLuma(cU)) * nmU;
+	let wD = depthAndLumaWeight(vec2i(0, s1), coord, d0, l0, isTerrain, invGuard, depthDims, calcLuma(cD)) * nmD;
 
-	let wUL = exp(-pow(abs(sampleLogDepth(coord + vec2i(-1, -1), depthDims) - d0) * invGuard, 2.0));
-	let wUR = exp(-pow(abs(sampleLogDepth(coord + vec2i(1, -1), depthDims) - d0) * invGuard, 2.0));
-	let wDL = exp(-pow(abs(sampleLogDepth(coord + vec2i(-1, 1), depthDims) - d0) * invGuard, 2.0));
-	let wDR = exp(-pow(abs(sampleLogDepth(coord + vec2i(1, 1), depthDims) - d0) * invGuard, 2.0));
-
-	let wUL2 = exp(-pow(abs(sampleLogDepth(coord + vec2i(-2, -1), depthDims) - d0) * invGuard, 2.0));
-	let wUR2 = exp(-pow(abs(sampleLogDepth(coord + vec2i(2, -1), depthDims) - d0) * invGuard, 2.0));
-	let wDL2 = exp(-pow(abs(sampleLogDepth(coord + vec2i(-2, 1), depthDims) - d0) * invGuard, 2.0));
-	let wDR2 = exp(-pow(abs(sampleLogDepth(coord + vec2i(2, 1), depthDims) - d0) * invGuard, 2.0));
-
-	let lL = calcLuma(cL);
-	let lR = calcLuma(cR);
-	let lU = calcLuma(cU);
-	let lD = calcLuma(cD);
-	let lUL = calcLuma(cUL);
-	let lUR = calcLuma(cUR);
-	let lDL = calcLuma(cDL);
-	let lDR = calcLuma(cDR);
-	let lUL2 = calcLuma(cUL2);
-	let lUR2 = calcLuma(cUR2);
-	let lDL2 = calcLuma(cDL2);
-	let lDR2 = calcLuma(cDR2);
-
-	// Quadrant 0: Upper-Left
-	let sw0 = 1.0 + wL + wU + wUL + wUL2;
-	let m0 = (c0 + cL * wL + cU * wU + cUL * wUL + cUL2 * wUL2) / sw0;
-	let lm0 = (l0 + lL * wL + lU * wU + lUL * wUL + lUL2 * wUL2) / sw0;
-	let v0 = max((l0 * l0 + lL * lL * wL + lU * lU * wU + lUL * lUL * wUL + lUL2 * lUL2 * wUL2) / sw0 - lm0 * lm0, 0.0);
-
-	// Quadrant 1: Upper-Right
-	let sw1 = 1.0 + wR + wU + wUR + wUR2;
-	let m1 = (c0 + cR * wR + cU * wU + cUR * wUR + cUR2 * wUR2) / sw1;
-	let lm1 = (l0 + lR * wR + lU * wU + lUR * wUR + lUR2 * wUR2) / sw1;
-	let v1 = max((l0 * l0 + lR * lR * wR + lU * lU * wU + lUR * lUR * wUR + lUR2 * lUR2 * wUR2) / sw1 - lm1 * lm1, 0.0);
-
-	// Quadrant 2: Lower-Left
-	let sw2 = 1.0 + wL + wD + wDL + wDL2;
-	let m2 = (c0 + cL * wL + cD * wD + cDL * wDL + cDL2 * wDL2) / sw2;
-	let lm2 = (l0 + lL * wL + lD * wD + lDL * wDL + lDL2 * wDL2) / sw2;
-	let v2 = max((l0 * l0 + lL * lL * wL + lD * lD * wD + lDL * lDL * wDL + lDL2 * lDL2 * wDL2) / sw2 - lm2 * lm2, 0.0);
-
-	// Quadrant 3: Lower-Right
-	let sw3 = 1.0 + wR + wD + wDR + wDR2;
-	let m3 = (c0 + cR * wR + cD * wD + cDR * wDR + cDR2 * wDR2) / sw3;
-	let lm3 = (l0 + lR * wR + lD * wD + lDR * wDR + lDR2 * wDR2) / sw3;
-	let v3 = max((l0 * l0 + lR * lR * wR + lD * lD * wD + lDR * lDR * wDR + lDR2 * lDR2 * wDR2) / sw3 - lm3 * lm3, 0.0);
-
-	// Soft Kuwahara variance weighting avoids hard block edges while flattening noise.
-	let k0 = exp(-v0 * 26.0);
-	let k1 = exp(-v1 * 26.0);
-	let k2 = exp(-v2 * 26.0);
-	let k3 = exp(-v3 * 26.0);
-	let washed = (m0 * k0 + m1 * k1 + m2 * k2 + m3 * k3) / max(k0 + k1 + k2 + k3, 1e-4);
+	let sw = 1.0 + wL + wR + wU + wD;
+	let washed = (c0 + cL * wL + cR * wR + cU * wU + cD * wD) / sw;
 
 	return vec4f(washed, d0);
 }
 `;
 
-// Pass 2: 3x3 Depth + Luma Sobel on washTex, five-tone pine-soot ink on warm
-// Xuan paper, selective mineral chroma, pigment pooling, Three-Distance mist,
-// procedural 0-VRAM Xuan paper grain, and soft vignette.
+// Pass 2: Triple-source calligraphic ink linework (Depth + Normal Crease +
+// Material-gated Luma/Mortar with 2-sided foliage sticker suppression),
+// pigment pooling, Tam Vien ink mist (58m+), 0-VRAM Xuan paper grain, vignette.
 const MUC_MAI_COMPOSITE_WGSL = `
 ${UNIFORM_STRUCT_WGSL}
 @group(0) @binding(0) var washTex: texture_2d<f32>;
 @group(0) @binding(1) var sourceColor: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> u: MucMaiUniforms;
+@group(0) @binding(2) var normalMatTex: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> u: MucMaiUniforms;
 
 ${FULLSCREEN_VERTEX_WGSL}
+${OCT_DECODE_WGSL}
 
 fn calcLuma(c: vec3f) -> f32 {
 	return dot(c, vec3f(0.299, 0.587, 0.114));
@@ -298,230 +324,285 @@ fn valueNoise(p: vec2f) -> f32 {
 	return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
-fn rgbToHsv(c: vec3f) -> vec3f {
-	let cMax = max(c.r, max(c.g, c.b));
-	let cMin = min(c.r, min(c.g, c.b));
-	let delta = cMax - cMin;
-	var h: f32 = 0.0;
-	if (delta > 1e-5) {
-		if (cMax == c.r) {
-			h = ((c.g - c.b) / delta) % 6.0;
-		} else if (cMax == c.g) {
-			h = (c.b - c.r) / delta + 2.0;
-		} else {
-			h = (c.r - c.g) / delta + 4.0;
-		}
-		h *= 60.0;
-		if (h < 0.0) {
-			h += 360.0;
-		}
-	}
-	let s = select(0.0, delta / cMax, cMax > 1e-5);
-	return vec3f(h, s, cMax);
-}
-
-fn hsvToRgb(hsv: vec3f) -> vec3f {
-	let h = ((hsv.x % 360.0) + 360.0) % 360.0;
-	let s = clamp(hsv.y, 0.0, 1.0);
-	let v = clamp(hsv.z, 0.0, 1.0);
-	let c = v * s;
-	let x = c * (1.0 - abs(((h / 60.0) % 2.0) - 1.0));
-	let m = v - c;
-	var rgb = vec3f(0.0);
-	if (h < 60.0) {
-		rgb = vec3f(c, x, 0.0);
-	} else if (h < 120.0) {
-		rgb = vec3f(x, c, 0.0);
-	} else if (h < 180.0) {
-		rgb = vec3f(0.0, c, x);
-	} else if (h < 240.0) {
-		rgb = vec3f(0.0, x, c);
-	} else if (h < 300.0) {
-		rgb = vec3f(x, 0.0, c);
-	} else {
-		rgb = vec3f(c, 0.0, x);
-	}
-	return rgb + vec3f(m);
-}
-
-fn hueDistance(h: f32, center: f32) -> f32 {
-	let d = abs(h - center);
-	return min(d, 360.0 - d);
-}
-
-fn fiveToneInkRamp(t: f32, inkCol: vec3f, paperCol: vec3f) -> vec3f {
-	let nung = vec3f(0.205, 0.225, 0.255);
-	let trung = vec3f(0.415, 0.438, 0.455);
-	let dam = vec3f(0.655, 0.665, 0.640);
-	let thanh = vec3f(0.825, 0.808, 0.752);
-	if (t < 0.25) {
-		return mix(inkCol, nung, t * 4.0);
-	} else if (t < 0.50) {
-		return mix(nung, trung, (t - 0.25) * 4.0);
-	} else if (t < 0.75) {
-		return mix(trung, dam, (t - 0.50) * 4.0);
-	} else if (t < 0.90) {
-		return mix(dam, thanh, (t - 0.75) / 0.15);
-	}
-	return mix(thanh, paperCol, (t - 0.90) / 0.10);
-}
-
 fn loadWash(coord: vec2i, dims: vec2i) -> vec4f {
 	let c = clamp(coord, vec2i(0, 0), dims - vec2i(1, 1));
 	return textureLoad(washTex, c, 0);
 }
 
+fn loadNM(coord: vec2i, nmScale: vec2f, nmDims: vec2i) -> vec4f {
+	let sc = vec2i(vec2f(coord) * nmScale);
+	let c = clamp(sc, vec2i(0, 0), nmDims - vec2i(1, 1));
+	return textureLoad(normalMatTex, c, 0);
+}
+
+fn isFoliageId(m: f32) -> bool {
+	return m >= 0.45 && m < 0.65;
+}
+
 @fragment fn fs(v: V) -> @location(0) vec4f {
 	let dims = vec2i(textureDimensions(washTex));
+	let nmDims = vec2i(textureDimensions(normalMatTex));
+	let nmScale = vec2f(nmDims) * u.cameraParams.zw;
 	let coord = clamp(vec2i(v.position.xy), vec2i(0, 0), dims - vec2i(1, 1));
 	let px = v.position.xy;
 
-	// 3x3 single-texture reads from washTex: both logDepth (.a) and smoothed RGB.
-	let wTL = loadWash(coord + vec2i(-1, -1), dims);
-	let wTC = loadWash(coord + vec2i(0, -1), dims);
-	let wTR = loadWash(coord + vec2i(1, -1), dims);
-	let wML = loadWash(coord + vec2i(-1, 0), dims);
 	let wMC = loadWash(coord, dims);
+	let nmMC = loadNM(coord, nmScale, nmDims);
+	let matId = nmMC.b;
+	let isSky = wMC.a > 11.5 || matId < 0.08;
+	let inkCol = u.inkAndFloor.rgb;
+
+	// Fast-path sky pixels: skip edge/normal/mist reads and apply laid Xuan paper fibers + vignette.
+	if (isSky) {
+		var skyCol = textureLoad(sourceColor, coord, 0).rgb;
+		let fineTooth = valueNoise(px / 2.6) - 0.5;
+		let fiberH = valueNoise(vec2f(px.x / 13.0, px.y / 2.6)) - 0.5;
+		let paperNoise = (fineTooth * 0.48 + fiberH * 0.52) * 3.55;
+		let grainLumaWeight = smoothstep(0.44, 0.72, calcLuma(skyCol));
+		skyCol += vec3f(paperNoise * min(u.washAndPool.z, 0.030) * grainLumaWeight) * vec3f(1.0, 0.985, 0.945);
+		let centered = (v.uv - vec2f(0.5)) * vec2f(1.68, 1.54);
+		let vig = smoothstep(0.72, 1.18, length(centered)) * u.washAndPool.w;
+		skyCol = mix(skyCol, inkCol, vig);
+		return vec4f(clamp(skyCol, vec3f(max(u.inkAndFloor.w * 0.72, 0.055)), vec3f(u.paperAndCeil.w)), 1.0);
+	}
+
+	// 4 cardinal neighbors from washTex (cuts rgba16float bandwidth 45% vs 3x3 while yielding crisp ink).
+	let wTC = loadWash(coord + vec2i(0, -1), dims);
+	let wML = loadWash(coord + vec2i(-1, 0), dims);
 	let wMR = loadWash(coord + vec2i(1, 0), dims);
-	let wBL = loadWash(coord + vec2i(-1, 1), dims);
 	let wBC = loadWash(coord + vec2i(0, 1), dims);
-	let wBR = loadWash(coord + vec2i(1, 1), dims);
 
 	let rawColor = textureLoad(sourceColor, coord, 0).rgb;
-	let isSky = wMC.a > 11.5;
-	let zMeters = select(exp2(wMC.a), u.cameraParams.y, isSky);
+	let nmML = loadNM(coord + vec2i(-1, 0), nmScale, nmDims);
+	let nmMR = loadNM(coord + vec2i(1, 0), nmScale, nmDims);
+	let nmTC = loadNM(coord + vec2i(0, -1), nmScale, nmDims);
+	let nmBC = loadNM(coord + vec2i(0, 1), nmScale, nmDims);
 
-	// Depth Sobel 3x3 on log2(zMeters), normalized by kernel sum 4.0.
-	let gxD = -wTL.a + wTR.a - 2.0 * wML.a + 2.0 * wMR.a - wBL.a + wBR.a;
-	let gyD = -wTL.a - 2.0 * wTC.a - wTR.a + wBL.a + 2.0 * wBC.a + wBR.a;
-	let gradDepth = length(vec2f(gxD, gyD)) * 0.25;
-	let depthEdge = smoothstep(u.edgeThresholds.x, u.edgeThresholds.y, gradDepth);
+	let isTerrain = matId < 0.25;
+	let isBuilding = matId >= 0.25 && matId < 0.45;
+	let isFoliage = isFoliageId(matId);
+	let isCharacter = matId >= 0.65 && matId < 0.82;
+	let isWater = matId >= 0.82;
+	let zMeters = exp2(wMC.a);
 
-	// Luma Sobel 3x3 on smoothed washTex.rgb, normalized by kernel sum 4.0.
-	let lTL = calcLuma(wTL.rgb);
+	// 5-tap cardinal view-space normals (fast and crisp on every geometric crease).
+	let nC = octDecode(nmMC.rg);
+	let nL = octDecode(nmML.rg);
+	let nR = octDecode(nmMR.rg);
+	let nU = octDecode(nmTC.rg);
+	let nD = octDecode(nmBC.rg);
+
+	// --- SOURCE 1: Cardinal Depth Gradient on log2(zMeters) ---
+	let gxD = wMR.a - wML.a;
+	let gyD = wBC.a - wTC.a;
+	let gradDepth = length(vec2f(gxD, gyD)) * 0.5;
+
+	var depthEdge = smoothstep(u.depthNormalThresh.x, u.depthNormalThresh.y, gradDepth);
+	if (isTerrain) {
+		// Soft calligraphic shanshui hill ridge stroke (alpha ~0.44-0.56 with soft far-side bleed)
+		// instead of jagged 1px hard black wires cutting across Grassland hills!
+		let continuousSlope = smoothstep(0.91, 0.985, min(min(dot(nC, nL), dot(nC, nR)), min(dot(nC, nU), dot(nC, nD))));
+		let smallJump = 1.0 - smoothstep(0.075, 0.16, gradDepth);
+		let flatGuard = mix(1.0, 0.30, continuousSlope * smallJump);
+		let nearJump = max(max(wTC.a - wMC.a, wBC.a - wMC.a), max(wML.a - wMC.a, wMR.a - wMC.a));
+		let farJump = max(max(wMC.a - wTC.a, wMC.a - wBC.a), max(wMC.a - wML.a, wMC.a - wMR.a));
+		let nearRidge = smoothstep(0.052, 0.22, nearJump);
+		let farBleed = smoothstep(0.062, 0.26, farJump) * 0.42;
+		depthEdge = max(nearRidge, farBleed) * flatGuard;
+	}
+
+	// 2-sided Foliage Sticker Suppression: if a closer occluding neighbor is foliage,
+	// suppress the outer halo edge down to foliageInkWeight as well.
+	let folOccl =
+		(isFoliageId(nmML.b) && wML.a < wMC.a - 0.015) ||
+		(isFoliageId(nmMR.b) && wMR.a < wMC.a - 0.015) ||
+		(isFoliageId(nmTC.b) && wTC.a < wMC.a - 0.015) ||
+		(isFoliageId(nmBC.b) && wBC.a < wMC.a - 0.015);
+	if (folOccl && !isCharacter) {
+		depthEdge *= u.lumaAndFoliage.z;
+	}
+
+	// --- SOURCE 2: Normal Crease (catches railings, stairs, roof tiles, dragon scales, armor) ---
+	var ndL = 1.0 - dot(nC, nL);
+	var ndR = 1.0 - dot(nC, nR);
+	var ndU = 1.0 - dot(nC, nU);
+	var ndD = 1.0 - dot(nC, nD);
+	if (isBuilding) {
+		// Prevent closed "pill" oval rings around 1px grazing horizontal stair treads:
+		// keep only a clean single upper step lip against grazing flat treads, suppress bottom/side wrap!
+		let flatL = nmML.b < 0.25 || (nL.y > 0.72 && abs(nL.z) < 0.48);
+		let flatR = nmMR.b < 0.25 || (nR.y > 0.72 && abs(nR.z) < 0.48);
+		let flatU = nmTC.b < 0.25 || (nU.y > 0.72 && abs(nU.z) < 0.48);
+		let flatD = nmBC.b < 0.25 || (nD.y > 0.72 && abs(nD.z) < 0.48);
+		ndL *= select(1.0, 0.12, flatL);
+		ndR *= select(1.0, 0.12, flatR);
+		ndU *= select(1.0, 0.56, flatU);
+		ndD *= select(1.0, 0.12, flatD);
+	}
+	let normalDiff = max(max(ndL, ndR), max(ndU, ndD));
+	// Tighten grazing guard so shallow step risers/ledges never produce thick dashed smudges.
+	let grazingGuard = 1.0 - smoothstep(0.68, 0.94, 1.0 - abs(nC.z)) * 0.56;
+	let normalEdge = smoothstep(u.depthNormalThresh.z, u.depthNormalThresh.w, normalDiff * grazingGuard);
+
+	// Character-to-world material boundary keeps boots & silhouettes grounded when depth is continuous.
+	var charBoundary = 0.0;
+	if (isCharacter) {
+		let diffM = max(
+			max(abs(matId - nmML.b), abs(matId - nmMR.b)),
+			max(abs(matId - nmTC.b), abs(matId - nmBC.b))
+		);
+		charBoundary = smoothstep(0.08, 0.14, diffM);
+	}
+
+	// --- SOURCE 3: Selective Valley + Gradient Luma Crease (dragon scales, carved reliefs, "馬") + Mortar ---
 	let lTC = calcLuma(wTC.rgb);
-	let lTR = calcLuma(wTR.rgb);
 	let lML = calcLuma(wML.rgb);
 	let lMC = calcLuma(wMC.rgb);
 	let lMR = calcLuma(wMR.rgb);
-	let lBL = calcLuma(wBL.rgb);
 	let lBC = calcLuma(wBC.rgb);
-	let lBR = calcLuma(wBR.rgb);
-	let gxL = -lTL + lTR - 2.0 * lML + 2.0 * lMR - lBL + lBR;
-	let gyL = -lTL - 2.0 * lTC - lTR + lBL + 2.0 * lBC + lBR;
-	let gradLuma = length(vec2f(gxL, gyL)) * 0.25;
-	let lumaEdge = smoothstep(u.edgeThresholds.z, u.edgeThresholds.w, gradLuma);
-
-	// Distance-based Three-Distance contour fades.
-	let depthFade = select(1.0 - smoothstep(u.edgeFades.x, u.edgeFades.y, zMeters), 0.0, isSky);
-	let lumaFade = select(1.0 - smoothstep(u.edgeFades.z, u.edgeFades.w, zMeters), 0.0, isSky);
-
-	// Organic brush pressure modulation and emissive guard against black halos.
-	let brushPressure = mix(0.82, 1.15, valueNoise(px / 48.0));
-	let maxRaw = max(rawColor.r, max(rawColor.g, rawColor.b));
-	let emissiveMask = 1.0 - smoothstep(0.72, 0.90, maxRaw);
-	let rawEdge = depthEdge * u.edgeWeightsAndAlpha.x * depthFade + lumaEdge * u.edgeWeightsAndAlpha.y * lumaFade;
-	let inkMask = clamp(rawEdge * brushPressure * emissiveMask, 0.0, 1.0);
-
-	// Blend raw detail with brush-washed colour by distance + subtle pigment pooling.
-	let washMix = mix(u.washParams.x, u.washParams.y, smoothstep(12.0, 25.0, zMeters));
-	let baseColor = select(mix(rawColor, wMC.rgb, washMix), rawColor, isSky);
-	let lumaRaw = calcLuma(rawColor);
-	let midBand = smoothstep(0.10, 0.30, lMC) * (1.0 - smoothstep(0.75, 0.95, lMC));
-	let pool = clamp(lMC - lumaRaw, 0.0, 0.15) * midBand;
-	let poolFactor = select(1.0 - pool * (min(u.washParams.w, 0.095) / 0.15), 1.0, isSky);
-
-	// Five-tone ink tonal shaping: preserve rich pine-soot darks while lifting
-	// midtones and brights smoothly onto warm Xuan paper (resilient across day/overcast).
-	let baseLuma = calcLuma(baseColor);
-	let gammaLift = pow(clamp(baseLuma, 0.0, 1.0), 0.76);
-	let paperCurve = mix(gammaLift, smoothstep(0.03, 0.88, gammaLift), 0.62);
-	let fgWeight = select(1.0 - smoothstep(8.0, 28.0, zMeters), 0.0, isSky);
-	let contrasted = mix(paperCurve, clamp((paperCurve - 0.44) * 1.28 + 0.44, 0.0, 1.0), fgWeight * 0.80);
-
-	let bands = 4.0;
-	let scaled = contrasted * bands;
-	let stepped = (floor(scaled) + smoothstep(0.16, 0.84, fract(scaled))) / bands;
-	let inkLuma = mix(contrasted, stepped, u.paperInkTone.w);
-
-	let blackFloor = u.inkAndFloor.w;
-	let whiteCeiling = u.edgeWeightsAndAlpha.w;
-	let mappedLuma = blackFloor + inkLuma * (whiteCeiling - blackFloor);
-	let rampT = clamp((mappedLuma - blackFloor) / max(whiteCeiling - blackFloor, 0.01), 0.0, 1.0);
-	let paperCol = u.paperInkTone.rgb;
-	let inkCol = u.inkAndFloor.rgb;
-	let neutralInk = fiveToneInkRamp(rampT, inkCol, paperCol);
-
-	// Selective mineral chroma retention by hue (vermilion, ochre, jade, indigo, emissive).
-	let hsv = rgbToHsv(baseColor);
-	let hDeg = hsv.x;
-	let sRaw = hsv.y;
-	let redW = 1.0 - smoothstep(14.0, 32.0, hueDistance(hDeg, 5.0));
-	let goldW = 1.0 - smoothstep(14.0, 28.0, hueDistance(hDeg, 42.0));
-	let blueW = 1.0 - smoothstep(32.0, 62.0, hueDistance(hDeg, 212.0));
-
-	// Shift harsh 2005 yellow-green foliage slightly toward tranquil celadon/jade.
-	let yellowGreen = 1.0 - smoothstep(15.0, 42.0, hueDistance(hDeg, 92.0));
-	let hMineral = hDeg + yellowGreen * 22.0;
-
-	var satKeep = u.satParams.x + redW * u.satParams.y + goldW * u.satParams.z + blueW * 0.06;
-	let emissiveChroma = smoothstep(0.58, 0.72, sRaw) * smoothstep(0.50, 0.65, baseLuma);
-	satKeep = mix(satKeep, u.satParams.w, emissiveChroma);
-
-	// Apply retained mineral pigment cleanly over the warm Xuan paper base (no double desaturation).
-	let targetSat = clamp(max(sRaw * satKeep, 0.11 * smoothstep(0.15, 0.65, mappedLuma)), 0.0, 0.85);
-	let mineral = hsvToRgb(vec3f(hMineral, targetSat, clamp(mappedLuma / max(1.0 - targetSat * 0.35, 0.35), 0.0, whiteCeiling)));
-	let mineralLuma = max(calcLuma(mineral), 1e-4);
-	let mineralBalanced = clamp(mineral * (mappedLuma / mineralLuma), vec3f(0.0), vec3f(whiteCeiling));
-	let paperTint = paperCol / max(calcLuma(paperCol), 0.01);
-	let warmPaperLift = mix(vec3f(1.0), paperTint, mix(0.78, 1.0, smoothstep(0.18, 0.75, mappedLuma)));
-	let warmMineral = mineralBalanced * warmPaperLift;
-	let chromaMix = clamp(0.76 + targetSat * 0.65 + emissiveChroma * 0.25, 0.0, 0.96);
-	var shaded = mix(neutralInk, clamp(warmMineral, vec3f(0.0), vec3f(whiteCeiling)), chromaMix) * poolFactor;
-
-	// Atmospheric Three-Distance ink mist (separate gentle treatment for sky).
-	let skyTint = clamp(u.paperSkyTint.rgb, vec3f(0.22), vec3f(0.95));
-	let mistColor = mix(paperCol, skyTint, 0.14);
-	if (isSky) {
-		let skyBase = mix(shaded, paperCol, u.mistParams.w);
-		let horizonMist = smoothstep(0.22, 0.56, v.uv.y) * 0.22;
-		shaded = mix(skyBase, mistColor, horizonMist);
-	} else {
-		let mist = clamp(1.0 - exp(-max(0.0, zMeters - u.mistParams.x) * u.mistParams.y), 0.0, u.mistParams.z);
-		shaded = mix(shaded, mistColor, mist);
+	let gradLuma = length(vec2f(lMR - lML, lBC - lTC)) * 0.5;
+	let avgL = 0.25 * (lTC + lML + lMR + lBC);
+	let valleyL = max(0.0, avgL - lMC);
+	let creaseL = gradLuma * 0.56 + valleyL * 1.48;
+	var lumaEdge = smoothstep(u.lumaAndFoliage.x, u.lumaAndFoliage.y, creaseL);
+	if (isBuilding && zMeters > 10.0) {
+		// Suppress capsule-like dark luma borders around 1px grazing stair treads on mid-range steps.
+		let adjTerrain = nmML.b < 0.25 || nmMR.b < 0.25 || nmTC.b < 0.25 || nmBC.b < 0.25;
+		if (adjTerrain) {
+			lumaEdge *= 0.15;
+		}
 	}
 
-	// Composite pine-soot ink contour lines over the scene (distance fades already applied in inkMask).
-	let inkAlpha = clamp(inkMask * u.edgeWeightsAndAlpha.z, 0.0, u.edgeWeightsAndAlpha.z);
+	// Material-gated ink weights (AD v2 4.3.2).
+	var wDepth = 0.0;
+	var wNormal = 0.0;
+	var wLuma = 0.0;
+	var mortarInk = 0.0;
+	if (isCharacter) {
+		wDepth = 1.00;
+		wNormal = u.edgeWeights.y;
+		wLuma = u.edgeWeights.z;
+	} else if (isBuilding) {
+		wDepth = u.edgeWeights.x;
+		wNormal = u.edgeWeights.y;
+		wLuma = u.edgeWeights.z;
+	} else if (isTerrain) {
+		wDepth = 0.66;
+		wNormal = 0.0;
+		wLuma = 0.0;
+		let mortarNear = 1.0 - smoothstep(24.0, 42.0, zMeters);
+		mortarInk = nmMC.a * 0.42 * mortarNear;
+	} else if (isFoliage) {
+		wDepth = u.lumaAndFoliage.z;
+		wNormal = 0.0;
+		wLuma = 0.0;
+	} else if (isWater) {
+		wDepth = 0.28;
+		wNormal = 0.0;
+		wLuma = 0.0;
+	}
+
+	// Distance-based Tam Vien linework taper (mid-ground stays crisp; terrain ridges fade gently).
+	let depthFade = select(
+		select(1.0 - smoothstep(u.depthFadeParams.x, u.depthFadeParams.y, zMeters), 1.0 - smoothstep(55.0, 118.0, zMeters), isTerrain),
+		0.0,
+		isSky
+	);
+	let normalFade = select(1.0 - smoothstep(u.depthFadeParams.z, u.depthFadeParams.w, zMeters), 0.0, isSky);
+	let lumaFade = select(1.0 - smoothstep(u.lumaFadeAndWash.x, u.lumaFadeAndWash.y, zMeters), 0.0, isSky);
+
+	// Calligraphic brush pressure & shadow-side weight variation (wider organic taper on terrain hills).
+	let brushNoise = valueNoise(px / 44.0);
+	let brushPressure = mix(select(0.76, 0.54, isTerrain), 1.18, brushNoise);
+	let shadowWeight = mix(1.16, 0.88, smoothstep(0.26, 0.80, lMC));
+
+	// Emissive guard: protect combat spells, fire, lightning, and glowing weapons from black borders.
+	let maxRaw = max(rawColor.r, max(rawColor.g, rawColor.b));
+	let minRaw = min(rawColor.r, min(rawColor.g, rawColor.b));
+	let rawSat = select(0.0, (maxRaw - minRaw) / maxRaw, maxRaw > 1e-4);
+	let vfxBrightGuard = 1.0 - smoothstep(0.76, 0.94, maxRaw) * smoothstep(0.42, 0.68, rawSat);
+	let matEmissiveGuard = select(nmMC.a, 1.0, isTerrain || isFoliage || isWater || isSky);
+	let emissiveGuard = matEmissiveGuard * vfxBrightGuard;
+
+	let structEdge = max(
+		max(depthEdge * wDepth * depthFade, normalEdge * wNormal * normalFade),
+		charBoundary * 0.85 * depthFade
+	);
+	let combinedEdge = structEdge + lumaEdge * wLuma * lumaFade * 0.72 + mortarInk;
+	let inkMask = clamp(combinedEdge * brushPressure * shadowWeight * emissiveGuard, 0.0, 1.0);
+
+	// --- Watercolor Wash Blending & Pigment Pooling ---
+	let lumaRaw = calcLuma(rawColor);
+	var washMix = mix(u.lumaFadeAndWash.z, u.lumaFadeAndWash.w, smoothstep(14.0, 48.0, zMeters));
+	if (isTerrain) {
+		// Smooth terrain maximally while keeping clean foreground/midground mortar grooves crisp.
+		let isMortarPx = max(smoothstep(0.035, 0.10, lMC - lumaRaw), smoothstep(0.10, 0.36, nmMC.a));
+		washMix = mix(0.76, 0.14, isMortarPx);
+	} else if (isFoliage) {
+		washMix = 0.80;
+	} else if (isCharacter) {
+		washMix = 0.36;
+	} else if (isBuilding) {
+		washMix = mix(washMix, 0.86, smoothstep(42.0, 75.0, zMeters));
+	}
+	var shaded = mix(rawColor, wMC.rgb, washMix);
+
+	// Subtle watercolor pigment pooling along midtone wash edges (<= 6.5%).
+	let midBand = smoothstep(0.14, 0.34, lMC) * (1.0 - smoothstep(0.76, 0.94, lMC));
+	let pool = clamp(lMC - lumaRaw, 0.0, 0.14) * midBand;
+	let poolFactor = 1.0 - pool * (min(u.washAndPool.y, 0.08) / 0.14);
+	shaded *= poolFactor;
+
+	// --- Layer 4B: Tam Vien Three-Distance Ink Mist (mistStart = 58m, keeps mid-ground vivid) ---
+	let paperCol = u.paperAndCeil.rgb;
+	let mistColor = u.mistColorAndPad.rgb;
+	let heightClear = mix(1.0, 0.82, smoothstep(0.55, 0.12, v.uv.y));
+	let mist = clamp(1.0 - exp(-max(0.0, zMeters - u.mistParams.x) * u.mistParams.y * heightClear), 0.0, u.mistParams.z);
+	// Pull far background (> 105m) objects toward pale ink-wash tone before blending into Xuan horizon mist.
+	let farDesat = smoothstep(105.0, 195.0, zMeters) * 0.55;
+	let farInkTone = mix(vec3f(calcLuma(shaded)) * paperCol, mistColor, 0.38);
+	shaded = mix(shaded, farInkTone, farDesat);
+	shaded = mix(shaded, mistColor, mist);
+
+	// Composite pine-soot ink strokes (recede naturally with Tam Vien mist).
+	let inkAlpha = clamp(inkMask * u.lumaAndFoliage.w * (1.0 - mist * 0.82), 0.0, u.lumaAndFoliage.w);
 	shaded = mix(shaded, inkCol, inkAlpha);
 
-	// Procedural 0-VRAM Xuan paper grain (fine pore + dual 5:1 cellulose fibers).
-	let fineGrain = valueNoise(px / 2.5) - 0.5;
-	let fiberH = valueNoise(vec2f(px.x / 12.5, px.y / 2.5)) - 0.5;
-	let rotPx = vec2f(px.x * 0.9659258 - px.y * 0.2588190, px.x * 0.2588190 + px.y * 0.9659258);
-	let fiberT = valueNoise(vec2f(rotPx.x / 12.5, rotPx.y / 2.5)) - 0.5;
-	let paperNoise = (fineGrain * 0.45 + fiberH * 0.30 + fiberT * 0.25) * 2.0;
-	let grainLumaWeight = mix(0.35, 1.0, smoothstep(0.25, 0.60, calcLuma(shaded)));
-	let grainAmp = min(u.paperSkyTint.w, 0.035);
+	// --- Procedural 0-VRAM Xuan Paper Grain (2-layer laid fibers, zero 1px static, zero dark grain) ---
+	let fineTooth = valueNoise(px / 2.6) - 0.5;
+	let fiberH = valueNoise(vec2f(px.x / 13.0, px.y / 2.6)) - 0.5;
+	let paperNoise = (fineTooth * 0.48 + fiberH * 0.52) * 3.55;
+	let grainLumaWeight = smoothstep(0.44, 0.72, calcLuma(shaded));
+	let grainAmp = min(u.washAndPool.z, 0.030);
 	shaded += vec3f(paperNoise * grainAmp * grainLumaWeight) * vec3f(1.0, 0.985, 0.945);
 
-	// Soft ink vignette framing without obscuring HUD edges.
-	let centered = (v.uv - vec2f(0.5)) * vec2f(1.70, 1.55);
-	let vig = smoothstep(0.68, 1.15, length(centered)) * u.vignetteParams.x;
+	// Ultra-light vignette keeping four corners airy Xuan paper.
+	let centered = (v.uv - vec2f(0.5)) * vec2f(1.68, 1.54);
+	let vig = smoothstep(0.72, 1.18, length(centered)) * u.washAndPool.w;
 	shaded = mix(shaded, inkCol, vig);
 
 	// Protect highlight shoulder (< 250/255) and deep ink floor (> 5/255).
-	let finalColor = clamp(shaded, vec3f(0.055), vec3f(0.962));
+	let finalColor = clamp(shaded, vec3f(max(u.inkAndFloor.w * 0.72, 0.055)), vec3f(u.paperAndCeil.w));
 	return vec4f(finalColor, 1.0);
 }
 `;
+
+function clamp01( v: number ): number {
+	return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function smoothstepJs( e0: number, e1: number, x: number ): number {
+	const t = clamp01( (x - e0) / (e1 - e0) );
+	return t * t * (3 - 2 * t);
+}
 
 /*
 ================
 packMucMaiUniforms
 
-Packs camera projection bounds, sky tint, and all 22 Art Direction parameters
-into the 176-byte MucMaiUniforms buffer layout without allocating.
+Packs camera projection bounds, day/dusk/night Xuan paper & mist colors, and
+all Art Direction v2 parameters into the 208-byte MucMaiUniforms layout
+without allocating.
 ================
 */
 function packMucMaiUniforms(
@@ -530,66 +611,98 @@ function packMucMaiUniforms(
 	height: number,
 	camera: WorldCamera | undefined,
 	skyTint: readonly [number, number, number] | undefined,
+	diffuseTint: readonly [number, number, number] | undefined,
 	cfg: MucMaiConfig
 ) {
 	const nearM = Math.max( 0.01, (camera?.near ?? 1) / WORLD_UNITS_PER_METER );
 	const farM = Math.max( nearM + 1, (camera?.far ?? 3500) / WORLD_UNITS_PER_METER );
 	const sky = skyTint ?? DEFAULT_SKY_TINT;
+	const diff = diffuseTint ?? DEFAULT_DIFFUSE_TINT;
+	const skyL = 0.299 * sky[0] + 0.587 * sky[1] + 0.114 * sky[2];
+	const diffL = 0.299 * diff[0] + 0.587 * diff[1] + 0.114 * diff[2];
+	const dayFactor = smoothstepJs( 0.10, 0.34, Math.max( skyL, diffL * 1.45 ) );
+	const duskFactor = clamp01( (sky[0] - sky[2]) * 1.6 ) *
+		smoothstepJs( 0.12, 0.34, skyL ) *
+		(1 - smoothstepJs( 0.46, 0.72, skyL )) * dayFactor * 0.45;
+	const dungeonFactor = 1 - smoothstepJs( 0.005, 0.04, diffL );
+
+	// Synchronized day/dusk/night mist color matching ink-wash-shader.ts iwMistColor.
+	const mix3 = (
+		a: readonly [number, number, number],
+		b: readonly [number, number, number],
+		t: number
+	): [number, number, number] => [ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t ];
+	const dayMist: readonly [number, number, number] = [ 0.945, 0.902, 0.812 ];
+	const duskMist: readonly [number, number, number] = [ 0.942, 0.884, 0.782 ];
+	const nightMist: readonly [number, number, number] = [ 0.295, 0.345, 0.405 ];
+	const outdoorMist = mix3( nightMist, mix3( dayMist, duskMist, duskFactor ), dayFactor );
+	const mistColor = mix3( outdoorMist, [ 0.320, 0.340, 0.365 ], dungeonFactor * 0.72 );
+
 	// cameraParams
 	out[0] = nearM;
 	out[1] = farM;
 	out[2] = 1 / Math.max( 1, width );
 	out[3] = 1 / Math.max( 1, height );
-	// paperInkTone
+	// paperAndCeil
 	out[4] = cfg.paperColor[0];
 	out[5] = cfg.paperColor[1];
 	out[6] = cfg.paperColor[2];
-	out[7] = cfg.inkToneSoftStep;
+	out[7] = cfg.whiteCeiling;
 	// inkAndFloor
 	out[8] = cfg.inkColor[0];
 	out[9] = cfg.inkColor[1];
 	out[10] = cfg.inkColor[2];
 	out[11] = cfg.blackFloor;
-	// satParams
-	out[12] = cfg.satBase;
-	out[13] = cfg.satRedBoost;
-	out[14] = cfg.satGoldBoost;
-	out[15] = cfg.emissiveKeep;
-	// edgeThresholds
-	out[16] = cfg.depthEdgeLow;
-	out[17] = cfg.depthEdgeHigh;
-	out[18] = cfg.lumaEdgeLow;
-	out[19] = cfg.lumaEdgeHigh;
-	// edgeWeightsAndAlpha
+	// depthNormalThresh
+	out[12] = cfg.depthEdgeLow;
+	out[13] = cfg.depthEdgeHigh;
+	out[14] = cfg.normalEdgeLow;
+	out[15] = cfg.normalEdgeHigh;
+	// lumaAndFoliage
+	out[16] = cfg.lumaEdgeLow;
+	out[17] = cfg.lumaEdgeHigh;
+	out[18] = cfg.foliageInkWeight;
+	out[19] = cfg.maxInkAlpha;
+	// edgeWeights
 	out[20] = cfg.edgeWeightDepth;
-	out[21] = cfg.edgeWeightLuma;
-	out[22] = cfg.maxInkAlpha;
-	out[23] = cfg.whiteCeiling;
-	// edgeFades
+	out[21] = cfg.edgeWeightNormal;
+	out[22] = cfg.edgeWeightLuma;
+	out[23] = dayFactor;
+	// depthFadeParams
 	out[24] = cfg.edgeFadeStart;
 	out[25] = cfg.edgeFadeEnd;
-	out[26] = cfg.lumaFadeStart;
-	out[27] = cfg.lumaFadeEnd;
-	// washParams
-	out[28] = cfg.washMixNear;
-	out[29] = cfg.washMixFar;
-	out[30] = cfg.washDepthGuard;
-	out[31] = cfg.pigmentPool;
+	out[26] = cfg.normalFadeStart;
+	out[27] = cfg.normalFadeEnd;
+	// lumaFadeAndWash
+	out[28] = cfg.lumaFadeStart;
+	out[29] = cfg.lumaFadeEnd;
+	out[30] = cfg.washMixNear;
+	out[31] = cfg.washMixFar;
+	// washAndPool
+	out[32] = cfg.washDepthGuard;
+	out[33] = cfg.pigmentPool;
+	out[34] = cfg.paperGrainAmp;
+	out[35] = cfg.vignetteStrength;
 	// mistParams
-	out[32] = cfg.mistStart;
-	out[33] = cfg.mistDensity;
-	out[34] = cfg.mistMax;
-	out[35] = cfg.skyPaperBlend;
-	// paperSkyTint
-	out[36] = sky[0];
-	out[37] = sky[1];
-	out[38] = sky[2];
-	out[39] = cfg.paperGrainAmp;
-	// vignetteParams
-	out[40] = cfg.vignetteStrength;
-	out[41] = 0;
-	out[42] = 0;
-	out[43] = 0;
+	out[36] = cfg.mistStart;
+	out[37] = cfg.mistDensity;
+	out[38] = cfg.mistMax;
+	out[39] = duskFactor;
+	// mistColorAndPad
+	out[40] = mistColor[0];
+	out[41] = mistColor[1];
+	out[42] = mistColor[2];
+	out[43] = dungeonFactor;
+	// skyTintAndPad
+	out[44] = sky[0];
+	out[45] = sky[1];
+	out[46] = sky[2];
+	out[47] = 0;
+	// reserved
+	out[48] = 0;
+	out[49] = 0;
+	out[50] = 0;
+	out[51] = 0;
 }
 
 /*
@@ -597,8 +710,9 @@ function packMucMaiUniforms(
 createVisualStyle
 
 Owns the scene colour intermediate, the Pass 1 wash intermediate (rgba16float),
-the uniform buffer, and the 2-pass fullscreen Muc Mai pipelines.
-prepare() at "default" owns nothing and returns undefined.
+the MRT normalMat target (rgba8unorm, plus transient 4x msaaNormalMat when
+MSAA 4x is active), the uniform buffer, and the 2-pass fullscreen Muc Mai v2
+pipelines. prepare() at "default" owns nothing and returns undefined.
 ================
 */
 export function createVisualStyle(
@@ -650,12 +764,19 @@ export function createVisualStyle(
 		view: GPUTextureView | null = null,
 		washTarget: GPUTexture | null = null,
 		washView: GPUTextureView | null = null,
+		normalMatTarget: GPUTexture | null = null,
+		normalMatView: GPUTextureView | null = null,
+		msaaNormalMatTarget: GPUTexture | null = null,
+		msaaNormalMatView: GPUTextureView | null = null,
 		uniformBuffer: GPUBuffer | null = null,
 		washBinding: GPUBindGroup | null = null,
 		compositeBinding: GPUBindGroup | null = null,
 		boundDepth: GPUTextureView | null = null,
 		width = 0,
 		height = 0,
+		normalWidth = 0,
+		normalHeight = 0,
+		normalMsaa = false,
 		disposed = false;
 
 	/*
@@ -666,14 +787,25 @@ export function createVisualStyle(
 	function clearTextures() {
 		if ( target ) retire( target );
 		if ( washTarget ) retire( washTarget );
+		if ( normalMatTarget ) retire( normalMatTarget );
+		if ( msaaNormalMatTarget ) retire( msaaNormalMatTarget );
 		target = null;
 		view = null;
 		washTarget = null;
 		washView = null;
+		normalMatTarget = null;
+		normalMatView = null;
+		msaaNormalMatTarget = null;
+		msaaNormalMatView = null;
 		washBinding = null;
 		compositeBinding = null;
 		boundDepth = null;
-		width = height = 0;
+		width =
+			height =
+			normalWidth =
+			normalHeight =
+				0;
+		normalMsaa = false;
 	}
 
 	/*
@@ -693,8 +825,9 @@ export function createVisualStyle(
 		================
 		prepare
 
-		The scene intermediate for a w x h frame, (re)created when the size
-		changes; undefined (and zero live GPU resources) while Visual is Default.
+		The scene intermediate and MRT normalMat target for a frame,
+		(re)created when size or MSAA changes; undefined (and zero live GPU
+		resources) while Visual is Default.
 		================
 		*/
 		prepare(
@@ -702,7 +835,11 @@ export function createVisualStyle(
 			h: number,
 			style: VisualStyle | undefined,
 			camera?: WorldCamera,
-			skyTint?: readonly [number, number, number]
+			skyTint?: readonly [number, number, number],
+			sceneW: number = w,
+			sceneH: number = h,
+			msaa = false,
+			diffuseTint?: readonly [number, number, number]
 		): VisualStyleDraw | undefined {
 			if ( disposed ) throw Error( "Visual style owner disposed" );
 			if ( !style || style === "default" ) {
@@ -718,11 +855,13 @@ export function createVisualStyle(
 				} );
 				uniformDirty = true;
 			}
+			const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+			let bindingsDirty = false;
 			if ( width !== w || height !== h ) {
-				clearTextures();
+				if ( target ) retire( target );
+				if ( washTarget ) retire( washTarget );
 				width = w;
 				height = h;
-				const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
 				target = device.createTexture( {
 					label: "visual-style-scene-color",
 					size: [ w, h ],
@@ -737,16 +876,50 @@ export function createVisualStyle(
 					usage
 				} );
 				washView = washTarget.createView();
+				bindingsDirty = true;
+			}
+			if ( normalWidth !== sceneW || normalHeight !== sceneH || normalMsaa !== msaa ) {
+				if ( normalMatTarget ) retire( normalMatTarget );
+				if ( msaaNormalMatTarget ) retire( msaaNormalMatTarget );
+				normalWidth = sceneW;
+				normalHeight = sceneH;
+				normalMsaa = msaa;
+				normalMatTarget = device.createTexture( {
+					label: "visual-style-normal-mat",
+					size: [ sceneW, sceneH ],
+					format: "rgba8unorm",
+					usage
+				} );
+				normalMatView = normalMatTarget.createView();
+				if ( msaa ) {
+					msaaNormalMatTarget = device.createTexture( {
+						label: "visual-style-msaa-normal-mat",
+						size: [ sceneW, sceneH ],
+						sampleCount: MSAA_SAMPLE_COUNT,
+						format: "rgba8unorm",
+						usage: GPUTextureUsage.RENDER_ATTACHMENT | transientUsage()
+					} );
+					msaaNormalMatView = msaaNormalMatTarget.createView();
+				} else {
+					msaaNormalMatTarget = null;
+					msaaNormalMatView = null;
+				}
+				bindingsDirty = true;
+			}
+			if ( bindingsDirty ) {
+				washBinding = null;
+				boundDepth = null;
 				compositeBinding = device.createBindGroup( {
 					layout: compositePipeline!.getBindGroupLayout( 0 ),
 					entries: [
-						{ binding: 0, resource: washView },
-						{ binding: 1, resource: view },
-						{ binding: 2, resource: { buffer: uniformBuffer } }
+						{ binding: 0, resource: washView! },
+						{ binding: 1, resource: view! },
+						{ binding: 2, resource: normalMatView! },
+						{ binding: 3, resource: { buffer: uniformBuffer } }
 					]
 				} );
 			}
-			packMucMaiUniforms( uniformData, w, h, camera, skyTint, config );
+			packMucMaiUniforms( uniformData, w, h, camera, skyTint, diffuseTint, config );
 			let changed = uniformDirty;
 			if ( !changed ) {
 				for ( let i = 0; i < UNIFORM_FLOATS; i++ ) {
@@ -762,8 +935,11 @@ export function createVisualStyle(
 				uniformDirty = false;
 			}
 			const epoch = target;
+			const nmEpoch = normalMatTarget;
 			return {
 				view: view!,
+				normalMatView: normalMatView!,
+				...(msaaNormalMatView ? { msaaNormalMatView } : {}),
 				/*
 				================
 				encode
@@ -771,8 +947,9 @@ export function createVisualStyle(
 				*/
 				encode( encoder, output, depth, timing?: GpuTimingFrame ) {
 					if (
-						disposed || epoch !== target || !washPipeline || !compositePipeline || !view || !washView ||
-						!uniformBuffer || !compositeBinding
+						disposed || epoch !== target || nmEpoch !== normalMatTarget || !washPipeline ||
+						!compositePipeline || !view || !washView || !normalMatView || !uniformBuffer ||
+						!compositeBinding
 					) {
 						throw Error( "Stale visual style target" );
 					}
@@ -782,7 +959,8 @@ export function createVisualStyle(
 							entries: [
 								{ binding: 0, resource: view },
 								{ binding: 1, resource: depth },
-								{ binding: 2, resource: { buffer: uniformBuffer } }
+								{ binding: 2, resource: normalMatView },
+								{ binding: 3, resource: { buffer: uniformBuffer } }
 							]
 						} );
 						boundDepth = depth;

@@ -95,7 +95,8 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		bloomFloat = false,
 		hdrOn = false,
 		sunShadowOn = false,
-		msaaOn = false;
+		msaaOn = false,
+		inkWashOn = false;
 	const stages = new Float32Array( 8 ), frameStageWords = new Float32Array( 8 );
 	/*
 	================
@@ -291,9 +292,12 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 						current().createRenderBundleEncoder( {
 							label: "retained-scene",
 							// Scene bundles execute into the frame's scene target: the
-							// canvas format, or the HDR stage's float intermediate, at
-							// the MSAA stage's sample count when that row is on.
-							colorFormats: [ scene ? sceneFormat() : navigator.gpu.getPreferredCanvasFormat() ],
+							// canvas format, or the HDR stage's float intermediate, plus
+							// the MRT normalMat target when Muc Mai is on, at the MSAA
+							// stage's sample count when that row is on.
+							colorFormats: scene && inkWashOn ?
+								[ sceneFormat(), "rgba8unorm" ] :
+								[ scene ? sceneFormat() : navigator.gpu.getPreferredCanvasFormat() ],
 							...(depth ? { depthStencilFormat: "depth24plus" as const } : {}),
 							...(scene && msaaOn ? { sampleCount: MSAA_SAMPLE_COUNT } : {})
 						} )
@@ -422,8 +426,8 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 				current,
 				fail,
 				// The fullscreen image draws in the main pass, so its pipeline
-				// follows the scene format the HDR stage selects.
-				pipeline: () => pipelines.image( { sceneFloat: hdrOn, msaa: msaaOn } ),
+				// follows the scene format, sample count, and MRT mode.
+				pipeline: () => pipelines.image( { sceneFloat: hdrOn, msaa: msaaOn, inkWashMrt: inkWashOn } ),
 				sampler: pipelines.sampler,
 
 				/*
@@ -567,7 +571,7 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 					skyFactory = skyDraw;
 					phase = "running";
 					geometry!.textureOptions( textureFiltered, textureDetail, anisotropic );
-					geometry!.sceneBindings( hdrOn, msaaOn );
+					geometry!.sceneBindings( hdrOn, msaaOn, inkWashOn );
 					geometry!.refreshShadowBindings( sunShadowOn );
 				}
 			} ).catch( fail );
@@ -625,15 +629,43 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		},
 		/*
 		================
-		visualStyle
+		visualStyleMode
 
-		Prepare the scene-only visual style intermediate and pass; undefined
-		while Visual is Default.
+		Flips the scene pipelines between native 1-target (Default) and lazy
+		Muc Mai v2 ink-wash + MRT siblings. Retained across startup like
+		experimentalVideo.
 		================
 		*/
-		visualStyle( width, height, style, camera, skyTint ) {
+		visualStyleMode( style ) {
+			const next = style === "muc-mai";
+			if ( inkWashOn === next ) return;
+			inkWashOn = next;
+			if ( phase === "running" ) {
+				skyStages.clear();
+				geometry?.sceneBindings( hdrOn, msaaOn, inkWashOn );
+			}
+		},
+		/*
+		================
+		visualStyle
+
+		Prepare the scene-only visual style intermediate, MRT normalMat target,
+		and pass; undefined while Visual is Default.
+		================
+		*/
+		visualStyle( width, height, style, camera, skyTint, sceneWidth, sceneHeight, msaa, diffuseTint ) {
 			if ( phase !== "running" || !visualStyleStage ) throw Error( "Visual style device is not ready" );
-			return visualStyleStage.prepare( width, height, style, camera, skyTint );
+			return visualStyleStage.prepare(
+				width,
+				height,
+				style,
+				camera,
+				skyTint,
+				sceneWidth,
+				sceneHeight,
+				msaa,
+				diffuseTint
+			);
 		},
 		/*
 		================
@@ -762,7 +794,7 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 			msaaOn = value.msaa;
 			if ( (hdrChanged || msaaChanged) && phase === "running" ) {
 				skyStages.clear();
-				geometry?.sceneBindings( hdrOn, msaaOn );
+				geometry?.sceneBindings( hdrOn, msaaOn, inkWashOn );
 				if ( hdrChanged ) ui?.releasePortraits();
 			}
 			// The cascade toggling only changes bindings 13/14's view.
@@ -823,8 +855,9 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		================
 		*/
 		sky: () => {
-			if ( !skyFactory || (!hdrOn && !msaaOn) ) return sky;
-			const surface = { sceneFloat: hdrOn, msaa: msaaOn }, key = sceneStageKey( surface );
+			if ( !skyFactory || (!hdrOn && !msaaOn && !inkWashOn) ) return sky;
+			const surface = { sceneFloat: hdrOn, msaa: msaaOn, inkWash: inkWashOn, inkWashMrt: inkWashOn },
+				key = sceneStageKey( surface );
 			let draw = skyStages.get( key );
 			if ( !draw ) {
 				draw = skyFactory( surface );
