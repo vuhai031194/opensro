@@ -12,6 +12,7 @@ import { z } from "zod";
 import { type Ctx, fail, guard, ok, requireAlive } from "./context";
 import { type GachaOrder, defaultPieces, gachaTrip } from "./gacha";
 import { savedBuild } from "./growth";
+import { WALK_TASK } from "./runtime-shared";
 
 // A set of degree 7 took 254 cards, 2,540 silk (play, 2026-11-29); degree 8
 // draws each piece at a tenth of that chance.
@@ -21,6 +22,12 @@ const CARDS_MOST = 5000;
 // archer started one at a fifth of its HP beside a giant and died on the way
 // (playtest, 2026-11-30).
 const SET_OFF_HP_PCT = 60;
+// How long a cancelled walk may take to end at its next leg.
+const WALK_ENDS_MS = 20000;
+// The errands that only take the character somewhere.
+function isWalk( name: string ): boolean {
+	return name.endsWith( WALK_TASK ) || /^(walk back|back through town)/.test( name );
+}
 
 export function registerGachaTools( ctx: Ctx ) {
 	ctx.server.registerTool(
@@ -35,7 +42,7 @@ export function registerGachaTools( ctx: Ctx ) {
 				max_cards: z.number().int().min( 1 ).max( CARDS_MOST ).default( CARDS_DEFAULT )
 			}
 		},
-		guard( ( a: { degree: number; pieces?: GachaOrder["pieces"]; max_cards: number; } ) => {
+		guard( async ( a: { degree: number; pieces?: GachaOrder["pieces"]; max_cards: number; } ) => {
 			const { c, rt } = requireAlive( ctx );
 			const me = c.localVitals();
 			const hp = me?.maxHp && me.hp !== undefined ? Math.round( me.hp * 100 / me.maxHp ) : 100;
@@ -47,16 +54,29 @@ export function registerGachaTools( ctx: Ctx ) {
 			const pieces = a.pieces ?? defaultPieces( a.degree );
 			const order = { degree: a.degree, pieces, maxCards: a.max_cards };
 			const build = savedBuild( ctx.store, rt.character );
-			const started = rt.runTask( `gacha degree ${a.degree}`, () =>
-				gachaTrip( {
-					client: c,
-					nav: rt.deps.nav,
-					build,
-					stored: () => rt.stored,
-					remember: () => rt.rememberStorage(),
-					storageRead: () => rt.storageSeen !== undefined,
-					abort: () => rt.taskAborted
-				}, order ) );
+			// A walk to an area gives way, and goes on after the draw: refused as
+			// busy, a character hunted from level 16 to 24 with the old bow
+			// (playtest, 2026-11-30).
+			const walk = rt.task && isWalk( rt.task.name ) ? rt.task.plan ?? rt.lastPlan : undefined;
+			if ( walk !== undefined ) {
+				rt.cancelTask( "a Magic POP draw first; the walk goes on after it" );
+				await rt.settleCancelled( WALK_ENDS_MS );
+			}
+			const started = rt.runTask(
+				`gacha degree ${a.degree}`,
+				() =>
+					gachaTrip( {
+						client: c,
+						nav: rt.deps.nav,
+						build,
+						stored: () => rt.stored,
+						remember: () => rt.rememberStorage(),
+						storageRead: () => rt.storageSeen !== undefined,
+						abort: () => rt.taskAborted
+					}, order ),
+				true,
+				walk ?? null
+			);
 			return started ?
 				ok(
 					`Drawing degree ${a.degree} (${pieces}): follow it with sro_wait; the report comes at its end.`

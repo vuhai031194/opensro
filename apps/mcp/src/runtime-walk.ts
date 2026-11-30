@@ -36,9 +36,8 @@ const AREA_WALK_PROGRESS = 50;
 const DEFEND_RADIUS = 15;
 const DEFEND_LEVELS = 99;
 const HIT_RECENT_MS = 2500;
-// On a walk, attackers this many levels or more under the character are
+// On a walk, attackers no higher than the character and of no rank are
 // walked through while HP stays above WALK_FIGHT_HP of the maximum.
-const WALK_IGNORE_BELOW = 4;
 const WALK_FIGHT_HP = 0.7;
 // A walk to an area that got nowhere goes on in HOPS short walks of HOP map
 // units toward it: by hand such hops passed at once where the one long route
@@ -121,8 +120,9 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 		// The shopping is done once: a retry of a failed walk bought the pills
 		// again (play, 2026-11-29).
 		let due = stock;
+		const buying = stock?.item === "cure-pill" ? "cure pills" : "potions";
 		this.runTask(
-			stock ? `stock up on potions, then ${WALK_TASK}` : WALK_TASK,
+			stock ? `stock up on ${buying}, then ${WALK_TASK}` : WALK_TASK,
 			async () => {
 				// Short of potions is no reason to stay in town: say so and go.
 				if ( due ) {
@@ -545,9 +545,11 @@ export function underAttack( this: Runtime ): boolean {
 walkThreat
 
 Whether an attack stops a walk to the hunting area: always with HP under
-WALK_FIGHT_HP, else only for an attacker less than WALK_IGNORE_BELOW
-levels under the character. Stopping for every weak monster made a short
-walk take minutes (playtest, 2026-11-28).
+WALK_FIGHT_HP, else only for an attacker above the character's level or
+ranked. Stopping for every weak monster made a short walk take minutes
+(playtest, 2026-11-28); stopping for tigers a few levels under stopped
+one walk some eight times, 9 minutes barely moving (playtest,
+2026-11-30).
 ================
 */
 export function walkThreat( this: Runtime ): boolean {
@@ -556,7 +558,7 @@ export function walkThreat( this: Runtime ): boolean {
 	if ( !level || !me?.maxHp || (me.hp ?? me.maxHp) / me.maxHp < WALK_FIGHT_HP ) return true;
 	const striking = this.attackers();
 	if ( !striking.size ) return true;
-	return c.tracked().some( e => striking.has( e.gid ) && (e.level ?? level) > level - WALK_IGNORE_BELOW );
+	return c.tracked().some( e => striking.has( e.gid ) && (!!e.rank || (e.level ?? level + 1) > level) );
 }
 
 /*

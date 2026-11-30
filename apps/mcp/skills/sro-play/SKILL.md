@@ -117,6 +117,8 @@ potions or arrows:
 - The runtime does this by itself: when potions run low it buys the right bags from the mall (HP, plus MP
   for a skill build), and a bag is drunk before herbs. A new bag is bought only when the old one is down to
   100 drinks, so after a level-up the bigger size waits for that.
+- Find them with `search=SUPERSET`, not by an English name: the offers carry the shard's own names
+  (Vietnamese here), so "HP Recovery Potion (small)" matches nothing.
 - At session start with no bag, buy them at once (`sro_mall action=buy offer=<#id>`) so the first hunt
   needs no trip. The status shows a bag as "Potions: HP 1013 (next: HP Recovery Potion (small) x1000)".
 - Arrows: out of arrows in the field, the runtime buys one mall quiver and loads it; in town it buys

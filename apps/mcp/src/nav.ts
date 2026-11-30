@@ -79,6 +79,7 @@ const MAX_CLICK = 22;
 const QUERY_TIMEOUT_MS = 30000;
 // A walk out of time is not a walk stuck: unsaid, "stopped at" sent the
 // search after walls that were not there (playtest, 2026-11-30).
+const BLOCKED = "blocked";
 const TIMED_OUT = "time limit reached while still walking; call again to continue";
 const NAV_DEBUG = process.env.SRO_MCP_NAV_DEBUG === "1";
 
@@ -97,6 +98,11 @@ function trace( ...words: unknown[] ) {
 const POCKET_TURNS = [ 4, 3, -3, 2, -2, 1, -1, 0, 4, 3, -3, 2 ] as const;
 const POCKET_STEP = 8;
 const POCKET_NEAR_STEPS = 8;
+// Off ground the map has none under: the rings searched for some, the
+// turns on each, and the routes asked from what is found (fromGround).
+const GROUND_RINGS = [ 6, 12, 20, 30 ] as const;
+const GROUND_TURNS = 8;
+const GROUND_ROUTES = 6;
 
 // A walk that sets foot on no new ground (squares of GROUND_CELL) for this
 // long goes nowhere: out of Hotan it paced a corner for its whole time, twice,
@@ -341,6 +347,7 @@ export async function walkTo(
 		const from = navPose( here.wire );
 		let stride = left > FAR_PLAN ? await strideToward( nav, from, here.point, goal, deadline ) : undefined;
 		let route = stride?.route ?? await nav.ask( { op: "route", smooth: true, from, to } );
+		if ( !stride && route.status === BLOCKED ) route = await fromGround( nav, from, here.point, to ) ?? route;
 		if ( !stride && route.status === EXHAUSTED ) {
 			stride = await strideToward( nav, from, here.point, goal, deadline );
 			if ( stride ) route = stride.route;
@@ -431,6 +438,44 @@ export async function walkTo(
 		})`
 	);
 	return { arrived: false, blocked: true, at, legs, note: "kept getting stuck" };
+}
+
+/*
+================
+fromGround
+
+The route from the ground near a walker the planner says is walled off.
+A height 1.5 off the ground under it read as blocked, where the same walk
+from the ground had a route; one stood where the map has no walkable
+ground at all, inside a field 45 units from the hunt's centre, and every
+plan and step out failed until a return scroll (playtest, 2026-11-30):
+there the nearest ground with a route is walked to first.
+================
+*/
+async function fromGround( nav: NavQuery, from: NavPose, here: WorldPoint, to: NavPose ) {
+	const under = await nav.ask( { op: "height", at: from } );
+	if ( under.ok && under.height !== undefined ) {
+		if ( under.height === from.y ) return undefined;
+		const r = await nav.ask( { op: "route", smooth: true, from: { ...from, y: under.height }, to } );
+		return r.ok && r.points?.length ? r : undefined;
+	}
+	let asked = 0;
+	for ( const ring of GROUND_RINGS ) {
+		for ( let turn = 0; turn < GROUND_TURNS; turn++ ) {
+			const a = turn * 2 * Math.PI / GROUND_TURNS;
+			const at = navPose( fromWorld( here.x + Math.cos( a ) * ring, here.y + Math.sin( a ) * ring, from.y ) );
+			const ground = await nav.ask( { op: "height", at } );
+			if ( !ground.ok || ground.height === undefined ) continue;
+			const start = { ...at, y: ground.height };
+			const r = await nav.ask( { op: "route", smooth: true, from: start, to } );
+			if ( r.ok && r.points?.length ) {
+				trace( "ground", ring, "units off at", start );
+				return { ...r, points: [ start, ...r.points ] };
+			}
+			if ( ++asked >= GROUND_ROUTES ) return undefined;
+		}
+	}
+	return undefined;
 }
 
 /*

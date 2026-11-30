@@ -18,7 +18,7 @@ a time and the coupons exchanged when the bag fills.
 
 ===========================================================================
 */
-import { BAG_FIRST_SLOT, closeNpc, freeBagSlots, goToNpc, openShop } from "./actions";
+import { BAG_FIRST_SLOT, closeNpc, freeBagSlots, goToNpc, inTown, openShop, recallToTown } from "./actions";
 import type { SavedBuild } from "./builds";
 import type { HeadlessClient } from "./client";
 import { buyMallItem } from "./mall";
@@ -391,6 +391,11 @@ export async function gachaTrip( deps: GachaDeps, order: GachaOrder ): Promise<s
 	const goldBefore = gold();
 	const trade = () => clock.time( "at the guide", () => exchangeCoupons( c, nav, abort ) );
 	const atMachine = () => clock.time( "at the machine", () => openMachine( c, nav, abort ) );
+	// From the field the return scroll first, however near the town: the
+	// walk does not fight back, and one of 477 units, under the distance a
+	// scroll is read at by itself, was a death in half a minute (playtest,
+	// 2026-11-30).
+	if ( missingPieces( wanted, held() ).length && !inTown( c ) ) await recallToTown( c );
 	// Coupons left from before hold prizes not yet counted.
 	await trade();
 	let todo = missingPieces( wanted, held() );

@@ -359,3 +359,57 @@ test("A walk to and fro finds no new ground; one that goes on does", () => {
 	assert.equal( newGround( ground, { x: 15, y: 132 }, 150000 ), 20000 );
 	assert.equal( newGround( ground, { x: -205, y: 0 }, 160000 ), 160000 );
 });
+
+test("A walk the planner calls blocked from the walker's height is asked again from the ground", async () => {
+	const { client } = scriptedMover( { x: 6300, y: 1140 } );
+	const asked: number[] = [];
+	const nav = {
+		available: () => true,
+		async ask( request: { op: string; from?: { y: number; }; to?: object; } ) {
+			if ( request.op === "height" ) return { id: 0, ok: true, height: 5 };
+			asked.push( request.from!.y );
+			return request.from!.y === 5 ?
+				{ id: 0, ok: true, status: "ready", points: [ request.to ] } :
+				{ id: 0, ok: false, status: "blocked" };
+		}
+	};
+	const result = await walkTo( client, nav as unknown as NavQuery, { x: 6250, y: 1140 }, 30000 );
+	assert.equal( result.arrived, true );
+	assert.deepEqual( asked, [ 0, 5 ] );
+});
+
+test("A walker where the map has no ground walks to the nearest ground with a route first", async () => {
+	// Playtest, 2026-11-30: an archer 45 units from its hunt's centre stood on no walkable ground.
+	const start = { x: 6300, y: 1140 };
+	const { client } = scriptedMover( start );
+	const off = ( p: { region: number; x: number; z: number; } ) => {
+		const w = toWorld( p.region, p.x, p.z );
+		return Math.hypot( w.x - start.x, w.y - start.y );
+	};
+	const routes: number[] = [];
+	const nav = {
+		available: () => true,
+		async ask(
+			request: {
+				op: string;
+				at?: { region: number; x: number; z: number; };
+				from?: { region: number; x: number; y: number; z: number; };
+				to?: object;
+			}
+		) {
+			if ( request.op === "height" ) {
+				return request.at && off( request.at ) < 3 ?
+					{ id: 0, ok: false, error: "no walkable ground there" } :
+					{ id: 0, ok: true, height: 4 };
+			}
+			const from = request.from!;
+			routes.push( Math.round( off( from ) ) );
+			return off( from ) < 3 ?
+				{ id: 0, ok: false, status: "blocked" } :
+				{ id: 0, ok: true, status: "ready", points: [ request.to ] };
+		}
+	};
+	const result = await walkTo( client, nav as unknown as NavQuery, { x: 6250, y: 1140 }, 30000 );
+	assert.equal( result.arrived, true );
+	assert.deepEqual( routes.slice( 0, 2 ), [ 0, 6 ], "the walker's spot, then ground 6 units off" );
+});

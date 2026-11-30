@@ -510,6 +510,12 @@ export async function recallToTown( c: HeadlessClient ): Promise<boolean> {
 				j.uses > 0 && codenameForRef( j.itemRefObjId ) === INSTANT_RETURN
 			);
 		if ( !scroll && !premium ) return false;
+		// Refused twice ("most often a shop that is no longer open"), the
+		// walk back took five minutes (playtest, 2026-11-30).
+		if ( c.gameplay?.shop ) {
+			closeNpc( c );
+			await c.sleepUntil( () => !c.gameplay?.shop, RECALL_SETTLE_MS );
+		}
 		await standDown( c );
 		const from = c.localPosition()?.point;
 		const before = c.travelState().revision, seq = c.lastEventSeq();

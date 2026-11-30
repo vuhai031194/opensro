@@ -403,8 +403,13 @@ export function pickTarget(
 		window.above > PLAIN_WINDOW.above ?
 		Math.max( window.above, h.plan.maxLevelAbove ) :
 		h.plan.maxLevelAbove;
+	// A fight on the way answers whoever strikes and no one else: fighting
+	// all that stood near, in a field that respawns, never got a walk there
+	// (playtest, 2026-11-30).
+	const striking = h.returnTo ? this.attackers() : undefined;
 	for ( const e of all ) {
 		if ( e.kind !== "monster" || e.hp === 0 || h.skipped.has( e.gid ) ) continue;
+		if ( striking && !striking.has( e.gid ) && !h.defending.has( e.gid ) ) continue;
 		// Left for a wall a moment ago, by this hunt or the one before.
 		if ( (this.walledUntil.get( e.gid ) ?? 0) > Date.now() ) continue;
 		if ( distance( e.pos, h.plan.center ) > h.reach ) continue;

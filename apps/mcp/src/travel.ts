@@ -431,22 +431,33 @@ export async function takeLink(
 			why: `${pointName( from )} offers no teleport on this shard right now (no live link for it)`
 		};
 	}
-	const travel = c.travelState().revision, notices = noticeMark( c );
+	let travel = c.travelState().revision, notices = noticeMark( c );
 	const landed = () => {
 		const at = c.localPosition()?.point;
 		return c.inWorld() && c.travelState().settled && !!at && distance( at, to.arrival ) < ARRIVED_REACH;
 	};
-	c.command( {
-		kind: "travel-gate",
-		gid: gate.gid,
-		type: 2,
-		target: link.target,
-		...(link.minLevel ? { minLevel: link.minLevel } : {})
-	} );
-	const started = await c.sleepUntil(
-		() => c.travelState().revision !== travel || noticeMark( c ) > notices || landed(),
-		TRAVEL_START_MS
-	);
+	const ask = () => {
+		travel = c.travelState().revision;
+		notices = noticeMark( c );
+		c.command( {
+			kind: "travel-gate",
+			gid: gate!.gid,
+			type: 2,
+			target: link.target,
+			...(link.minLevel ? { minLevel: link.minLevel } : {})
+		} );
+		return c.sleepUntil(
+			() => c.travelState().revision !== travel || noticeMark( c ) > notices || landed(),
+			TRAVEL_START_MS
+		);
+	};
+	let started = await ask();
+	// No answer at all is asked once more: one refusal of a gate that took the
+	// next character ten seconds later stopped a hunt (playtest, 2026-11-30).
+	if ( !started && !abort?.() ) {
+		await selectGate( c, nav, gate, abort ).catch( () => undefined );
+		started = await ask();
+	}
 	// A player's window re-joins across the teleport, so the revision may read
 	// unchanged while the character already stands at the far end.
 	if ( c.travelState().revision === travel && !landed() ) {

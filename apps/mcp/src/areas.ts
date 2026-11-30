@@ -258,7 +258,7 @@ export async function openness( area: HuntArea, walks: Pick<Walks, "length"> ): 
 ================
 betterArea
 
-The best area for the level that a walk of at most MOVE_MAX_WALK reaches
+The best area for the level that a walk of at most MOVE_MAX_WALK (or maxWalk) reaches
 from origin, other than the ones around current and avoid; undefined when none does
 or the route service cannot say.
 ================
@@ -278,6 +278,8 @@ export async function betterArea(
 		readonly shun?: ReadonlySet<number>;
 		// The monster levels to look for first (farm.ts).
 		readonly window?: FarmWindow;
+		// The longest walk worth taking, under MOVE_MAX_WALK.
+		readonly maxWalk?: number;
 	},
 	walks: Pick<Walks, "length">
 ): Promise<{ area: HuntArea; walk: number; } | undefined> {
@@ -308,7 +310,7 @@ export async function betterArea(
 			budgetMs: Math.max( 0, deadline - Date.now() )
 		} );
 		for ( const r of reached ) {
-			if ( r.walk === undefined || r.walk > MOVE_MAX_WALK ) continue;
+			if ( r.walk === undefined || r.walk > Math.min( q.maxWalk ?? MOVE_MAX_WALK, MOVE_MAX_WALK ) ) continue;
 			const score = walkScore( r.area, r.walk ) * await openness( r.area, walks );
 			scored.push( { area: r.area, walk: r.walk, score } );
 		}

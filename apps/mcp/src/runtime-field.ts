@@ -110,6 +110,25 @@ const SAME_AREA = 40;
 const DETOUR_WORTH_RECALL = 1.5;
 const QUEST_CHECK_MS = 60000;
 
+// The walk an outgrown field is worth leaving for: OUTGROWN_WALK_FLOOR, and
+// OUTGROWN_WALK_STEP more for each level its monsters are under beyond two.
+const OUTGROWN_WALK_FLOOR = 400;
+const OUTGROWN_WALK_STEP = 300;
+
+/*
+================
+outgrownWalk
+
+How far to walk for better monsters than ones under levels under the
+mark. At x100 EXP a character passed its new field's levels on the way:
+twenty of thirty-seven minutes went into walks of 1,500 to 3,100 units to
+fields one to five levels better (playtest, 2026-11-30).
+================
+*/
+export function outgrownWalk( under: number ): number {
+	return Math.max( OUTGROWN_WALK_FLOOR, Math.round( (under - 2) * OUTGROWN_WALK_STEP ) );
+}
+
 const intFarms = new WeakMap<Runtime, IntFarm>();
 
 function intFarmOf( rt: Runtime ): IntFarm {
@@ -578,13 +597,18 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		const origin = walkOrigin( this.client, this.home );
 		if ( !origin ) return;
 		const walks = this.journeys.lengthFor( () => traveller( this.client ) );
+		// A thin field, or one above a capped ceiling, is left however far.
+		const maxWalk = thin || tooHigh || mean === undefined ?
+			undefined :
+			outgrownWalk( level + (window.capped ? window.above : 0) - mean );
 		const found = await betterArea( atlas, {
 			level,
 			origin,
 			current: h.plan.center,
 			supply: placePoints( "Herbalist" ),
 			...this.areaCaution(),
-			window
+			window,
+			maxWalk
 		}, walks );
 		// The search takes a while: the hunt it was for may be gone.
 		if ( this.hunt !== h || this.task || this.held() ) return;
@@ -597,7 +621,9 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		if ( !found ) {
 			this.client.note(
 				"hunt",
-				`${why}: no better area within reach (ferries and gates included), so the hunt stays here`
+				maxWalk === undefined ?
+					`${why}: no better area within reach (ferries and gates included), so the hunt stays here` :
+					`${why}: no better area within a walk of ${maxWalk} units, so the hunt stays here until one is worth a longer walk`
 			);
 			return;
 		}
@@ -731,8 +757,9 @@ patrolFrozen
 The patrol has not moved PATROL_MOVED for PATROL_FROZEN_MS: every ring
 point is out of reach from here (a pocket the clicks cannot leave, a
 mover that never arrives). Say so as a stuck event and walk the route
-service's way back to the area's centre, where the hunt starts again;
-frozen again there soon after, the hunt leaves the area (leaveStuckArea).
+service's way back to the area's centre, where the hunt starts again (or
+where the walk ends, still inside the area); frozen again soon after, the
+hunt leaves the area (leaveStuckArea).
 True when it took over.
 ================
 */
@@ -778,6 +805,13 @@ export function patrolFrozen( this: Runtime, h: HuntState, here: WorldPoint, now
 			if ( this.underAttack() ) {
 				this.defendPending = true;
 				return "attacked on the way: fighting back first";
+			}
+			// Still inside the area, the hunt goes on from here: a failed walk
+			// back stopped it 45 units from the centre (playtest, 2026-11-30).
+			if ( distance( r.at, centre ) > PATROL_STEP && distance( r.at, centre ) <= plan.radius ) {
+				return `stopped at (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})${
+					r.note ? ` (${r.note})` : ""
+				}, inside the area: hunting on from here`;
 			}
 			if ( distance( r.at, centre ) > PATROL_STEP ) {
 				throw new Error(

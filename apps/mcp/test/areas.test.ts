@@ -11,6 +11,7 @@ import os from "node:os";
 import { mkdtempSync } from "node:fs";
 import assert from "node:assert/strict";
 import { areaLevel, betterArea, reachableAreas, Walks } from "../src/areas";
+import { outgrownWalk } from "../src/runtime-field";
 import { toWorld } from "../src/geo";
 import { type AtlasEntry, huntAreas } from "../src/guide";
 import type { NavQuery } from "../src/nav";
@@ -168,4 +169,12 @@ test("areas by a fled place or of a species fled twice are passed over while oth
 	assert.equal( fled!.area.species[0]!.refObjId, 1 );
 	const only = await betterArea( ATLAS, { ...q, shun: new Set( [ 1, 2 ] ) }, walks );
 	assert.ok( only, "no other area: the shunned ones still count" );
+});
+
+test("A field a little outgrown is left only for a near one; far under, for a far one", () => {
+	assert.equal( outgrownWalk( 1 ), 400 );
+	assert.equal( outgrownWalk( 3 ), 400 );
+	assert.equal( outgrownWalk( 5 ), 900 );
+	assert.equal( outgrownWalk( 8 ), 1800 );
+	assert.equal( outgrownWalk( 14 ), 3600 );
 });
