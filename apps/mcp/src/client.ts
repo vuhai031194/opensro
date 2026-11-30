@@ -13,13 +13,6 @@ what comes back into one AI-readable world model.
 Nothing here talks to the server directly, so the AI plays by exactly
 the rules and the visibility a human player has.
 
-The character can also live in the player's own browser window (the
-co-pilot, copilot.ts): the local simulation then stops, and the same
-world model is fed by what that window's simulation publishes, while
-commands travel back to it. The link says which feeds the model:
-"local", "window", or "none" while neither does (signed in elsewhere,
-or between the two).
-
 ===========================================================================
 */
 import type { KillHits } from "./int-farm";
@@ -32,6 +25,8 @@ import type { EntityState } from "@/engine/contracts/world";
 import type {
 	BugReportResult,
 	CharacterDraft,
+	CharacterKeysCommand,
+	CharacterKeysResult,
 	CharacterRecord,
 	ServerRecord,
 	SessionCommand,
@@ -39,7 +34,6 @@ import type {
 } from "@/engine/contracts/session";
 import type { HostMessage, WorkerMessage } from "@/engine/contracts/simulation";
 import type { ExperimentalGameplay } from "@/engine/foundation/ui/experimental-options";
-import { etcTypePair } from "@/engine/foundation/gameplay/ground-item";
 import { codenameForRef, nameForRef, searchKey } from "./names";
 import { toWorld, type WirePose, type WorldPoint } from "./geo";
 import { Pacer } from "./pace";
@@ -54,7 +48,6 @@ import {
 	noteSpawn,
 	noteDeath
 } from "./client-events";
-import { attachWindow, ingestWindow, detachWindow } from "./client-window";
 export { BERSERK_FULL, chatChannelName, monsterRank } from "./client-shared";
 
 // How long sign-in waits for the server list, then for the login; a caller
@@ -87,26 +80,9 @@ const HEADLESS_EXPERIMENTAL: ExperimentalGameplay = {
 };
 // A filed bug report's answer from the Agent, inside the 50 s tool budget.
 const BUG_REPORT_WAIT_MS = 45000;
+// The Agent answers a key request within its own 10 s (session.ts manageKeys).
+const CHARACTER_KEYS_WAIT_MS = 12000;
 const SNAPSHOT_TIME_OFFSET = 8;
-
-export type ClientLink = "local" | "window" | "none";
-
-// What the player's window sends when the co-pilot is welcomed (copilot.ts).
-export interface WindowSnapshot {
-	readonly session: SessionState | null;
-	readonly gameplay: GameplayState | null;
-	readonly entities: readonly EntityState[];
-	readonly hp: readonly (readonly [number, number])[];
-	readonly dead: readonly number[];
-	readonly simTimeMs: number;
-	// The window's Berserk gauge, as its HUD draws it.
-	readonly berserk: number;
-}
-
-// The BYE the server sends a session another login replaced (network.ts
-// reason 6); that session cannot resume, and must not sign in again on its
-// own while the newer one plays.
-const REPLACED_CODE = "server_bye_6";
 
 export interface ClientConfig {
 	readonly origin: string;
@@ -165,23 +141,16 @@ export class HeadlessClient {
 	killLevelSum = 0;
 	killsLevelled = 0;
 	expGained = 0;
-	link: ClientLink = "local";
-	// Set while the player has taken the controls in their window: every
-	// command is refused until they hand them back.
+	// Set while the owner, signed in beside the AI's control key, holds the
+	// controls (key-play.ts): every command is refused until they hand them back.
 	heldByPlayer = false;
-	// One line on where the character is played, kept by the co-pilot.
-	presence = "";
 	sim: ReturnType<typeof createSimulation> | null = null;
 	simGeneration = 0;
 	simBase = 0;
-	simAt = 0;
-	windowSend: (( message: Record<string, unknown> ) => void) | null = null;
 	readonly waiters = new Set<() => void>();
 	readonly journal: AiEvent[] = [];
-	// The pet item list last sent (petPickupFilter), with its simulation and
-	// entry or its window; windows attached so far.
+	// The pet item list last sent (petPickupFilter), with its simulation and entry.
 	petFilterKey = "";
-	windowGeneration = 0;
 	eventSeq = 0;
 	inputSeq = 0;
 	// The ways to a goal across water and between towns (the runtime sets it):
@@ -222,10 +191,6 @@ export class HeadlessClient {
 	readonly noteRevival = noteRevival;
 	readonly noteSpawn = noteSpawn;
 	readonly noteDeath = noteDeath;
-	// client-window.ts: the player's game window as the character's client.
-	readonly attachWindow = attachWindow;
-	readonly ingestWindow = ingestWindow;
-	readonly detachWindow = detachWindow;
 
 	constructor( readonly config: ClientConfig ) {
 		this.startLocal();
@@ -251,7 +216,6 @@ export class HeadlessClient {
 		this.sim = createSimulation( ( message: WorkerMessage ) => {
 			if ( generation === this.simGeneration ) this.receive( message );
 		} );
-		this.link = "local";
 		this.post( { kind: "start", version: 3 } );
 	}
 
@@ -269,17 +233,16 @@ export class HeadlessClient {
 	================
 	simTimeMs
 
-	The simulation clock the gameplay timestamps use. The window reports
-	it every second, so between reports it runs on with the wall clock.
+	The simulation clock the gameplay timestamps use, as the last snapshot
+	carried it.
 	================
 	*/
 	get simTimeMs(): number {
-		return this.link === "window" ? this.simBase + (Date.now() - this.simAt) : this.simBase;
+		return this.simBase;
 	}
 
 	setSimTime( value: number ) {
 		this.simBase = value;
-		this.simAt = Date.now();
 	}
 
 	wake() {
@@ -294,26 +257,15 @@ export class HeadlessClient {
 	================
 	petPickupFilter
 
-	The pick-up pet's item list (loot.ts pickupFilter). Headless: into
-	this process's own simulation, through the Experimental gameplay slice
-	(#841, kinds and single types), again after a new simulation or a new
-	entry. In the player's window: as [TID3, TID4] pairs, which the window
-	applies to its pet filter while the AI plays there (client-next
-	copilot.ts, copilotPetPickup; gold and gear go by kind), again for each
-	new window, with one note. Each time the list changes too.
+	The pick-up pet's item list (loot.ts pickupFilter): into this process's
+	own simulation, through the Experimental gameplay slice (#841, kinds and
+	single types), again after a new simulation or a new entry, and each
+	time the list changes.
 	================
 	*/
 	petPickupFilter( filter: { readonly kinds: number; readonly types: readonly number[]; readonly text: string; } ) {
 		const list = `${filter.kinds}|${filter.types.join( "," )}`;
-		if ( this.link === "window" ) {
-			const key = `window|${this.windowGeneration}|${list}`;
-			if ( key === this.petFilterKey || !this.windowSend ) return;
-			this.petFilterKey = key;
-			this.windowSend( { t: "pet-pickup", types: filter.types.map( etcTypePair ) } );
-			this.note( "hunt", `AI pet pickup: ${filter.text}` );
-			return;
-		}
-		if ( this.link !== "local" || !this.sim ) return;
+		if ( !this.sim ) return;
 		const key = `${this.simGeneration}|${this.enteredAt}|${list}`;
 		if ( key === this.petFilterKey ) return;
 		this.petFilterKey = key;
@@ -375,7 +327,7 @@ export class HeadlessClient {
 	================
 	*/
 	maybeWorldReady() {
-		if ( this.link !== "local" || this.session?.phase !== "world" ) return;
+		if ( this.session?.phase !== "world" ) return;
 		if ( this.travelRevision < 0 || !this.travelAnswerDue || !this.localGid() ) return;
 		this.travelAnswerDue = false;
 		this.readyRevision = this.travelRevision;
@@ -399,59 +351,6 @@ export class HeadlessClient {
 		this.detectGameplayEvents( previous, this.gameplay );
 	}
 
-	// ============================================================================
-	// the player's window
-
-	/*
-	================
-	resetModel
-
-	Forget the world as one feed knew it, before another starts. The
-	journal and the kill count belong to the character and stay.
-	================
-	*/
-	resetModel() {
-		this.session = null;
-		this.gameplay = null;
-		this.entities.clear();
-		this.hp.clear();
-		this.dead.clear();
-		this.travelRevision = -1;
-		this.readyRevision = -1;
-		this.travelAnswerDue = false;
-		this.lowHpRaised = false;
-		this.chatSeen = 0;
-		this.noticeSeen = 0;
-		this.lastPhase = "";
-		this.lootArmed = false;
-		this.enteredAt = Infinity;
-		this.wasDead = false;
-		this.heldByPlayer = false;
-	}
-
-	/*
-	================
-	restartLocal
-
-	Back to the headless simulation, signed out: signIn and enterWorld
-	follow, as on a first connect.
-	================
-	*/
-	restartLocal() {
-		this.stopLocal();
-		this.windowSend = null;
-		this.resetModel();
-		this.startLocal();
-	}
-
-	/*
-	================
-	sessionReplaced
-
-	The session (local, or the window's last word) ended because a newer
-	login of this character replaced it.
-	================
-	*/
 	/*
 	================
 	travelState
@@ -466,13 +365,6 @@ export class HeadlessClient {
 			revision: this.travelRevision,
 			settled: !this.travelAnswerDue && this.travelRevision === this.readyRevision
 		};
-	}
-
-	sessionReplaced(): boolean {
-		const s = this.session;
-		if ( !s || s.phase !== "disconnected" ) return false;
-		return s.entryFailure?.closeReason === REPLACED_CODE || s.code === REPLACED_CODE ||
-			/replaced by another login/i.test( s.disconnectMessage ?? "" );
 	}
 
 	// ============================================================================
@@ -644,6 +536,32 @@ export class HeadlessClient {
 
 	/*
 	================
+	characterKeys
+
+	One request about a character's keys, under this sign-in's account
+	session, as the Character keys panel sends it (session.ts manageKeys).
+	Only on the character screen: the answer never carries an error, its
+	code says why not.
+	================
+	*/
+	characterKeys(
+		request: Omit<CharacterKeysCommand, "kind" | "operationId">,
+		timeoutMs = CHARACTER_KEYS_WAIT_MS
+	): Promise<CharacterKeysResult> {
+		const operationId = Date.now() % 1000000;
+		this.sessionCommand( { kind: "character-keys", operationId, ...request } );
+		return this.waitFor(
+			() => {
+				const result = this.session?.characterKeys;
+				return result && result.operationId === operationId ? result : undefined;
+			},
+			timeoutMs,
+			"the character's keys"
+		);
+	}
+
+	/*
+	================
 	signInWithKey
 
 	The control key names the character: the sign-in goes straight into the
@@ -697,8 +615,6 @@ export class HeadlessClient {
 	================
 	*/
 	async leaveWorld(): Promise<boolean> {
-		// In the player's window the character is theirs to keep playing.
-		if ( this.link !== "local" ) return true;
 		this.sessionCommand( { kind: "logout" } );
 		return this.sleepUntil(
 			() => [ "signed-out", "character-select", "disconnected" ].includes( this.session?.phase ?? "" ),
@@ -708,7 +624,6 @@ export class HeadlessClient {
 
 	dispose() {
 		this.stopLocal();
-		this.windowSend = null;
 	}
 
 	failIfFailed(): undefined {
@@ -725,22 +640,20 @@ export class HeadlessClient {
 	command
 
 	One gameplay command, exactly as the UI would issue it. Returns the
-	input sequence the worker acknowledges it under; in the player's
-	window the command goes to that window's simulation instead.
+	input sequence the worker acknowledges it under.
 	================
 	*/
 	command( command: GameplayCommand ): number {
 		if ( this.heldByPlayer ) {
 			throw new Error(
-				"The player has taken the controls in their game window; the AI waits until they hand them back."
+				"The owner has taken the controls in their game window; the AI waits until they hand them back."
 			);
 		}
 		if ( this.session?.phase !== "world" ) throw new Error( "Not in the world. Call sro_connect first." );
-		const inputSeq = ++this.inputSeq, link = this.link;
+		const inputSeq = ++this.inputSeq;
 		this.pacer.run( () => {
-			if ( this.session?.phase !== "world" || this.link !== link ) return;
-			if ( link === "window" ) this.windowSend?.( { t: "command", command } );
-			else this.sessionCommand( { kind: "gameplay", command, inputSeq } );
+			if ( this.session?.phase !== "world" ) return;
+			this.sessionCommand( { kind: "gameplay", command, inputSeq } );
 		} );
 		return inputSeq;
 	}

@@ -440,7 +440,7 @@ export function registerPlanTools( ctx: Ctx ) {
 						// Consent answers whatever invitation is current: only party
 						// invitations (types 2 and 3) may be accepted here. A trade
 						// (1), guild (5), union (6) or guild war (10) is declined or
-						// left to its own tool, as the co-pilot window already does.
+						// left to its own tool.
 						if ( a.action === "accept" && ![ 2, 3 ].includes( social.invitation.type ) ) {
 							return fail(
 								`That invitation is not a party invitation (type ${social.invitation.type}); sro_party only accepts parties. Decline it, or ask the player.`

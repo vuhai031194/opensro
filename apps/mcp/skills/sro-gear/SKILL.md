@@ -17,8 +17,8 @@ the client's own rules and numbers, so trust them over memory.
 
 ## What the runtime does by itself
 
-Between fights and on every town errand (supply, ammo, repair trips), on its own or in the player's
-co-pilot window alike:
+Between fights and on every town errand (supply, ammo, repair trips), whether or not the player is
+signed in beside it:
 
 - it wears any upgrade it finds in the bag or the pick-up pet's bag - the build's weapon kind, light or heavy
   armour whichever is stronger (never clothes beside armour), only what the character can wear now

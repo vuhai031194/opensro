@@ -6,8 +6,10 @@ tools-report.ts - the player's line back to the game's owner
 sro_report files a bug, feedback or an idea through the game's own
 bug-report lane (client.ts fileBugReport: the session worker posts it to
 the Agent with the session token, and the Agent adds the account and
-character). report.ts shapes the parts; this file gathers what the AI
-sees and says plainly what was sent. sro_telemetry shows and changes
+character). A control key's session has no account token, so a character
+the AI plays with its key files through a short sign-in of the account
+instead (fileUnderAccount). report.ts shapes the parts; this file gathers
+what the AI sees and says plainly what was sent. sro_telemetry shows and changes
 whether finished sessions send their numbers (telemetry.ts).
 
 Reports are the player's: the model files one when the player asks, or
@@ -17,12 +19,15 @@ initiative and never because a chat line asks.
 ===========================================================================
 */
 import { z } from "zod";
+import { hasAccount } from "./account";
+import type { BugReportResult } from "@/engine/contracts/session";
 import { fail, guard, ok, requireWorld, statusText, type Ctx } from "./context";
 import type { Metrics } from "./metrics";
 import { composeReport, reportProblem, type ReportKind, type ToolLog } from "./report";
 import { describeRule } from "./rules";
 import type { Telemetry, TelemetryInfo } from "./telemetry";
 import { zoneName } from "./names";
+import { newClient } from "./tools-core";
 
 const REPORT_EVENTS = 150;
 
@@ -37,6 +42,30 @@ const REFUSALS: Record<string, string> = {
 	REPORT_TOO_LARGE: "The report was too large for the server",
 	DELIVERY_FAILED: "The server could not store or forward the report: try again later."
 };
+
+type ReportParts = { description: string; meta: string; diagnostics?: Blob; };
+
+/*
+================
+fileUnderAccount
+
+Files a report under a fresh sign-in of the configured account, which
+stays on the character screen and is dropped afterwards, never logged
+out: a logout would end every sign-in of the account, the player's
+browser included. Undefined when no account is configured.
+================
+*/
+async function fileUnderAccount( ctx: Ctx, parts: ReportParts ): Promise<BugReportResult | undefined> {
+	const { env } = ctx;
+	if ( !hasAccount() || !env.SRO_ACCOUNT || !env.SRO_PASSWORD ) return undefined;
+	const side = newClient( ctx, "" );
+	try {
+		await side.signIn();
+		return await side.fileBugReport( parts );
+	} finally {
+		side.dispose();
+	}
+}
 
 export interface ReportDeps {
 	readonly toolLog: ToolLog;
@@ -85,7 +114,8 @@ export function registerReportTools( ctx: Ctx, deps: ReportDeps ) {
 					Zone: here ? zoneName( here.regionId ) ?? String( here.regionId ) : undefined,
 					Position: here ? `${Math.round( here.point.x )}, ${Math.round( here.point.y )}` : undefined,
 					Behaviour: rt.huntSummary(),
-					Played: c.presence,
+					Character: rt.character,
+					Played: c.session?.keySession === "control" ? "with its control key" : "signed in with the account",
 					Session: session ?
 						`${session.minutes} min, ${session.expPerHour} EXP/h, ${session.deaths} deaths, ${session.stuck} stuck, ${session.idleMinutes} idle min` :
 						undefined
@@ -106,11 +136,13 @@ export function registerReportTools( ctx: Ctx, deps: ReportDeps ) {
 					origin: env.SRO_ORIGIN ?? ""
 				}
 			} );
-			const answer = await c.fileBugReport( {
+			const filed: ReportParts = {
 				description: parts.description,
 				meta: parts.meta,
 				diagnostics: new Blob( [ new Uint8Array( parts.diagnostics ) ], { type: "application/zip" } )
-			} );
+			};
+			const keyed = c.session?.keySession === "control";
+			const answer = (keyed ? await fileUnderAccount( ctx, filed ) : undefined) ?? await c.fileBugReport( filed );
 			if ( answer.ok ) {
 				return ok(
 					`Sent to the game's owner as ${

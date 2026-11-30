@@ -8,7 +8,7 @@ key-play.test.ts - a control key's session waits for the owner and reports
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Ctx } from "../src/context";
-import { KeyPlay } from "../src/key-play";
+import { KeyPlay, statusLine } from "../src/key-play";
 
 /*
 ================
@@ -79,4 +79,14 @@ test("An account session is left alone", () => {
 	client.session.mirror = { paused: true };
 	keyPlay.tick( 10_000 );
 	assert.deepEqual( [ sent, calls ], [ [], [] ] );
+});
+
+test("The status line says what the AI does and the latest news", () => {
+	const events = [
+		{ seq: 1, at: 0, kind: "kill", text: "Mangnyang was killed" },
+		{ seq: 2, at: 0, kind: "player-near", text: "Player X appeared nearby" }
+	];
+	assert.equal( statusLine( "hunting (1 min)", events ), "Hunting (1 min) · Mangnyang was killed" );
+	assert.equal( statusLine( "idle", [] ), "Idle" );
+	assert.ok( statusLine( "x".repeat( 400 ), [] ).length <= 200 );
 });

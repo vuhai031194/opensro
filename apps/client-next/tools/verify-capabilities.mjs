@@ -218,8 +218,6 @@ export const rules = {
 		runtime + "platform/ui/drag-shield.ts",
 		// A touch tap's held hover ends on the next touch, wheel or scroll (GH #1243).
 		runtime + "platform/ui/touch-inspect.ts",
-		// The AI co-pilot badge's one button (Experimental, off by default).
-		runtime + "platform/copilot-badge.ts",
 		// The character keys panel's open button and key presses.
 		runtime + "platform/keys-panel.ts",
 		bugReport,
@@ -245,13 +243,7 @@ export const rules = {
 		// The port-only title registration (SRO_ACCOUNT_REGISTRATION): GET and POST /title/register.
 		runtime + "ui/title/register.ts"
 	],
-	WebSocket: [
-		runtime + "simulation/worker/network/network.ts",
-		// Port-only: the AI co-pilot's loopback socket to a local Silkroad MCP
-		// (Experimental, off by default). Its callbacks only queue; the frame
-		// clock applies them, so it owns no timer and no async code.
-		runtime + "copilot/copilot.ts"
-	],
+	WebSocket: [ runtime + "simulation/worker/network/network.ts" ],
 	WebTransport: [ runtime + "simulation/worker/network/network.ts" ],
 	Worker: [ runtime + "simulation/host.ts", runtime + "assets/assets.ts" ]
 };

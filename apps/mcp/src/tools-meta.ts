@@ -105,16 +105,17 @@ export function registerMetaTools( ctx: Ctx, metrics: Metrics ) {
 		{
 			title: "Tip for the player",
 			description:
-				"While the player has taken the controls in their game window, show them one short tip in the AI badge (unspent points, low potions, a better hunting area, a danger nearby). At most one every 2 minutes; never act for them meanwhile.",
+				"While the owner has taken the controls in their game window (signed in beside the AI's control key), show them one short tip in their Watch tab (unspent points, low potions, a better hunting area, a danger nearby). At most one every 2 minutes; never act for them meanwhile.",
 			inputSchema: { tip: z.string().min( 3 ).max( 200 ) }
 		},
 		guard( ( a: { tip: string; } ) => {
 			const c = ctx.session.client;
 			if ( !c ) return fail( "Not connected." );
-			const badge = ctx.keyPlay ?? ctx.copilot;
-			if ( !badge ) return fail( "The AI co-pilot is off (SRO_COPILOT=0)." );
-			const refused = badge.showTip( a.tip, c.heldByPlayer );
-			return refused ? fail( refused ) : ok( "Shown in the player's badge." );
+			if ( !ctx.keyPlay || c.session?.keySession !== "control" ) {
+				return fail( "Tips show only while the AI plays with the character's control key (sro_connect)." );
+			}
+			const refused = ctx.keyPlay.showTip( a.tip, c.heldByPlayer );
+			return refused ? fail( refused ) : ok( "Shown in the owner's Watch tab." );
 		} )
 	);
 

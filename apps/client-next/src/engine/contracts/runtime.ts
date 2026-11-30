@@ -95,39 +95,6 @@ export type ReleaseNotice = "none" | "updating" | "newer" | "reload";
 
 /*
 ================
-CopilotView
-
-What the AI co-pilot badge and the chat's AI tab show
-(runtime/copilot/copilot.ts). "off": the Experimental row is off or the
-character is not in the world, nothing is drawn. "unpaired": this browser
-holds no pairing code for the character; the badge asks for one.
-"searching": no paired Silkroad MCP process answers yet. "ai": the AI
-plays the character. "player": the player took control; the AI waits.
-The two paired modes show in the chat's AI tab, not the badge.
-================
-*/
-export interface CopilotView {
-	readonly mode: "off" | "unpaired" | "searching" | "ai" | "player";
-	// What the AI says it is doing, or what went wrong, one short line.
-	readonly line: string;
-}
-
-/*
-================
-CopilotAction
-
-The player's one-shot action on the badge or the chat's AI tab: hand the
-controls over, paste a pairing code, or forget the code (the AI made a
-new one).
-================
-*/
-export type CopilotAction =
-	| { readonly kind: "toggle"; }
-	| { readonly kind: "pair"; readonly code: string; }
-	| { readonly kind: "unpair"; };
-
-/*
-================
 CharacterKeysView
 
 Port-only, not native (SRO_CHARACTER_KEYS): what the keys panel shows
@@ -325,10 +292,8 @@ export interface Platform extends Disposable {
 	/** Consumes a browser online event independently of tab visibility. */
 	connectionReturned(): boolean;
 	presentUpdate( notice: ReleaseNotice ): void;
-	// The AI co-pilot badge (CopilotView) and the player's last action on
-	// it, taken once (null when there was none).
-	presentCopilot( view: CopilotView ): void;
-	takeCopilotAction(): CopilotAction | null;
+	// The character keys panel (CharacterKeysView) and the player's last
+	// action on it, taken once (null when there was none).
 	presentCharacterKeys( view: CharacterKeysView ): void;
 	takeCharacterKeysAction(): CharacterKeysAction | null;
 	presentTelemetry( sample: FrameTelemetry ): void;

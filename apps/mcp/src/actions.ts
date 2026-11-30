@@ -548,8 +548,8 @@ export async function recallToTown( c: HeadlessClient ): Promise<boolean> {
 		);
 		if ( c.isDead() ) return false;
 		if ( !refused() ) {
-			// Noted even when the arrival was not seen: a player's window reloads
-			// on the teleport, the wait ends blind, and the walk back was eleven
+			// Noted even when the arrival was not seen: a reconnect on the
+			// teleport ends the wait blind, and the walk back was eleven
 			// minutes with a reverse return in the bag (play, 2026-11-29). A
 			// scroll that never took effect only costs reverseToSpot its check.
 			if ( from ) noteRecall( c, from );

@@ -343,7 +343,7 @@ export function runTask(
 	this.client.note( "task", `${name} started` );
 	void (async () => {
 		// away: it failed because the character was not there to act (a
-		// hand-over to the player's window, a lost link, a hold).
+		// lost link, a hold while the owner has the controls).
 		let failed = false, away = false;
 		// The record of the walk back, and whether it ended by saying why the
 		// hunt waits.

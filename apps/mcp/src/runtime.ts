@@ -17,10 +17,10 @@ The plan is data the model writes and rewrites. That is the point of a
 "game for AI": the player customises play by talking to their model, not
 by configuring a fixed bot.
 
-A hold stops every behaviour while it stands: the player took the
-controls in their window, or the character is between the headless
-client and that window (copilot.ts). The hunt a hold interrupts resumes
-when the last hold is released, walking back to its area first.
+A hold stops every behaviour while it stands: the owner, signed in
+beside the AI's control key, took the controls (key-play.ts). The hunt a
+hold interrupts resumes when the last hold is released, walking back to
+its area first.
 
 ===========================================================================
 */

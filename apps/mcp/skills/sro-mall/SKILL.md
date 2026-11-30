@@ -50,8 +50,9 @@ the codename part in the table (`search=` is matched against names and codenames
   +50% for 10 silk, 60 minutes each. The runtime uses one before a walk of more than 400 units to a hunt
   area (it buys one if none is held). The accessory shops' speed potions (91,150 / 258,180 gold) are not
   worth it. Berserk doubles speed for 60 s when you must run.
-- While the player watches in their co-pilot window, the mall buys whatever it would on its own (pets
-  included); what silk goes on is still decided by this skill.
+- While the player is signed in beside the AI, the mall buys whatever it would on its own (pets included);
+  what silk goes on is still decided by this skill. The control key may spend silk unless the player turned
+  that off under Character keys: a refused purchase then says so; tell the player instead of retrying.
 - Vehicles (1 silk) triple run speed, but the hunt and its walks do not ride them yet: do not buy them.
 - Attack pets (wolf, bear, fox, ... 99 silk) fight beside you from level 5; buy one only if the player asks.
 

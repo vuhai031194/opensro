@@ -46,7 +46,6 @@ import { createFramePacing } from "./frame-pacing";
 import { createRenderer } from "./renderer/renderer";
 import { createViewer } from "./viewer/viewer";
 import { createSimulationHost } from "./simulation/host";
-import { createCopilot } from "./copilot/copilot";
 import { ARROW_TURN_WORDS_PER_MS } from "@/engine/foundation/gameplay/direction-movement";
 import type { FreeCameraKeys } from "@/engine/foundation/rendering/free-camera";
 import { createLocalMover, type LocalMoverFrame, type LocalMoverWorld } from "./movement/local-mover";
@@ -178,9 +177,6 @@ export function startRuntime(
 		const frameWork = createFrameWork();
 		const framePacing = createFramePacing();
 		const simulation = own( createSimulationHost() );
-		// Port-only, not native: the AI co-pilot reads what the frame polls
-		// and hands back the AI's commands (copilot.ts; Experimental, off).
-		const copilot = own( createCopilot() );
 		// Port-only, not native (#1440; owner 2026-11-21: the default, no
 		// row): the local player's ground-click walk stepped on the main thread.
 		const localMover = createLocalMover();
@@ -416,11 +412,7 @@ export function startRuntime(
 			if ( event.kind === "experimental-preferences" ) {
 				renderer.experimentalVideo( experimentalVideo( event.value ) );
 				assets.hdTextures( event.value.hdTextures );
-				simulation.session( {
-					kind: "experimental-gameplay",
-					value: copilot.experimental( experimentalGameplay( event.value ) )
-				} );
-				copilot.setEnabled( event.value.aiCopilot );
+				simulation.session( { kind: "experimental-gameplay", value: experimentalGameplay( event.value ) } );
 			}
 			if ( event.kind === "audio-preferences" ) audio.options( event.value );
 			if ( event.kind === "chat-blocks" ) simulation.session( { kind: "chat-blocks", value: event.value } );
@@ -1149,13 +1141,9 @@ export function startRuntime(
 					return;
 				}
 				const state = simulation.pollSession();
-				if ( state ) {
-					sessionState = state;
-					copilot.observeSession( state );
-				}
+				if ( state ) sessionState = state;
 				const batch = simulation.pollWorld();
 				if ( batch ) {
-					copilot.observeWorld( batch );
 					try {
 						if ( presentation.apply( batch ) ) {
 							// An attempted connection publishes a world clear before admission.
@@ -1197,7 +1185,6 @@ export function startRuntime(
 					workerDebtMs = snapshot.clock?.debtMs ?? 0;
 					latestSequence = snapshot.sequence;
 					simulationTimeMs = snapshot.timeMs;
-					copilot.observeTime( snapshot.timeMs );
 					acceptedInput = snapshot.acceptedInputSequence;
 					// Main-clock milliseconds of simulation time zero: poses carry their
 					// simulation time, and presentation needs it on the frame clock.
@@ -1460,7 +1447,6 @@ export function startRuntime(
 						worldTransitionRegion: world.loadingRegion(),
 						loadingProgress,
 						berserkGauge: characters.orbGauge(),
-						copilot: copilot.view(),
 						frontend: frontendState,
 						session: sessionState,
 						gameplay: presentation.gameplay(),
@@ -1515,15 +1501,6 @@ export function startRuntime(
 				const releaseRefused = sessionState?.releaseOutdated === true;
 				releaseWatch.step( now, phaseTrigger || visibleAgain, releaseRefused );
 				platform.presentUpdate( releaseNotice( releaseWatch.newerAvailable(), releaseRefused ) );
-				// The badge's press, or the chat AI tab's (port-only).
-				const copilotAction = platform.takeCopilotAction() ?? ui.takeCopilotAction();
-				if ( copilotAction?.kind === "toggle" ) copilot.toggleControl();
-				else if ( copilotAction?.kind === "pair" ) copilot.pair( copilotAction.code );
-				else if ( copilotAction?.kind === "unpair" ) copilot.unpair();
-				for ( const command of copilot.frame( now ) ) simulation.session( { kind: "gameplay", command } );
-				const copilotSlice = copilot.experimentalChange();
-				if ( copilotSlice ) simulation.session( { kind: "experimental-gameplay", value: copilotSlice } );
-				platform.presentCopilot( copilot.view() );
 				// Port-only (SRO_CHARACTER_KEYS): the keys panel, and the chat's
 				// Watch/AI tab for a followed character.
 				if ( sessionState !== keysShown ) {

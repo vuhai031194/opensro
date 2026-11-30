@@ -209,11 +209,12 @@ test("six tabs group every preference once, in the spec's sections", () => {
 	// 61: the Consignment Market's menu entry (#3529) joined Combat;
 	// 62: the Job Honor Rank (#3530) joined Game; 63: the login
 	// Maintenance notice (#3925) joined Game; 64: the AI co-pilot (Silkroad
-	// MCP, port-only) joined Game in its own AI section.
+	// MCP, port-only) joined Game in its own AI section; 63: the AI co-pilot
+	// and its section left (owner 2026-11-30).
 	// The Server Mission gauge (#3803) has no row: it is the v1.696 client's
 	// own window, native here. Retail typos are fixed in the reviewed
 	// English table (englishCorrections.json), not by a row.
-	assert.equal( keys.length, 64 );
+	assert.equal( keys.length, 63 );
 	assert.deepEqual( [ ...keys ].sort(), Object.keys( OFF ).sort() );
 	const kinds = EXPERIMENTAL_TABS.flatMap( experimentalRows ).filter( row => row.parent );
 	assert.deepEqual(

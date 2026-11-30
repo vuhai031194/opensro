@@ -19,7 +19,7 @@ otherwise read them as hotkeys.
 ===========================================================================
 */
 import type { CharacterKeysAction, CharacterKeysView } from "@/engine/contracts/runtime";
-import { followingCharacter } from "@/engine/foundation/session/character-keys";
+import { followingCharacter, viewCodeEntry } from "@/engine/foundation/session/character-keys";
 
 export interface KeysPanel {
 	present( view: CharacterKeysView ): void;
@@ -146,13 +146,11 @@ export function createKeysPanel( signal: AbortSignal ): KeysPanel {
 		form.append( watch );
 		form.onsubmit = event => {
 			event.preventDefault();
-			// A control key is the program's: pasted here it would take the
-			// character away from it.
-			if ( /^\s*sroc/i.test( typedKey ) ) {
-				note.textContent = "That is a control key. It is for the AI; ask for a view code.";
-				return;
-			}
-			if ( typedKey.trim() ) pending = { kind: "key-login", key: typedKey, serverId: server };
+			// A control key or an old AI pairing code is refused here, with a
+			// note in the error line, and never sent (viewCodeEntry).
+			const entry = viewCodeEntry( typedKey, server );
+			if ( entry.note ) note.textContent = entry.note;
+			if ( entry.action ) pending = entry.action;
 		};
 		const note = element( "p", "sro-keys__note sro-keys__note--error", shown.error );
 		panel.append( form, note );

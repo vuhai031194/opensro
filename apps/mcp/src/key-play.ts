@@ -7,15 +7,35 @@ Port-only, not native (SRO_CHARACTER_KEYS). Signed in with the key, the AI
 plays the character the server knows it by, and people share it through the
 server: viewers watch, and the owner joins with their own sign-in. This
 owner does the AI's side of that sharing: it waits while the owner holds
-the controls, and sends the line the others read in their badge - what the
-AI is doing, or its tip for the owner (sro_coach).
+the controls, and sends the line the others read in their Watch tab - what
+the AI is doing, or its tip for the owner (sro_coach).
 
 ===========================================================================
 */
+import type { AiEvent } from "./client";
 import type { Ctx } from "./context";
-import { copilotLine } from "./copilot";
 
 const KEY_TICK_MS = 1000;
+// The status line's longest text.
+const LINE_LIMIT = 200;
+// The journal entries worth showing in the status line.
+const NEWS_KINDS: ReadonlySet<string> = new Set( [
+	"kill",
+	"loot",
+	"level-up",
+	"goal",
+	"task",
+	"task-done",
+	"task-failed",
+	"death",
+	"revived",
+	"hunt",
+	"hunt-stopped",
+	"unique-spawn",
+	"unique-killed",
+	"rule",
+	"no-potion"
+] );
 // The status line goes out when it changes, no more often than this, and
 // again after this long so a viewer who just joined reads one.
 const STATUS_GAP_MS = 3000;
@@ -76,7 +96,7 @@ export class KeyPlay {
 		// only why the AI waits, or its tip.
 		const news = rt.held() ? [] : c.eventsSince( c.lastEventSeq() - LINE_EVENTS );
 		const tip = this.tip && now - this.tip.at < TIP_SHOWN_MS && c.heldByPlayer ? this.tip.text : "";
-		const line = tip ? `AI tip: ${tip}` : copilotLine( rt.huntSummary(), news );
+		const line = tip ? `AI tip: ${tip}` : statusLine( rt.huntSummary(), news );
 		const since = now - this.sentAt;
 		if ( since < STATUS_GAP_MS || line === this.sent && since < STATUS_REPEAT_MS ) return;
 		this.sent = line;
@@ -102,4 +122,18 @@ export class KeyPlay {
 		this.tip = { text: text.replace( /\s+/g, " " ).trim().slice( 0, TIP_MAX ), at: now };
 		return undefined;
 	}
+}
+
+/*
+================
+statusLine
+
+The line viewers and the owner read: what the AI is doing, and the latest
+thing that happened.
+================
+*/
+export function statusLine( summary: string, events: readonly AiEvent[] ): string {
+	const last = [ ...events ].reverse().find( event => NEWS_KINDS.has( event.kind ) );
+	const text = `${summary.charAt( 0 ).toUpperCase()}${summary.slice( 1 )}${last ? ` · ${last.text}` : ""}`;
+	return text.length > LINE_LIMIT ? `${text.slice( 0, LINE_LIMIT - 1 )}…` : text;
 }

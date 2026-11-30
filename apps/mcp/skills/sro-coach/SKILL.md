@@ -1,19 +1,21 @@
 ---
 name: sro-coach
 title: Tips while the player plays
-description: While the player has taken the controls in their game window, watch and offer short, useful tips in the AI badge - unspent points, low potions, a better area, danger nearby - without ever acting for them. Use when the status shows the player has the controls, or the player says "chỉ tôi chơi", "gợi ý giúp tôi", "coach me".
+description: While the player has taken the controls in their game window, watch and offer short, useful tips in their Watch tab - unspent points, low potions, a better area, danger nearby - without ever acting for them. Use when the status shows the player has the controls, or the player says "chỉ tôi chơi", "gợi ý giúp tôi", "coach me".
 version: 0.1.0
 wave: 4
 priority: P3
 stages: [T0, T1, T2, T3, T4]
 roles: all
 tools: [sro_coach, sro_wait, sro_status, sro_guide, sro_build, sro_look]
-benchmark: tools/live/copilot.mjs
+benchmark: test/key-play.test.ts
 ---
 # Tips while the player plays
 
-When the player presses Take control, the AI's commands stop; it can still watch (`sro_wait`, `sro_status`)
-and say one short thing at a time in the badge with `sro_coach`.
+The AI plays with the character's control key, and the player may sign in to the same character in their
+browser. When they take the controls (a `control` event, `Played: the owner has the controls`), the AI's
+commands stop; it can still watch (`sro_wait`, `sro_status`) and say one short thing at a time in their
+Watch tab with `sro_coach`.
 
 ## What is worth a tip
 

@@ -105,7 +105,7 @@ const MALL_PASSING = /not completed|unavailable|did not open/i;
 // Resurrection in place (owner, 2026-11-27): dead with a resurrection scroll
 // in the bag (100% or 60%: it refunds that share of the EXP lost), or a
 // premium package's daily resurrection left, the character revives where
-// it fell instead of in town, on its own or in the player's window alike. Not answered in RESURRECT_WAIT_MS: town.
+// it fell instead of in town. Not answered in RESURRECT_WAIT_MS: town.
 const RESURRECTION_SCROLL = /^ITEM_.*RESURRECTION_(100|60)P_SCROLL$/;
 // Supplies the mall keeps in the bag at each hunt start (owner, 2026-11-27),
 // bought only with STOCK_MIN_SILK or more: one 100% resurrection scroll
@@ -559,9 +559,8 @@ export async function mallSupplies( this: Runtime, codenames: readonly string[] 
 ================
 mallUsable
 
-The Item Mall may be asked: not after a recent refusal. The player's
-own window lets every purchase its catalogue lists through
-(copilot-commands.ts, owner's decision 2026-11-27).
+The Item Mall may be asked: not after a recent refusal (owner's
+decision 2026-11-27: the AI may buy anything the mall lists).
 ================
 */
 export function mallUsable( this: Runtime ): boolean {

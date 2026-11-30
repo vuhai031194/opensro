@@ -458,8 +458,8 @@ export async function takeLink(
 		await selectGate( c, nav, gate, abort ).catch( () => undefined );
 		started = await ask();
 	}
-	// A player's window re-joins across the teleport, so the revision may read
-	// unchanged while the character already stands at the far end.
+	// A reconnect across the teleport may leave the revision unchanged while
+	// the character already stands at the far end.
 	if ( c.travelState().revision === travel && !landed() ) {
 		const why = lastNotice( c, notices );
 		return {

@@ -51,11 +51,6 @@ export interface ExperimentalOptions {
 	readonly safeLoadingScreen: boolean;
 	// Port-only, not native: beginner atlas on M, explicitly enabled.
 	readonly monsterGuide: boolean;
-	// Port-only, not native: the AI co-pilot (runtime/copilot/copilot.ts).
-	// A Silkroad MCP process on this machine keeps playing the character
-	// through this window, and the player can take control and give it
-	// back. Off by default; off opens no socket and draws nothing.
-	readonly aiCopilot: boolean;
 	readonly developerDiagnostics: boolean;
 	// Video: renderer stages that deviate from the 2005 D3D9 look.
 	readonly postProcessing: boolean;
@@ -468,7 +463,8 @@ explicitly, and are read only while petPickupFilter is on.
 Missing or invalid render scales restore full resolution and missing or
 invalid UI sizes the native 100; legacy Video
 settings cannot enable scaling. Keys of retired rows (terrainRelief and texturedHorizon, removed at the owner's
-request on 2026-10-11; plusSevenNotices, retired with the +7 notices in #3681)
+request on 2026-10-11; plusSevenNotices, retired with the +7 notices in #3681;
+aiCopilot, removed with the AI co-pilot at the owner's request on 2026-11-30)
 are never read, so a saved preference holding them loads cleanly and every
 other row keeps its saved choice.
 ================
@@ -486,7 +482,6 @@ export function experimentalOptions( value: unknown = null ): ExperimentalOption
 		eventChatTab: record.eventChatTab !== false,
 		safeLoadingScreen: enabled( "safeLoadingScreen" ),
 		monsterGuide: enabled( "monsterGuide" ),
-		aiCopilot: enabled( "aiCopilot" ),
 		developerDiagnostics: enabled( "developerDiagnostics" ),
 		postProcessing: enabled( "postProcessing" ),
 		anisotropicFiltering: enabled( "anisotropicFiltering" ),

@@ -550,6 +550,23 @@ test("the retired plus seven row is never read, and a profile that saved it keep
 	assert.equal( saved.jobKillNotices, true );
 });
 
+test("a profile that saved the removed AI co-pilot row loads cleanly and keeps every other row", () => {
+	// The row left with the co-pilot (owner 2026-11-30): a browser that saved
+	// it on still loads, the key is dropped, and the other rows keep their
+	// saved values.
+	const { storedExperimentalOptions, EXPERIMENTAL_STORAGE_KEY } = experimentalModule;
+	const record = { aiCopilot: true, heightFog: true, eventChatTab: false };
+	const storage = {
+		getItem: ( /** @type {string} */ key ) => key === EXPERIMENTAL_STORAGE_KEY ? JSON.stringify( record ) : null
+	};
+	const { options } = storedExperimentalOptions( storage );
+	assert.deepEqual( options, { ...OFF, heightFog: true, eventChatTab: false } );
+	assert.equal( "aiCopilot" in options, false );
+	assert.equal( "aiCopilot" in experimentalGameplay( options ), false );
+	const keys = /** @type {string[]} */ (EXPERIMENTAL_TABS.flatMap( experimentalRows ).map( row => row.key ));
+	assert.ok( !keys.includes( "aiCopilot" ) );
+});
+
 test("item break notices are on unless explicitly false, stay out of the video slice, and never widen another notice row", () => {
 	for ( const value of [ undefined, null, {}, { breakNotices: 1 }, { breakNotices: "false" } ] ) {
 		assert.equal( experimentalOptions( value ).breakNotices, true );

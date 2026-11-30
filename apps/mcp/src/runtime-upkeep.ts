@@ -97,8 +97,7 @@ const BUILD_CHECK_MS = 30000;
 // full of wearable gear and 100k gold unspent). Between fights it wears
 // upgrades and takes the pet's potions, arrows and scrolls into the bag, at
 // most every OUTFIT_CHECK_MS, or OUTFIT_SOON_MS after the bags changed (a
-// loot, a purchase). The player's window lets every command the AI sends
-// through (copilot-commands.ts; owner decision, 2026-11-27).
+// loot, a purchase).
 const OUTFIT_CHECK_MS = 60000;
 const OUTFIT_SOON_MS = 5000;
 // Town errands sell junk where they are, then look for shop upgrades with
@@ -341,8 +340,7 @@ petModeTick
 A pick-up pet out with its pickup on but not taking all that
 DEFAULT_PICKUP names (one summoned under the earlier default keeps its
 mode) is set to it, once per pet: a pet whose pickup is off, or whose
-mode the model chose (petPickupChosen), is left as it is, and so is a
-later change made in the player's window.
+mode the model chose (petPickupChosen), is left as it is.
 ================
 */
 export function petModeTick( this: Runtime, gid: number, mode: number ) {

@@ -4,8 +4,8 @@
 mirror.test.mjs - a world session's part in a shared character
 
 Port-only, not native (SRO_CHARACTER_KEYS): the mirror's control frames,
-the skip-and-ask rule for answers this client cannot apply, and the key
-sign-in's answers.
+the skip-and-ask rule for answers this client cannot apply, the "Watch with
+a code" form's refusals, and the key sign-in's answers.
 
 ===========================================================================
 */
@@ -159,4 +159,42 @@ test("the keys answer carries the viewer count and a shown code, and nothing mal
 		assert.equal( keys.readCharacterKeys( 5, true, { ok: true, viewers } ).viewers, undefined, String( viewers ) );
 	}
 	assert.equal( keys.readCharacterKeys( 6, true, { ok: false, code: "NOT_STORED" } ).code, "NOT_STORED" );
+});
+
+test("the Watch with a code form never sends an old AI pairing code, and says what a view code is", () => {
+	const pairing = [
+		"14a1-9273-8ec3-194c-95ea-4f6b-6726-8d8f",
+		"  14A1-9273-8EC3-194C-95EA-4F6B-6726-8D8F  ",
+		"14a192738ec3194c95ea4f6b67268d8f",
+		"14a1 9273 8ec3 194c 95ea 4f6b 6726 8d8f"
+	];
+	for ( const typed of pairing ) {
+		const entry = keys.viewCodeEntry( typed, "a" );
+		assert.equal( entry.action, null, typed );
+		assert.equal(
+			entry.note,
+			"That is an old AI pairing code, not a view code. A view code starts with SROV-. " +
+				"The character's owner creates one under Character keys on the character screen."
+		);
+	}
+	// A control key is refused as before; an empty form sends nothing and
+	// leaves the note alone.
+	assert.deepEqual( keys.viewCodeEntry( " SROC-AAAAA-BBBBB", "a" ), {
+		action: null,
+		note: "That is a control key. It is for the AI; ask for a view code."
+	} );
+	assert.deepEqual( keys.viewCodeEntry( "   ", "a" ), { action: null, note: "" } );
+	// A view code, and hex that is not a whole pairing code, go to the server.
+	for (
+		const typed of [
+			"SROV-ABCDE-12345-FGHIJ-67890-KLMNO-P",
+			"14a1-9273-8ec3-194c",
+			"14a1-9273-8ec3-194c-95ea-4f6b-6726-8d8g"
+		]
+	) {
+		assert.deepEqual( keys.viewCodeEntry( typed, "b" ), {
+			action: { kind: "key-login", key: typed, serverId: "b" },
+			note: ""
+		} );
+	}
 });

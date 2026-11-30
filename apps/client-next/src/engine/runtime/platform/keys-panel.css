@@ -3,7 +3,7 @@ Character keys over the game (keys-panel.ts): port-only, not native. In the
 native gold-on-dark of the game's own frames, at a size that reads at a
 glance. The open button sits at the top right on the title and the
 character list; in the world only the sharing badge shows, at the top
-centre below the AI co-pilot's place.
+centre.
 */
 
 .sro-keys {

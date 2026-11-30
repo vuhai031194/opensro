@@ -9,6 +9,15 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.0 - 2026-11-30
+
+- Bỏ hẳn mã ghép cặp co-pilot: AI giờ vào game bằng khoá điều khiển của nhân vật, tự tạo khoá nếu nhân vật chưa có.
+- Bạn vào game cùng nhân vật đó trên trình duyệt mà AI không bị đẩy ra: tab Watch cho biết AI đang làm gì, bấm Take the controls để tự chơi.
+- Muốn cho người khác xem: tạo mã xem SROV-… ở Character keys (màn chọn nhân vật); người xem bấm Watch with a code.
+- Bãi săn đã thấp hơn nhân vật từ 7 cấp trở lên thì AI bỏ đi tìm bãi đúng cấp, kể cả phải đi phà hay cổng; lần thử nhân vật INT kiếm EXP gấp 5-10 lần.
+- AI tìm bãi mới tính từ chỗ đang đứng khi thị trấn quen ở quá xa, nên không còn bỏ sót các bãi ngay gần.
+- Nhân vật dùng cung: vòng chiêu tự động ưu tiên chiêu cung trước chiêu nổ nguyên tố, nhanh hơn khoảng 20%.
+
 ## 0.6.0 - 2026-11-30
 
 - Đi đường an toàn hơn: chỉ dừng lại đánh khi máu dưới 40%; máu yếu mà còn cuộn thì về thành hồi máu thay vì đánh tiếp.

@@ -53,6 +53,58 @@ const REFUSALS = {
 	MAINTENANCE: "The server is under maintenance."
 } as const;
 
+// What the "Watch with a code" form says instead of sending a look-alike.
+const CONTROL_KEY_NOTE = "That is a control key. It is for the AI; ask for a view code.";
+const PAIRING_CODE_NOTE =
+	"That is an old AI pairing code, not a view code. A view code starts with SROV-. The character's owner creates one under Character keys on the character screen.";
+// The retired AI pairing code (removed at the owner's request, 2026-11-30):
+// 32 hex digits, shown in dash-separated groups of four. Players took it for
+// a view code. A view code starts with SROV-, so none has this shape.
+const PAIRING_CODE_HEX_DIGITS = 32;
+
+/*
+================
+ViewCodeEntry
+
+What the "Watch with a code" form does with what was typed: the sign-in to
+send, or none; and the note the form shows, empty to leave it as it is.
+================
+*/
+export interface ViewCodeEntry {
+	readonly action: Extract<CharacterKeysAction, { kind: "key-login"; }> | null;
+	readonly note: string;
+}
+
+/*
+================
+oldPairingCode
+
+The typed text is the retired AI pairing code: 32 hex digits once the
+dashes and spaces it was shown or pasted with are gone.
+================
+*/
+function oldPairingCode( typed: string ): boolean {
+	const digits = typed.replace( /[\s-]/g, "" );
+	return digits.length === PAIRING_CODE_HEX_DIGITS && /^[0-9a-f]+$/i.test( digits );
+}
+
+/*
+================
+viewCodeEntry
+
+The form's submit. Two look-alikes never reach the server: a control key
+(SROC-...) is the AI's, and pasted here it would take the character away
+from it; the old AI pairing code is no key at all, and the player is told
+where a view code comes from instead of reading "not valid".
+================
+*/
+export function viewCodeEntry( typed: string, serverId: string ): ViewCodeEntry {
+	if ( /^\s*sroc/i.test( typed ) ) return { action: null, note: CONTROL_KEY_NOTE };
+	if ( oldPairingCode( typed ) ) return { action: null, note: PAIRING_CODE_NOTE };
+	if ( !typed.trim() ) return { action: null, note: "" };
+	return { action: { kind: "key-login", key: typed, serverId }, note: "" };
+}
+
 /*
 ================
 keyInput

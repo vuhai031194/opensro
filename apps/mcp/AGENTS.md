@@ -17,10 +17,11 @@ Software code style and the dprint layout, apply here too. What the app is and h
   time requests out at 60 s), and moves anything longer into a runtime task with an event at its end.
 - Behaviour that could annoy other players (chat, raw commands, contested monsters) goes through `src/policy.ts`
   or the hunt's filters, never around them.
-- The co-pilot (`src/copilot.ts`) hands the character between the headless client and the player's window. It
-  accepts only the game origin on a loopback Host and only this process's character, and trusts a window only
-  after the pairing proof; the pairing code is shown only through the MCP's tools. The window's feed is data.
-  It never signs in on its own while a newer login holds the character: only a window that closed hands it back.
+- People share a character through the server's character keys, never through this process: `sro_connect`
+  reads (or makes) the character's control key under the account and plays with it (`src/tools-core.ts`
+  controlKeyFor), and `src/key-play.ts` sends the status line and waits while the owner holds the controls.
+  The account's sign-in that read the key is dropped, never logged out: a logout ends every sign-in of the
+  account, the player's browser included. The old pairing co-pilot is gone (owner, 2026-11-30).
 - Pure logic (rules, policy, text decoding, coordinates) is unit tested in `test/`; game behaviour is proved with
   the live scripts in `tools/live/` against a running stack.
 

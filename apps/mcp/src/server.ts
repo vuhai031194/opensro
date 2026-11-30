@@ -21,10 +21,9 @@ Environment:
 	SRO_AI_NAME_PREFIX   prefix for characters the AI creates
 	SRO_MCP_ALLOW_RAW    raw command kinds to unblock (comma list or "all")
 	SRO_CHARACTER_KEY    a character's control key (SRO_CHARACTER_KEYS on the server): play that character
-	                     without an account; people watch or join it through the server
-	SRO_COPILOT          0 = refuse the game window's AI co-pilot (default on)
-	SRO_COPILOT_ORIGINS  more page origins the co-pilot may come from (comma list)
-	SRO_COPILOT_RETURN_S seconds a closed window has before the AI signs back in (default 15)
+	                     without an account; people watch or join it through the server.
+	                     With an account instead, sro_connect reads (or makes) the
+	                     character's control key and plays with it all the same.
 
 ===========================================================================
 */
@@ -36,7 +35,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { initAccount } from "./account";
 import type { Ctx } from "./context";
-import { Copilot } from "./copilot";
 import { KeyPlay } from "./key-play";
 import { loadNames, type Language } from "./names";
 import { Walks } from "./areas";
@@ -73,7 +71,6 @@ import { inTown, recallToTown } from "./actions";
 
 const DEFAULT_WATCH_PORT = 7788;
 const DEFAULT_ORIGIN = "http://127.0.0.1:5180";
-const DEFAULT_RETURN_S = 15;
 
 // Filled in by tools/build.mjs from the repository's path owners: the
 // server game-data projection (textdata for names, world-authority for
@@ -163,15 +160,8 @@ const ctx: Ctx = {
 	chat: new ChatGuard(),
 	session: { client: null, runtime: null },
 	watchUrl: "",
-	copilot: null,
 	keyPlay: null
 };
-
-const copilot = env.SRO_COPILOT === "0" || env.SRO_CHARACTER_KEY ? null : new Copilot( ctx, {
-	gameOrigin: env.SRO_ORIGIN ?? DEFAULT_ORIGIN,
-	extraOrigins: (env.SRO_COPILOT_ORIGINS ?? "").split( "," ).map( o => o.trim() ).filter( Boolean ),
-	returnGraceMs: Math.max( 1, Number( env.SRO_COPILOT_RETURN_S ?? DEFAULT_RETURN_S ) || DEFAULT_RETURN_S ) * 1000
-} );
 
 // An installed kit looks for a newer one on its host and asks the player
 // (update.ts); a repository build is updated by building it.
@@ -292,20 +282,12 @@ main
 ================
 */
 async function main() {
-	ctx.watchUrl = await startWatch(
-		ctx,
-		Number( env.SRO_WATCH_PORT ?? DEFAULT_WATCH_PORT ),
-		copilot ? ( req, socket, head, port ) => copilot.upgrade( req, socket, head, port ) : undefined
-	);
-	if ( ctx.watchUrl && copilot ) {
-		copilot.start();
-		ctx.copilot = copilot;
-	}
-	const keyPlay = env.SRO_CHARACTER_KEY ? new KeyPlay( ctx ) : null;
-	if ( keyPlay ) {
-		keyPlay.start();
-		ctx.keyPlay = keyPlay;
-	}
+	ctx.watchUrl = await startWatch( ctx, Number( env.SRO_WATCH_PORT ?? DEFAULT_WATCH_PORT ) );
+	// Every session may end up playing with a control key (sro_connect): the
+	// key's side of sharing runs always and acts only then.
+	const keyPlay = new KeyPlay( ctx );
+	keyPlay.start();
+	ctx.keyPlay = keyPlay;
 	await server.connect( new StdioServerTransport() );
 	updater.start();
 	console.error(
@@ -329,8 +311,7 @@ async function main() {
 		} finally {
 			nav.stop();
 			scout.stop();
-			copilot?.stop();
-			keyPlay?.stop();
+			keyPlay.stop();
 			stopWatch();
 			process.exit( 0 );
 		}

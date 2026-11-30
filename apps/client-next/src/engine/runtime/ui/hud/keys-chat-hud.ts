@@ -5,19 +5,17 @@ keys-chat-hud.ts - a shared character's tab in the chat window
 
 Port-only, not native (SRO_CHARACTER_KEYS). While this window follows a
 character another session plays - watching with a view code, or helping
-beside a control key - the chat offers that character's tab where the AI
-co-pilot's tab sits (chat-layout.ts ChatCopilotTab): the playing client's
-status lines, under a head that says what this window is and carries its
-one button (stop watching, or take or return the controls). The owner
-asked for it there instead of the banner over the game (2026-11-30).
+beside a control key - the chat offers that character's tab after the
+others (chat-layout.ts ChatCharacterTab): the playing client's status
+lines, under a head that says what this window is and carries its one
+button (stop watching, or take or return the controls). The owner asked
+for it there instead of the banner over the game (2026-11-30).
 
 Before following starts (nobody plays, the places are full, the world is
 still loading) the keys panel's badge says so (keys-panel.ts): the chat is
-not up yet. The co-pilot's own tab, when this window has one, comes first
-(the ui's call site).
+not up yet.
 
-The log is the co-pilot tab's (action-log.ts): one entry per action, at
-most COPILOT_LOG_MAX.
+The log is action-log.ts's: one entry per action, at most ACTION_LOG_MAX.
 
 ===========================================================================
 */
@@ -25,9 +23,9 @@ import type { ChatLine } from "@/engine/contracts/gameplay";
 import type { CharacterKeysAction, CharacterKeysView } from "@/engine/contracts/runtime";
 import { followingCharacter } from "@/engine/foundation/session/character-keys";
 import { logActionLine } from "@/engine/foundation/ui/action-log";
-import type { ChatCopilotTab } from "@/engine/foundation/ui/chat-layout";
+import type { ChatCharacterTab } from "@/engine/foundation/ui/chat-layout";
 
-// The co-pilot badge's green and amber, as the AI tab's head uses them.
+// The tab head's green (watching, or the AI plays) and amber (you play).
 const WATCH_COLOR = 0x6fd391;
 const HELPER_COLOR = { playing: 0x6fd391, paused: 0xf0b552 } as const;
 
@@ -41,7 +39,7 @@ export interface KeysChatHud {
 	// when the tab changed and the chat must be drawn again.
 	observe( view: CharacterKeysView, at: number ): boolean;
 	// The tab, or undefined while this window follows no character.
-	tab(): ChatCopilotTab | undefined;
+	tab(): ChatCharacterTab | undefined;
 	press(): void;
 	takeAction(): CharacterKeysAction | null;
 }
@@ -55,7 +53,7 @@ The tab for a view, without its log: undefined while not following.
 */
 export function keysChatTab(
 	view: CharacterKeysView
-): Omit<ChatCopilotTab, "lines"> & { readonly action: CharacterKeysAction; } | undefined {
+): Omit<ChatCharacterTab, "lines"> & { readonly action: CharacterKeysAction; } | undefined {
 	const mirror = view.mirror;
 	if ( !mirror || !followingCharacter( view ) ) return undefined;
 	if ( view.watching ) {
@@ -83,7 +81,7 @@ createKeysChatHud
 */
 export function createKeysChatHud(): KeysChatHud {
 	let log: readonly ChatLine[] = [];
-	let shown: ChatCopilotTab | undefined;
+	let shown: ChatCharacterTab | undefined;
 	let press: CharacterKeysAction | null = null;
 	let pending: CharacterKeysAction | null = null;
 

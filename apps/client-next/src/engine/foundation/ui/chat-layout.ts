@@ -145,40 +145,38 @@ export function chatTabShows(
 
 /*
 ================
-ChatCopilotTab
+ChatCharacterTab
 
-Port-only, not native (Experimental "AI co-pilot"): the AI tab, offered
-after the other tabs while this window is paired with a local AI
-(copilot-chat-hud.ts owns it). Its rows are the AI's action log, never
-the chat lines, so All and the native tabs are unchanged by it; its
-head names who has the controls and carries the button that hands them
-over (CHAT_COPILOT_TOGGLE).
+Port-only, not native (SRO_CHARACTER_KEYS): a followed character's tab,
+offered after the other tabs while this window watches with a view code
+or helps beside a control key (keys-chat-hud.ts owns it). Its rows are
+the playing client's action log, never the chat lines, so All and the
+native tabs are unchanged by it; its head says what this window is and
+carries the one button (CHAT_CHARACTER_TOGGLE).
 ================
 */
-export interface ChatCopilotTab {
+export interface ChatCharacterTab {
 	readonly lines: readonly ChatLine[];
-	// The tab's caption; "AI" when absent. A view-code viewer's tab
-	// (keys-chat-hud.ts) reads "Watch".
-	readonly caption?: string;
+	// The tab's caption: "Watch" for a viewer, "AI" for a helper.
+	readonly caption: string;
 	readonly title: string;
 	// 0xRRGGBB.
 	readonly titleColor: number;
-	// The button's caption: who takes the controls on a press.
+	// The button's caption: stop watching, or who takes the controls.
 	readonly button: string;
 }
 
-// The AI tab's button control (port-only, not native).
-export const CHAT_COPILOT_TOGGLE = "chat-copilot";
-const COPILOT_TAB_CAPTION = "AI";
+// The character tab's button control (port-only, not native).
+export const CHAT_CHARACTER_TOGGLE = "chat-character";
 // The head takes the top two 14px text rows: room for a native button.
-const COPILOT_HEAD_ROWS = 2;
-const COPILOT_BUTTON_ART = "/assets/images/Media_extracted/interface/ifcommon/com_button.png";
+const CHARACTER_HEAD_ROWS = 2;
+const CHARACTER_BUTTON_ART = "/assets/images/Media_extracted/interface/ifcommon/com_button.png";
 // com_button.png's own size; a longer caption widens it, as frame.ts does.
-const COPILOT_BUTTON_WIDTH = 76;
-const COPILOT_BUTTON_HEIGHT = 24;
-const COPILOT_BUTTON_PAD = 10;
+const CHARACTER_BUTTON_WIDTH = 76;
+const CHARACTER_BUTTON_HEIGHT = 24;
+const CHARACTER_BUTTON_PAD = 10;
 // The native button caption colour (frame.ts button).
-const COPILOT_BUTTON_CAPTION_COLOR = 0xfefbd8;
+const CHARACTER_BUTTON_CAPTION_COLOR = 0xfefbd8;
 
 /*
 ================
@@ -277,10 +275,9 @@ export interface ChatLayoutInput {
 	// tab holding the channel-7 event notices, which All then skips.
 	// Omitted or false keeps the native four tabs, notices in All included.
 	eventTab?: boolean;
-	// Port-only, not native (Experimental "AI co-pilot"): the AI tab, last
-	// in the row, while this window is paired with a local AI. Omitted
-	// keeps the tabs above unchanged.
-	copilot?: ChatCopilotTab;
+	// Port-only, not native (SRO_CHARACTER_KEYS): a followed character's
+	// Watch/AI tab, last in the row. Omitted keeps the tabs above unchanged.
+	characterTab?: ChatCharacterTab;
 	welcome: string;
 	copy: ( key: string ) => string;
 	size: ( path: string ) => readonly [number, number] | undefined;
@@ -387,12 +384,12 @@ export function chatLayout( state: ChatLayoutInput ) {
 		white = [ 1, 1, 1, 1 ] as const,
 		gold = [ 219 / 255, 201 / 255, 155 / 255, 1 ] as const,
 		full: UiRect = [ 0, 0, width, height ];
-	// The Event tab (eventTab) is index 4 and the AI tab (copilot) follows
-	// the last tab before it; a saved selection past the tabs the row
-	// currently offers reads as the last offered tab.
-	const tabCount = 4 + Number( !!state.eventTab ) + Number( !!state.copilot ),
+	// The Event tab (eventTab) is index 4 and the character tab
+	// (characterTab) follows the last tab before it; a saved selection past
+	// the tabs the row currently offers reads as the last offered tab.
+	const tabCount = 4 + Number( !!state.eventTab ) + Number( !!state.characterTab ),
 		activeTab = Math.min( Math.max( 0, tab ), tabCount - 1 ),
-		copilot = state.copilot && activeTab === tabCount - 1 ? state.copilot : undefined;
+		character = state.characterTab && activeTab === tabCount - 1 ? state.characterTab : undefined;
 	// Only the displayed rows change: resizing must not overwrite the saved size.
 	const chatWidth = state.compact ? Math.max( 0, Math.min( 399, width ) ) : 399,
 		bottom = state.compact ? Math.max( 0, Math.min( height - 20, state.compact.bottom ) ) : 52,
@@ -435,33 +432,33 @@ button
 	}
 	/*
 	================
-	copilotHead
+	characterHead
 
-	Port-only, not native: the AI tab's head row. Who has the controls on
-	the left, in the outline face; the native common button on the right,
-	which hands them over. Its caption steps down with the press, as the
-	native buttons' do (frame.ts button).
+	Port-only, not native: the character tab's head row. What this window
+	is (watching, or who has the controls) on the left, in the outline face;
+	the native common button on the right. Its caption steps down with the
+	press, as the native buttons' do (frame.ts button).
 	================
 	*/
-	function copilotHead( tab: ChatCopilotTab, head: UiRect ) {
+	function characterHead( tab: ChatCharacterTab, head: UiRect ) {
 		const width = Math.min(
 				head[2],
-				Math.max( COPILOT_BUTTON_WIDTH, measure( tab.button ) + 2 * COPILOT_BUTTON_PAD )
+				Math.max( CHARACTER_BUTTON_WIDTH, measure( tab.button ) + 2 * CHARACTER_BUTTON_PAD )
 			),
 			r: UiRect = [
 				head[0] + head[2] - width,
-				head[1] + (head[3] - COPILOT_BUTTON_HEIGHT) / 2,
+				head[1] + (head[3] - CHARACTER_BUTTON_HEIGHT) / 2,
 				width,
-				COPILOT_BUTTON_HEIGHT
+				CHARACTER_BUTTON_HEIGHT
 			],
-			down = pressed === CHAT_COPILOT_TOGGLE && hover === CHAT_COPILOT_TOGGLE ? 1 : 0;
-		button( CHAT_COPILOT_TOGGLE, tab.button, COPILOT_BUTTON_ART, r );
+			down = pressed === CHAT_CHARACTER_TOGGLE && hover === CHAT_CHARACTER_TOGGLE ? 1 : 0;
+		button( CHAT_CHARACTER_TOGGLE, tab.button, CHARACTER_BUTTON_ART, r );
 		quads.push(
 			...text(
 				tab.button,
 				[ r[0] + down, r[1] + down, r[2], r[3] ],
 				r,
-				noticeColorQuad( 0xff000000 | COPILOT_BUTTON_CAPTION_COLOR ),
+				noticeColorQuad( 0xff000000 | CHARACTER_BUTTON_CAPTION_COLOR ),
 				{ hAlign: 1, vAlign: 1 }
 			)
 		);
@@ -481,14 +478,14 @@ button
 		button( "chat-whispers", "Whisper list", layout.GDR_BUTTON_WHISPERLIST!.texture, [ 15, y, 16, 20 ] );
 		button( "chat-hide", "See/hide chatting", layout.GDR_BUTTON_CHATTABHIDE!.texture, [ 30, y, 16, 20 ] );
 		// The native four captions come from the string table; the port-only
-		// Event and AI tabs have no native string and caption themselves.
+		// Event and character tabs have no native string and caption themselves.
 		const keys: readonly (string | null)[] = [
 			"UIIT_CTL_CHAT_ALL",
 			"UIIT_CTL_PARTY",
 			"UIIT_CTL_GUILD",
 			"UIIT_STT_GUILD_RESPECT_ALLY",
 			...(state.eventTab ? [ null ] : []),
-			...(state.copilot ? [ null ] : [])
+			...(state.characterTab ? [ null ] : [])
 		];
 		if ( !hidden ) {
 			keys.forEach( ( key, i ) => {
@@ -496,7 +493,7 @@ button
 					copy( key ) :
 					i === 4 && state.eventTab ?
 					"Event" :
-					state.copilot?.caption ?? COPILOT_TAB_CAPTION;
+					state.characterTab?.caption ?? "";
 				const r: UiRect = [ 45 + i * tabPitch, y, tabPitch + 1, 20 ];
 				image( "/assets/images/Media_extracted/interface/chattingwnd/chat_tab.png", r );
 				const caption: UiRect = [ r[0] + 5, r[1] + 4, Math.max( 0, r[2] - 5 ), 14 ];
@@ -538,11 +535,11 @@ button
 			} );
 		}
 		const clip: UiRect = [ 27, y + 28, textWidth, rows * 56 + 7 ];
-		// The AI tab's head (copilotHead) takes its top rows from the log.
-		const page = rows * 4 - (copilot ? COPILOT_HEAD_ROWS : 0);
-		// Port-only: the AI tab lists the AI's log and nothing else.
-		const source = copilot ?
-			copilot.lines :
+		// The character tab's head (characterHead) takes its top rows from the log.
+		const page = rows * 4 - (character ? CHARACTER_HEAD_ROWS : 0);
+		// Port-only: the character tab lists the playing client's log and nothing else.
+		const source = character ?
+			character.lines :
 			lines.filter( l => chatTabShows( l.channel, activeTab, !!state.eventTab, !!l.event, !!l.everyTab ) );
 		const all = [
 			...(activeTab === 0 && lines.length < 128 ?
@@ -636,7 +633,7 @@ button
 		paths.push( ...scroll.paths );
 		controls.push( ...scroll.controls );
 		blocks.push( [ 0, y + 20, 16, rows * 56 + 4 ] );
-		if ( copilot && !hidden ) copilotHead( copilot, [ clip[0], clip[1], clip[2], COPILOT_HEAD_ROWS * 14 ] );
+		if ( character && !hidden ) characterHead( character, [ clip[0], clip[1], clip[2], CHARACTER_HEAD_ROWS * 14 ] );
 		for ( let i = 0; i < display.length; i++ ) {
 			const line = display[i]!,
 				id = "chat-line:" + i,

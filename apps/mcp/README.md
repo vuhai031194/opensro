@@ -23,8 +23,7 @@ apps/mcp (Node)
    ├─ policy.ts    house rules: blocked raw commands, chat limits, character name prefix
    ├─ store.ts     per-character playbooks and the goal scoreboard
    ├─ watch.ts     a live page for the player at http://127.0.0.1:7788/
-   ├─ copilot.ts   hands the character between the headless client and the player's game window
-   ├─ websocket.ts the server side of the co-pilot's loopback WebSocket (RFC 6455, text only)
+   ├─ key-play.ts  playing with a character's control key: the status line, waiting while the owner plays
    ├─ names.ts     English/Vietnamese display names (tcvn3.ts), NPC directory, EXP and SP tables
    └─ client.ts    the client simulation of apps/client-next, unchanged, hosted headless
 apps/server/cmd/tools/sro-navquery   the GameWorld's own route planner and player clip, as a helper process
@@ -46,7 +45,7 @@ from the surface the walker stands on), so every leg is a click the server accep
 ```bash
 pnpm --filter @sro/mcp build       # dist/sro-mcp.mjs and dist/sro-navquery(.exe); needs Go
 pnpm --filter @sro/mcp typecheck
-pnpm --filter @sro/mcp test        # unit tests: TCVN3, policy, rules, coordinates, co-pilot socket and handoff
+pnpm --filter @sro/mcp test        # unit tests: TCVN3, policy, rules, coordinates, control keys
 ```
 
 The build asks the repository's owners where things live: the server game-data projection
@@ -64,7 +63,6 @@ Live checks need a running stack (`pnpm local`) and a dedicated account in `SRO_
 | `restock-check.mjs` | a rule sends the character to town for potions; it walks back and resumes |
 | `grind.mjs [level] [minutes]` | unattended levelling, then learning and using a skill |
 | `social-check.mjs`, `party-check.mjs` | two characters (`SRO_ACCOUNT_B` / `SRO_PASSWORD_B`): LAN, party, follow, chat |
-| `copilot.mjs [minutes]` | the AI side of a handoff; a person signs in to the same character with "AI co-pilot" on |
 | `wave1.mjs [level] [minutes]` | the wave-1 skills without a model: build, hunt guide, level-ups, a pick-up pet bought with silk at level 5 |
 | `town-check.mjs` | the town services a VSRO base left empty: priced shop goods, mall silk and pets, teleports, storage, quests |
 
@@ -82,14 +80,14 @@ Live checks need a running stack (`pnpm local`) and a dedicated account in `SRO_
 | `SRO_AI_NAME_PREFIX` | prefix for characters the AI creates | none |
 | `SRO_MCP_ALLOW_RAW` | raw command kinds to allow beyond the built-in list (comma list, or `all`) | none |
 | `SRO_TLS_INSECURE` | `1` accepts a self-signed LAN certificate | off |
-| `SRO_COPILOT` | `0` refuses the game window's AI co-pilot | on |
-| `SRO_COPILOT_ORIGINS` | more page origins the co-pilot may connect from (comma list) | `SRO_ORIGIN` only |
-| `SRO_COPILOT_RETURN_S` | seconds a closed window has before the AI signs back in | `15` |
 | `SRO_MCP_DEBUG`, `SRO_MCP_NAV_DEBUG` | simulation log, per-leg walk log, on stderr | off |
 | `SRO_MCP_PVP` | `0` stops the AI from attacking players (`sro_attack`) | PvP allowed (owner, 2026-11-27) |
 
-Give the AI its own account. Signing in to that account in a browser takes the character from the AI; with
-the AI co-pilot on (below) the AI plays on in that window instead.
+On a server with character keys, `sro_connect` signs in with the account only to read the character's control
+key (making one when the character has none) and then plays with that key (below), so the player can sign in
+to the same character in a browser while the AI plays. Without keys, or with an old control key that cannot be
+shown again (it is never replaced), the AI plays signed in with the password, and a browser entering the world
+as that character replaces the AI.
 
 To play on someone's LAN host, point `SRO_ORIGIN` at it (e.g. `https://192.168.0.2:5181`). Its certificate is
 self-signed: prefer `NODE_EXTRA_CA_CERTS=<certificate file>`; `SRO_TLS_INSECURE=1` turns certificate checks off for
@@ -103,8 +101,12 @@ and `sro_follow`. Forming a party needs level 5 (the game's rule).
 Port-only: the server has them when it runs with `SRO_CHARACTER_KEYS=1`. The character's owner opens
 **Character keys** on the character list and creates:
 
-- a **control key** (`SROC-...`) for the AI. Register the MCP with `SRO_CHARACTER_KEY` set to it; no account or
-  password is involved, and the AI can do nothing outside that character. The owner can forbid it silk.
+- a **control key** (`SROC-...`) for the AI. An MCP registered with an account reads it (or makes it) by itself
+  at `sro_connect`; registered with `SRO_CHARACTER_KEY` set to it instead, no account or password is involved and
+  the AI can do nothing outside that character. The owner can forbid it silk. The account's sign-in that read
+  the key is dropped, never logged out: a logout ends every sign-in of the account, the player's browser
+  included. While the AI plays with its key, `sro_report` files through a short sign-in of the account (a key
+  session has no account token).
 - a **view code** (`SROV-...`) for people who may watch. On the title screen, **Watch with a code**. Viewers
   see the world, the character, the bag and the AI's status line, and nothing they do reaches the game.
   Private chat and letters are hidden unless the owner shows them.
@@ -116,42 +118,12 @@ and can only be replaced. The view code's row says how many are watching; **Refr
 
 The owner may sign in with their own password while the AI plays: they join it instead of replacing it, use
 every panel, and move only after **Take the controls** (the AI waits until **Let the AI play**). A password
-logout leaves the key sessions playing; a blocked account loses them. The AI co-pilot below is not used with a
-control key.
+logout leaves the key sessions playing; a blocked account loses them. `sro_coach` shows a tip in the owner's
+Watch tab while they hold the controls.
 
-## Watching the AI in the real game (AI co-pilot)
-
-The AI plays headless; the person watches it in the real game window:
-
-1. In the browser, open Experimental settings (Game tab, "AI" section) and turn on **AI co-pilot**. It is
-   port-only and off by default.
-2. Sign in to the account and the character the AI is playing. The server replaces the AI's session with the
-   browser's (one session per character); the AI notices and waits.
-3. The first time, the badge at the top asks for the **pairing code**. Ask the AI (`sro_copilot`; `sro_connect`
-   also prints it) and paste it there; the browser keeps it for that character.
-4. The window finds the MCP on this computer (`ws://127.0.0.1:7788/copilot`, then the next nine ports, so a party
-   of AIs works). Both sides prove they hold the code, and only then does the window send its world. The AI
-   plays on in that window: the person sees the real game, and the badge says what the AI is doing.
-5. **Take control** pauses the AI (its commands are refused in the window and in the MCP) so the person plays;
-   **Let AI play** hands the controls back, and the interrupted hunt resumes, walking back to its area first.
-6. Closing the window hands the character back: after `SRO_COPILOT_RETURN_S` the AI signs in headless again and
-   carries on. Turning the row off instead keeps the character with the person; `sro_connect` takes it back.
-
-Only the game's own origin may open the socket (`SRO_ORIGIN`, plus its other loopback names), only on a
-loopback Host, only for the character this MCP plays, and only once the AI no longer holds that character
-itself. Then the pairing proof: the MCP keeps one random 128-bit code per character (`copilot/<character>.code`
-in the playbook folder); on each connection it proves the code first with an HMAC-SHA-256 over both sides'
-nonces, and the window proves it back. The code never crosses the socket, so a process that squats a port or
-poses as the page gets neither the game state nor the controls. Every later message, both ways, is sealed with a
-sequence number and an HMAC under a key of its direction derived from the code and both nonces; a message that is
-changed, inserted, replayed or reordered closes the link. The window leaves the skill catalogue out of what it
-sends (megabytes of reference rows the MCP already holds). The code is shown only through the MCP's own
-tools (not on the watch page, which any local process can read); `sro_copilot new_code=true` replaces it and
-unpairs every browser.
-
-The window rebuilds every command the AI sends from the fields its kind allows (`copilot-commands.ts`): no trades,
-drops, mall, stall or GM paths, chat only on the AI's channels, and only party invitations may be accepted.
-`sro_status` and the watch page say where the character is played (`Played:`).
+The old AI co-pilot (an Experimental row in the game, paired with a 32-hex-digit code) was removed on
+2026-11-30: players took its pairing code for a view code. The game's **Watch with a code** now says so when
+one is pasted.
 
 ## Using it from Claude Code
 
@@ -205,7 +177,7 @@ is installed. A repository build never checks.
 
 | Group | Tools |
 | --- | --- |
-| Session | `sro_connect`, `sro_disconnect` (waits for the logout countdown), `sro_copilot` (pairing code for the game window) |
+| Session | `sro_connect` (with the character's control key when the server has keys), `sro_disconnect` (waits for the logout countdown) |
 | Looking | `sro_status`, `sro_look`, `sro_inventory`, `sro_skills`, `sro_quests`, `sro_places`, `sro_wait` |
 | Acting | `sro_move`, `sro_attack`, `sro_cast`, `sro_pickup`, `sro_use_item`, `sro_revive` |
 | Growing | `sro_train` (masteries, skills, next unlocks), `sro_raise_stat` |
@@ -275,8 +247,3 @@ refused.
 - Shops list the open page only; on the VSRO data the Blacksmith and Protector Trader shops are empty.
 - Items dropped for other players are refused on pickup; the hunt skips them after two tries.
 - A process killed outright can leave the character standing in the field; end sessions with `sro_disconnect`.
-- The co-pilot mirrors the world from when the row was turned on: turn it on before entering the world.
-- A window that logs out to the character screen counts as closed: the AI signs back in after the grace, which
-  ends that title session.
-- The co-pilot link is authenticated, not encrypted: a local process that relays a real handshake between the
-  window and the MCP can read the game state passing through (it cannot change or add anything).

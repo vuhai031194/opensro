@@ -319,8 +319,6 @@ export interface UiView {
 	readonly worldTransitionRegion?: number;
 	readonly loadingProgress?: number;
 	readonly berserkGauge?: import("./orb").BerserkGauge;
-	// Port-only, not native: the AI co-pilot's state, for the chat's AI tab.
-	readonly copilot?: import("./runtime").CopilotView;
 	readonly frontend?: import("./frontend").FrontendSnapshot;
 	readonly session: SessionState | null;
 	readonly gameplay: GameplayState | null;

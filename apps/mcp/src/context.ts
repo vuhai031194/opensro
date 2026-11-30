@@ -14,7 +14,6 @@ import type { QuestCatalog } from "./quests";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { potionCount, potionSlot } from "./actions";
 import type { HeadlessClient } from "./client";
-import type { Copilot } from "./copilot";
 import type { KeyPlay } from "./key-play";
 import { rideText } from "./mount";
 import type { WorldPoint } from "./geo";
@@ -41,8 +40,6 @@ export interface Ctx {
 	readonly chat: ChatGuard;
 	readonly session: Session;
 	watchUrl: string;
-	// The player's game window link (copilot.ts); null when it is off.
-	copilot: Copilot | null;
 	// Sharing a character played with its control key (key-play.ts).
 	keyPlay: KeyPlay | null;
 	// The shard's quest definitions (quests.ts), for the hunt's own errands.
@@ -99,15 +96,6 @@ export function requireWorld( ctx: Ctx ): { c: HeadlessClient; rt: Runtime; } {
 		const recent = client.eventsSince( 0 ).filter( e => e.kind === "connection" || e.kind === "failure" ).slice(
 			-3
 		).map( e => e.text ).join( "; " );
-		// Between the headless client and the player's window, say so: a
-		// reconnect now would take the character from the player.
-		if ( client.presence && client.link !== "local" || runtime.held() ) {
-			throw new Error(
-				`The character is not playable by the AI right now: ${
-					client.presence || runtime.huntSummary()
-				}. sro_wait hears when it is back.`
-			);
-		}
 		throw new Error(
 			`Not in the game world (${why || "unknown state"}).${
 				recent ? ` Recent: ${recent}.` : ""
@@ -235,7 +223,9 @@ export function statusText( c: HeadlessClient, rt: Runtime ): string {
 		}`
 	);
 	if ( statLine ) lines.splice( 2, 0, `Stats: ${statLine}` );
-	if ( c.presence ) lines.push( `Played: ${c.presence}` );
+	if ( c.heldByPlayer ) {
+		lines.push( "Played: the owner has the controls; the AI waits (sro_wait hears when they hand them back)" );
+	}
 	if ( rt.goals.length ) {
 		lines.push(
 			`Goals: ${
