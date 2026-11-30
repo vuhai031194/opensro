@@ -177,6 +177,13 @@ there instead of the path baked in at build time, and keeps its data folder at `
 The installer that downloads the kit, registers the MCP with Claude Code (no password) and copies the skills is
 served by the LAN host, outside the repository; the player runs one line from its `/ai` page.
 
+An installed kit keeps itself current (`src/update.ts`). It reads the host's `/ai/kit.json` at start and every 15
+minutes; when a newer kit is published, a window on the player's desktop offers "update now" or "later", and
+`sro_connect` and `sro_status` tell the model. Updating downloads the host's installer and runs it in a visible
+console; the new version starts when Claude Code is next opened. `sro_update` does the same from chat and switches
+automatic updates on or off (off until the player asks). With `SRO_TLS_INSECURE=1` the player is asked every time,
+because the installer is code from a host whose certificate nobody verified. A repository build never checks.
+
 ## Tools
 
 | Group | Tools |
