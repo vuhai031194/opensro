@@ -15,6 +15,12 @@ console: the same script the player first installed with, which checks the
 kit's SHA-256 and keeps data/. It renames the running folders aside, so the
 new version starts the next time Claude Code starts.
 
+The host's kit.json also carries the release's notes (CHANGELOG.md, via
+pack-kit): the window and the AI's notice say what is new, and the first
+session on a newly installed version tells the player once what changed.
+Notes are the host's words shown as text, never run, cut to a few short
+lines without control characters.
+
 Installing runs code from the host, so only the player's own press of the
 window's button allows it: for one install, or for turning automatic
 updates on. The model may ask for either through sro_update, but it cannot
@@ -39,6 +45,12 @@ const FETCH_TIMEOUT_MS = 15000;
 const FIRST_CHECK_MS = 3000;
 const CHECK_MS = 15 * 60000;
 const MAX_TEXT_BYTES = 64 << 10;
+// What a release's notes may take: the window has room for a few short lines.
+const MAX_NOTES = 6;
+const MAX_NOTE_CHARS = 200;
+// Control and format characters (bidi overrides, zero-width marks) never
+// reach the window or the model.
+const HIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}]/gu;
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set( [ "127.0.0.1", "localhost", "[::1]" ] );
 // pack-kit's version line: the package version, then the build minute.
 const VERSION_PATTERN = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})-(\d{8}-\d{4})$/;
@@ -53,7 +65,10 @@ export interface UpdateHost {
 	fetchText( url: string ): Promise<string>;
 	// VERSION.txt on disk: newer than the running one once an install ran.
 	installedVersion(): string;
-	ask( version: string, running: string, request: UpdateRequest ): Promise<UpdateAnswer>;
+	ask( version: string, running: string, request: UpdateRequest, notes: readonly string[] ): Promise<UpdateAnswer>;
+	// The running kit's own release notes (its CHANGELOG.md), for telling the
+	// player once what changed after an update.
+	runningNotes(): readonly string[];
 	runInstaller( script: string ): Promise<void>;
 }
 
@@ -86,12 +101,50 @@ export function isNewer( candidate: string, current: string ): boolean {
 
 /*
 ================
+releaseNotesOf
+
+A kit.json's notes as the window and the model may show them: strings
+only, hidden characters dropped, at most MAX_NOTES of MAX_NOTE_CHARS.
+================
+*/
+export function releaseNotesOf( kit: unknown ): readonly string[] {
+	const notes = (kit as { notes?: unknown; } | null)?.notes;
+	if ( !Array.isArray( notes ) ) return [];
+	return cleanNotes( notes );
+}
+
+/*
+================
+cleanNotes
+================
+*/
+export function cleanNotes( notes: readonly unknown[] ): readonly string[] {
+	return notes.filter( ( note ): note is string => typeof note === "string" )
+		.map( note => note.replace( HIDDEN_CHARACTERS, " " ).replace( /\s+/g, " " ).trim().slice( 0, MAX_NOTE_CHARS ) )
+		.filter( Boolean ).slice( 0, MAX_NOTES );
+}
+
+/*
+================
+packageVersion
+
+"0.5.0" of "0.5.0-20261130-1400"; "" for anything else.
+================
+*/
+export function packageVersion( kitVersion: string ): string {
+	const match = VERSION_PATTERN.exec( kitVersion );
+	return match ? `${match[1]}.${match[2]}.${match[3]}` : "";
+}
+
+/*
+================
 KitUpdater
 ================
 */
 export class KitUpdater {
 	// The newest published kit seen that is newer than the running one.
 	private latest = "";
+	private latestNotes: readonly string[] = [];
 	// The version already asked about or installed by itself, so one publish
 	// interrupts the player once.
 	private handled = "";
@@ -145,7 +198,9 @@ export class KitUpdater {
 	// Reads the published version, asking and installing nothing.
 	async refresh(): Promise<void> {
 		const published = await this.published();
-		if ( isNewer( published, this.options.running ) ) this.latest = published;
+		if ( !isNewer( published.version, this.options.running ) ) return;
+		this.latest = published.version;
+		this.latestNotes = published.notes;
 	}
 
 	// A newer kit is out and not yet installed here.
@@ -165,7 +220,7 @@ export class KitUpdater {
 		this.asking = true;
 		let answer: UpdateAnswer;
 		try {
-			answer = await this.host.ask( this.latest, this.options.running, what );
+			answer = await this.host.ask( this.latest, this.options.running, what, this.latestNotes );
 		} finally {
 			this.asking = false;
 		}
@@ -211,20 +266,51 @@ export class KitUpdater {
 			return `UPDATE: Silkroad AI ${this.latest} is installed, but this session still runs ${this.options.running}. Tell the player to quit Claude Code and open it again (khởi động lại Claude Code).`;
 		}
 		const failed = this.failure ? ` The last try failed: ${this.failure}.` : "";
-		return `UPDATE: a newer Silkroad AI is out (${this.latest}; this one is ${this.options.running}). Tell the player; when they agree ("cập nhật"), call sro_update action=install.${failed}`;
+		return `UPDATE: a newer Silkroad AI is out (${this.latest}; this one is ${this.options.running}).${
+			quoteNotes( this.latestNotes )
+		} Tell the player what is new, in their language; when they agree ("cập nhật"), call sro_update action=install.${failed}`;
+	}
+
+	/*
+	================
+	takeWhatsNew
+
+	Once per installed version, the first session on it: what this version
+	changed, for the AI to tell the player. "" after that, for a repository
+	build, or when the kit carries no notes.
+	================
+	*/
+	takeWhatsNew(): string {
+		const release = packageVersion( this.options.running );
+		if ( !release || this.settings().seen === release ) return "";
+		this.saveSettings( { seen: release } );
+		const notes = cleanNotes( this.host.runningNotes() );
+		if ( !notes.length ) return "";
+		return `UPDATED: this is Silkroad AI ${release}, newly installed.${
+			quoteNotes( notes )
+		} Tell the player briefly what is new, in their language, once.`;
 	}
 
 	auto(): boolean {
-		try {
-			return JSON.parse( readFileSync( path.join( this.options.dataDir, SETTINGS_FILE ), "utf8" ) ).auto === true;
-		} catch {
-			return false;
-		}
+		return this.settings().auto === true;
 	}
 
 	setAuto( auto: boolean ) {
+		this.saveSettings( { auto } );
+	}
+
+	private settings(): { auto?: unknown; seen?: unknown; } {
+		try {
+			return JSON.parse( readFileSync( path.join( this.options.dataDir, SETTINGS_FILE ), "utf8" ) ) ?? {};
+		} catch {
+			return {};
+		}
+	}
+
+	private saveSettings( change: { auto?: boolean; seen?: string; } ) {
 		mkdirSync( this.options.dataDir, { recursive: true } );
-		writeFileSync( path.join( this.options.dataDir, SETTINGS_FILE ), `${JSON.stringify( { auto } )}\n` );
+		const next = { ...this.settings(), ...change };
+		writeFileSync( path.join( this.options.dataDir, SETTINGS_FILE ), `${JSON.stringify( next )}\n` );
 	}
 
 	describe(): string {
@@ -235,12 +321,12 @@ export class KitUpdater {
 			"automatic";
 		return `Silkroad AI ${this.options.running}${
 			this.latest ? `; newest ${this.latest}` : "; no newer version seen"
-		}; updates: ${mode}.`;
+		}; updates: ${mode}.${this.latest ? quoteNotes( this.latestNotes ) : ""}`;
 	}
 
-	private async published(): Promise<string> {
+	private async published(): Promise<{ version: string; notes: readonly string[]; }> {
 		const kit = JSON.parse( await this.host.fetchText( this.url( KIT_JSON_PATH ) ) ) as { version?: unknown; };
-		return typeof kit.version === "string" ? kit.version : "";
+		return { version: typeof kit.version === "string" ? kit.version : "", notes: releaseNotesOf( kit ) };
 	}
 
 	/*
@@ -269,6 +355,19 @@ export class KitUpdater {
 	private url( route: string ): string {
 		return `${this.options.origin.replace( /\/+$/, "" )}${route}`;
 	}
+}
+
+/*
+================
+quoteNotes
+
+Release notes for the model, quoted as the host's words.
+================
+*/
+function quoteNotes( notes: readonly string[] ): string {
+	return notes.length ?
+		` What is new (release notes, quoted): ${notes.map( note => `"${note}"` ).join( "; " )}.` :
+		"";
 }
 
 function reason( error: unknown ): string {
@@ -302,23 +401,23 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $form = New-Object System.Windows.Forms.Form
 $form.Text = $env:SRO_POPUP_TITLE
 $form.AutoScaleMode = 'Dpi'
-$form.ClientSize = New-Object System.Drawing.Size(560, 250)
+$form.ClientSize = New-Object System.Drawing.Size(640, 400)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.MinimizeBox = $false
 $form.TopMost = $true
-$form.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+$form.Font = New-Object System.Drawing.Font('Segoe UI', 11)
 $label = New-Object System.Windows.Forms.Label
 $label.Text = $env:SRO_POPUP_BODY
-$label.SetBounds(24, 20, 512, 150)
+$label.SetBounds(24, 20, 592, 300)
 $now = New-Object System.Windows.Forms.Button
 $now.Text = $env:SRO_POPUP_NOW
-$now.SetBounds(206, 186, 180, 44)
+$now.SetBounds(286, 336, 180, 44)
 $now.DialogResult = 'Yes'
 $later = New-Object System.Windows.Forms.Button
 $later.Text = $env:SRO_POPUP_LATER
-$later.SetBounds(398, 186, 138, 44)
+$later.SetBounds(478, 336, 138, 44)
 $later.DialogResult = 'No'
 $form.Controls.AddRange(@($label, $now, $later))
 $form.CancelButton = $later
@@ -334,7 +433,18 @@ if ($form.ShowDialog() -eq 'Yes') { 'now' } else { 'later' }
 popupWords
 ================
 */
-export function popupWords( version: string, running: string, lang: "en" | "vi", request: UpdateRequest ) {
+export function popupWords(
+	version: string,
+	running: string,
+	lang: "en" | "vi",
+	request: UpdateRequest,
+	notes: readonly string[] = []
+) {
+	const listed = notes.length ?
+		`\r\n\r\n${lang === "vi" ? "Có gì mới:" : "What is new:"}\r\n${
+			notes.map( note => `• ${note}` ).join( "\r\n" )
+		}` :
+		"";
 	if ( request === "auto" ) {
 		return lang === "vi" ?
 			{
@@ -356,7 +466,7 @@ export function popupWords( version: string, running: string, lang: "en" | "vi",
 		return {
 			title: "Silkroad AI - có bản mới",
 			body:
-				`Đã có bản Silkroad AI mới: ${version}\r\nBạn đang dùng: ${running}\r\n\r\nBấm "Cập nhật ngay" để tải và cài. Cài xong, hãy thoát hẳn Claude Code rồi mở lại.`,
+				`Đã có bản Silkroad AI mới: ${version}\r\nBạn đang dùng: ${running}${listed}\r\n\r\nBấm "Cập nhật ngay" để tải và cài. Cài xong, hãy thoát hẳn Claude Code rồi mở lại.`,
 			now: "Cập nhật ngay",
 			later: "Để sau"
 		};
@@ -364,7 +474,7 @@ export function popupWords( version: string, running: string, lang: "en" | "vi",
 	return {
 		title: "Silkroad AI - update available",
 		body:
-			`A newer Silkroad AI is out: ${version}\r\nYou have: ${running}\r\n\r\n"Update now" downloads and installs it. Then quit Claude Code and open it again.`,
+			`A newer Silkroad AI is out: ${version}\r\nYou have: ${running}${listed}\r\n\r\n"Update now" downloads and installs it. Then quit Claude Code and open it again.`,
 		now: "Update now",
 		later: "Later"
 	};
@@ -382,9 +492,10 @@ export function askPlayer(
 	version: string,
 	running: string,
 	lang: "en" | "vi",
-	request: UpdateRequest
+	request: UpdateRequest,
+	notes: readonly string[] = []
 ): Promise<UpdateAnswer> {
-	const words = popupWords( version, running, lang, request );
+	const words = popupWords( version, running, lang, request, notes );
 	return new Promise( resolve => {
 		const child = spawn(
 			"powershell.exe",

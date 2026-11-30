@@ -180,6 +180,18 @@ there instead of the path baked in at build time, and keeps its data folder at `
 The installer that downloads the kit, registers the MCP with Claude Code (no password) and copies the skills is
 served by the LAN host, outside the repository; the player runs one line from its `/ai` page.
 
+Every kit is a versioned release. `package.json`'s `version` (`MAJOR.MINOR.PATCH`) is the one number: the build puts
+it in the MCP, and the kit's version is that number plus the build minute (`0.5.0-20261130-1400`). Releasing:
+
+1. Raise `version` (PATCH for fixes, MINOR for features) and add its section at the top of `CHANGELOG.md`, in
+   player words, one short `-` line per change.
+2. Build, then `node tools/pack-kit.mjs --out <dir>`. It refuses a version without its `CHANGELOG.md` section, and a
+   version already published in `<dir>` (`--same-version` repacks one on purpose).
+
+The section's lines go into `kit.json` (`notes`, with the recent `history`) and into the kit (`CHANGELOG.md`,
+`RELEASE.json`): the `/ai` page lists them, the update window and the model's update notice say what is new, and the
+first session on a newly installed version tells the player once what it changed.
+
 An installed kit keeps itself current (`src/update.ts`). It reads the host's `/ai/kit.json` at start and every 15
 minutes; when a newer kit is published, a window on the player's desktop offers "update now" or "later", and
 `sro_connect` and `sro_status` tell the model. Updating downloads the host's installer and runs it in a visible

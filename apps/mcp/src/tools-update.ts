@@ -21,13 +21,20 @@ const NOTICE_TOOLS: ReadonlySet<string> = new Set( [ "sro_connect", "sro_status"
 /*
 ================
 withUpdateNotice
+
+sro_connect and sro_status carry a pending update; the first sro_connect
+on a newly installed version also carries what it changed, once.
 ================
 */
 export function withUpdateNotice( name: string, result: unknown, updater: KitUpdater ): unknown {
-	const notice = NOTICE_TOOLS.has( name ) ? updater.notice() : "";
-	if ( !notice ) return result;
+	if ( !NOTICE_TOOLS.has( name ) ) return result;
+	const lines = [ updater.notice(), name === "sro_connect" ? updater.takeWhatsNew() : "" ].filter( Boolean );
+	if ( !lines.length ) return result;
 	const answer = result as ToolResult;
-	return { ...answer, content: [ ...answer.content, { type: "text" as const, text: notice } ] };
+	return {
+		...answer,
+		content: [ ...answer.content, ...lines.map( text => ({ type: "text" as const, text }) ) ]
+	};
 }
 
 /*

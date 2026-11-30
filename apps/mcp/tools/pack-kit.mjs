@@ -3,7 +3,7 @@
 
 pack-kit.mjs - one download that lets another player's computer run the MCP
 
-	node tools/pack-kit.mjs [--out DIR]
+	node tools/pack-kit.mjs [--out DIR] [--same-version]
 
 A player's computer has no checkout, no Go and often no Node. The kit
 carries everything the built MCP reads at run time, laid out so the
@@ -15,12 +15,22 @@ bundle finds it beside itself ("kit mode" in src/server.ts):
 	mcp/game-data/textdata        names, levels, teleports, game facts
 	mcp/game-data/world-authority the route planner's movement data
 	skills/                       the 25 Agent Skills for Claude
+	CHANGELOG.md                  what each release changed
+	RELEASE.json                  this release's notes, which the MCP tells
+	                              the player once after an update
 	data/                         left out: the player's account and
 	                              playbooks live there and survive updates
 
 It writes sro-ai-kit-<version>.tar.gz and kit.json (version, file name,
-size, SHA-256) into DIR, which the LAN host serves at /ai/ for the
-installer. Older kits beyond the newest two are removed. Build dist first
+size, SHA-256, the release's notes and the recent history) into DIR,
+which the LAN host serves at /ai/ for the installer and for installed
+kits looking for updates. Older kits beyond the newest two are removed.
+
+Every release is versioned: the package version must have its section at
+the top of CHANGELOG.md (changelog.mjs), whose lines players see as "what
+is new". A package version already published in DIR is refused, so changed
+code gets a new number; --same-version repacks it on purpose (the same
+code with new game data). Build dist first
 (tools/build.mjs); the game data is asked of its owner
 (scripts/build/world/paths.mjs), never spelled here.
 
@@ -52,10 +62,12 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { createGzip } from "node:zlib";
 import { serverGameDataRoot } from "../../../scripts/build/world/paths.mjs";
+import { packageVersionOf, releaseNotes } from "./changelog.mjs";
 
 const APP_ROOT = path.resolve( path.dirname( fileURLToPath( import.meta.url ) ), ".." );
 const DIST = path.join( APP_ROOT, "dist" );
 const STAGE = path.join( APP_ROOT, "temp", "kit", "stage" );
+const CHANGELOG = path.join( APP_ROOT, "CHANGELOG.md" );
 const DEFAULT_OUT = path.join( APP_ROOT, "temp", "kit", "out" );
 const KIT_PREFIX = "sro-ai-kit-";
 const KEEP_KITS = 2;
@@ -76,21 +88,48 @@ function outDir() {
 	return at > 0 && process.argv[at + 1] ? path.resolve( process.argv[at + 1] ) : DEFAULT_OUT;
 }
 
+function packageVersion() {
+	return JSON.parse( readFileSync( path.join( APP_ROOT, "package.json" ), "utf8" ) ).version;
+}
+
 /*
 ================
 version
 
-The package version and the build minute, e.g. 0.4.0-20261127-1042: the
-installer only compares it for display, the SHA-256 is what it checks.
+The package version and the build minute, e.g. 0.5.0-20261130-1400.
+Installed kits compare the package version, then the minute (update.ts
+isNewer); the installer checks the SHA-256.
 ================
 */
-function version() {
-	const pkg = JSON.parse( readFileSync( path.join( APP_ROOT, "package.json" ), "utf8" ) );
+function version( release ) {
 	const now = new Date(), two = n => String( n ).padStart( 2, "0" );
 	const stamp = `${now.getFullYear()}${two( now.getMonth() + 1 )}${two( now.getDate() )}-${two( now.getHours() )}${
 		two( now.getMinutes() )
 	}`;
-	return `${pkg.version}-${stamp}`;
+	return `${release}-${stamp}`;
+}
+
+/*
+================
+checkRelease
+
+The release notes for this package version, and a refusal to publish a
+number again: the kit already in DIR must be an older version, or this one
+with --same-version.
+================
+*/
+function checkRelease( out, release ) {
+	const notes = releaseNotes( readFileSync( CHANGELOG, "utf8" ), release );
+	const current = path.join( out, "kit.json" );
+	if ( existsSync( current ) && !process.argv.includes( "--same-version" ) ) {
+		const published = packageVersionOf( JSON.parse( readFileSync( current, "utf8" ) ).version );
+		if ( published === release ) {
+			throw new Error(
+				`${release} is already published in ${out}: raise "version" in package.json and add its CHANGELOG.md section, or pass --same-version to repack it`
+			);
+		}
+	}
+	return notes;
 }
 
 /*
@@ -127,13 +166,15 @@ The small part of the kit, copied; the game data is added straight from
 its owner's folder by tar.
 ================
 */
-function stage( kitVersion ) {
+function stage( kitVersion, notes ) {
 	rmSync( STAGE, { recursive: true, force: true } );
 	mkdirSync( path.join( STAGE, "node" ), { recursive: true } );
 	mkdirSync( path.join( STAGE, "mcp" ), { recursive: true } );
 	copyFileSync( process.execPath, path.join( STAGE, "node", "node.exe" ) );
 	for ( const file of MCP_FILES ) copyFileSync( path.join( DIST, file ), path.join( STAGE, "mcp", file ) );
 	cpSync( path.join( DIST, "skills" ), path.join( STAGE, "skills" ), { recursive: true } );
+	copyFileSync( CHANGELOG, path.join( STAGE, "CHANGELOG.md" ) );
+	writeFileSync( path.join( STAGE, "RELEASE.json" ), `${JSON.stringify( notes, null, "\t" )}\n` );
 	writeFileSync(
 		path.join( STAGE, "VERSION.txt" ),
 		`Silkroad AI kit ${kitVersion}\r\nNode ${process.version}\r\n`
@@ -247,10 +288,12 @@ function prune( out, keep ) {
 }
 
 checkInputs();
-const out = outDir(), kitVersion = version(), name = `${KIT_PREFIX}${kitVersion}.tar.gz`;
+const out = outDir(), release = packageVersion();
+const { release: notes, history } = checkRelease( out, release );
+const kitVersion = version( release ), name = `${KIT_PREFIX}${kitVersion}.tar.gz`;
 mkdirSync( out, { recursive: true } );
 console.error( `pack-kit: staging ${kitVersion}` );
-stage( kitVersion );
+stage( kitVersion, notes );
 const partial = path.join( out, `${name}.partial` );
 console.error( `pack-kit: packing (game data from ${serverGameDataRoot})` );
 const files = await pack( partial );
@@ -262,7 +305,11 @@ const kit = {
 	size,
 	sha256: await sha256( path.join( out, name ) ),
 	node: process.version,
-	built: new Date().toISOString()
+	built: new Date().toISOString(),
+	release,
+	date: notes.date,
+	notes: notes.notes,
+	history
 };
 writeFileSync( path.join( out, "kit.json.tmp" ), `${JSON.stringify( kit, null, "\t" )}\n` );
 renameSync( path.join( out, "kit.json.tmp" ), path.join( out, "kit.json" ) );

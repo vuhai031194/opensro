@@ -67,10 +67,9 @@ import { registerPlanTools } from "./tools-plan";
 import { registerTownTools } from "./tools-town";
 import { registerUniqueTools } from "./tools-uniques";
 import { registerUpdateTools, withUpdateNotice } from "./tools-update";
-import { askPlayer, fetchText, KitUpdater, launchInstaller } from "./update";
+import { askPlayer, cleanNotes, fetchText, KitUpdater, launchInstaller } from "./update";
 import { startWatch, stopWatch } from "./watch";
 
-const VERSION = "0.4.0";
 const DEFAULT_WATCH_PORT = 7788;
 const DEFAULT_ORIGIN = "http://127.0.0.1:5180";
 const DEFAULT_RETURN_S = 15;
@@ -83,6 +82,9 @@ declare const SRO_MCP_GAME_DATA: string;
 declare const SRO_MCP_STATE: string;
 declare const SRO_MCP_NAVQUERY: string;
 declare const SRO_MCP_QUESTS: string;
+// package.json's version (tools/build.mjs); CHANGELOG.md says what it changed.
+declare const SRO_MCP_VERSION: string;
+const VERSION = SRO_MCP_VERSION;
 
 const env = process.env;
 
@@ -177,7 +179,8 @@ const updater = new KitUpdater( {
 }, {
 	fetchText,
 	installedVersion: kitVersion,
-	ask: ( version, running, request ) => askPlayer( version, running, lang, request ),
+	ask: ( version, running, request, notes ) => askPlayer( version, running, lang, request, notes ),
+	runningNotes: kitNotes,
 	runInstaller: launchInstaller
 } );
 
@@ -255,6 +258,27 @@ function kitVersion(): string {
 		return first.replace( /^Silkroad AI kit /, "" );
 	} catch {
 		return "kit";
+	}
+}
+
+/*
+================
+kitNotes
+
+The running kit's own release notes: RELEASE.json, which pack-kit writes
+beside mcp/ from this version's CHANGELOG.md section. None for a
+repository build.
+================
+*/
+function kitNotes(): readonly string[] {
+	if ( !KIT ) return [];
+	try {
+		const release = JSON.parse( readFileSync( path.join( BUNDLE_DIR, "..", "RELEASE.json" ), "utf8" ) ) as {
+			notes?: unknown;
+		};
+		return Array.isArray( release.notes ) ? cleanNotes( release.notes ) : [];
+	} catch {
+		return [];
 	}
 }
 

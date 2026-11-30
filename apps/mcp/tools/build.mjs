@@ -18,6 +18,7 @@ keeps the AI players' playbooks next to the characters they belong to.
 */
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serverGameDataRoot } from "../../../scripts/build/world/paths.mjs";
@@ -61,7 +62,11 @@ async function bundle() {
 			SRO_MCP_STATE: JSON.stringify( path.join( resolveLocalWorldRoot( REPOSITORY_ROOT ), "mcp" ) ),
 			SRO_MCP_NAVQUERY: JSON.stringify( NAVQUERY ),
 			SRO_MCP_QUESTS: JSON.stringify( QUESTS ),
-			SRO_MCP_SKILLS: JSON.stringify( bundleSkills( skills ) )
+			SRO_MCP_SKILLS: JSON.stringify( bundleSkills( skills ) ),
+			// The one version number: package.json, whose CHANGELOG.md section pack-kit requires.
+			SRO_MCP_VERSION: JSON.stringify(
+				JSON.parse( readFileSync( path.join( APP_ROOT, "package.json" ), "utf8" ) ).version
+			)
 		},
 		banner: {
 			js: "import { createRequire as __sroRequire } from 'node:module'; const require = __sroRequire(import.meta.url);"

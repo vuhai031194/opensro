@@ -1,0 +1,31 @@
+# Nhật ký thay đổi Silkroad AI
+
+Mỗi bản phát hành của gói AI có một mục ở đây, mới nhất ở trên cùng. Gói cài
+(`tools/pack-kit.mjs`) đọc mục trên cùng: số bản trong tiêu đề phải trùng `version` của
+`package.json`, và các dòng `-` của mục đó là phần "có gì mới" mà trang /ai, cửa sổ cập nhật
+và AI báo cho người chơi. Viết bằng lời của người chơi: AI làm được gì, sửa được gì, không
+nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký tự.
+
+Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
+chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
+
+## 0.5.0 - 2026-11-30
+
+- Gói AI có số phiên bản và nhật ký thay đổi; cửa sổ báo bản mới cho biết bản đó có gì mới.
+- Khi AI báo có bản mới, nó kể luôn các điểm mới để bạn quyết định cập nhật.
+- AI đi vòng qua điểm dịch chuyển khi bãi săn không có đường đi thẳng tới (bãi thấp hơn hẳn chỗ đứng).
+- AI tự thoát khỏi chỗ đứng ngoài bản đồ, đi từng chặng ngắn hơn và ít bị kẹt hơn.
+- Đang đi mà bị đánh, AI chỉ dừng lại khi máu dưới 70% hoặc gặp quái mạnh; bớt dừng vô ích.
+- Quay Magic POP giữa đường: AI tạm dừng chuyến đi, về thành quay, rồi đi tiếp.
+
+## 0.4.0 - 2026-11-27 đến 2026-11-30
+
+- Cài bằng một dòng lệnh ở trang /ai; đăng nhập tài khoản game ngay trên máy mình, AI không thấy mật khẩu.
+- Từ bản 0.4.0-20261130-1003: gói tự báo khi có bản mới bằng một cửa sổ; có thể bật tự cập nhật.
+- AI tự chơi trọn phiên: săn quái, nhặt đồ bằng pet, uống bình, về thành mua bình và sửa đồ, cộng điểm, học skill.
+- AI tự nhận, làm và trả nhiệm vụ trong lúc săn.
+- AI chọn bãi săn hợp cấp, đi được bằng phà, cổng và lính dịch chuyển, đặt điểm quay về ở thành mới.
+- AI giữ đồ tốt nhất, cất đồ vào kho khi túi đầy, bán đồ thừa, quay Magic POP theo luật đồ bộ cấp 1 rồi chỉ quay vũ khí.
+- AI biết né, lùi và hồi sức khi bị vây; đánh quái khổng lồ khi đủ sức.
+- Xem AI chơi bằng mã xem; AI chơi được bằng khoá điều khiển thay cho mật khẩu.
+- Báo lỗi bằng câu "báo lỗi: ..." với AI; số liệu phiên chơi gửi về để cải thiện AI (tắt được).
