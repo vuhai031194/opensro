@@ -139,13 +139,14 @@ export function stylizePresetFor(
 	if ( !data.world ) return null;
 	const mat = data.material;
 	if ( !mat ) return "architecture";
+	const norm = assetPath ? assetPath.replaceAll( "\\", "/" ) : "";
+	const isFoliagePath = !!norm && FOLIAGE_PATH_RE.test( norm );
 	if (
 		mat.water || mat.sky || mat.lightmap || mat.decal || mat.groundDecal ||
-		mat.deferredParticle || mat.textureStage
+		mat.deferredParticle || (mat.textureStage && !isFoliagePath)
 	) {
 		return null;
 	}
-	const norm = assetPath ? assetPath.replaceAll( "\\", "/" ) : "";
 	if ( mat.terrain ) {
 		return norm && PAVING_TERRAIN_RE.test( norm ) ? "architecture" : "terrain";
 	}
@@ -166,6 +167,9 @@ export function stylizePresetFor(
 		if ( norm && ARCH_PATH_RE.test( norm ) ) return "architecture";
 		return "foliage";
 	}
+	// Retail tree canopies (e.g. tre_maple01_leaf_green, tre_bank_leaf) use
+	// default SRCALPHA/INVSRCALPHA blending with alphaRef=0 and depthWrite=false.
+	if ( mat.blend && norm && FOLIAGE_PATH_RE.test( norm ) ) return "foliage";
 	if ( !state.depthWrite ) return null;
 	if ( norm && SIGNAGE_PATH_RE.test( norm ) ) return "signage";
 	return "architecture";

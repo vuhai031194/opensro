@@ -55,99 +55,162 @@ export function normalizeAssetPath( assetPath: string ): string {
 	return cleaned.startsWith( "/" ) ? cleaned : "/" + cleaned;
 }
 
+// Shared static Vite URLs for seamless M06/M07 terrain tiles so region 0x60a6
+// grass/dirt tile2d variants reuse the exact AD-approved T75 PNGs without
+// duplicating assets. M08 foliage is NEVER aliased (locked 1:1 to UV/alpha).
+const M06_GRASS_URL = new URL( "./muc-mai-overrides/06-grassland-grass__c_grass_hmfld_03.png", import.meta.url ).href;
+const M07_DIRT_URL = new URL( "./muc-mai-overrides/07-grassland-dirt__c_dust_hmfld_03.png", import.meta.url ).href;
+
 // Canonical 8-group (M01-M08) Tier-2 HD override registry aligned with
-// d:\Project\SilkRoad\Logs\v6\raw-textures\manifest.json (T73).
+// d:\Project\SilkRoad\Logs\v6\hd-textures\hd-manifest.json (T75/T78), plus
+// verified seamless grass/dirt tile2d aliases for Grassland region 0x60a6.
 export const MUC_MAI_OVERRIDE_REGISTRY: readonly MucMaiOverrideEntry[] = Object.freeze( [
 	{
 		group: "M01",
 		slotName: "01-jangan-plaza-stone",
 		assetPath: "/assets/images/Map_extracted/tile2d/c_marble_jang_02.texture",
 		preserveAlpha: false,
-		url: null
+		url: new URL( "./muc-mai-overrides/01-jangan-plaza-stone__c_marble_jang_02.png", import.meta.url ).href
 	},
 	{
 		group: "M01",
 		slotName: "01-jangan-plaza-stone",
 		assetPath: "/assets/images/Map_extracted/tile2d/c_marble_jang_09.texture",
 		preserveAlpha: false,
-		url: null
+		url: new URL( "./muc-mai-overrides/01-jangan-plaza-stone__c_marble_jang_09.png", import.meta.url ).href
 	},
 	{
 		group: "M02",
 		slotName: "02-jangan-railing-pillar",
 		assetPath: "/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_jang_pondfen.texture",
 		preserveAlpha: false,
-		url: null
+		url: new URL( "./muc-mai-overrides/02-jangan-railing-pillar__cj_jang_pondfen.png", import.meta.url ).href
 	},
 	{
 		group: "M02",
 		slotName: "02-jangan-railing-pillar",
 		assetPath: "/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_jang_pondfen02.texture",
 		preserveAlpha: true,
-		url: null
+		url: new URL( "./muc-mai-overrides/02-jangan-railing-pillar__cj_jang_pondfen02.png", import.meta.url ).href
 	},
 	{
 		group: "M03",
 		slotName: "03-jangan-dragon-relief",
 		assetPath: "/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_jang_dragon.texture",
 		preserveAlpha: false,
-		url: null
+		url: new URL( "./muc-mai-overrides/03-jangan-dragon-relief__cj_jang_dragon.png", import.meta.url ).href
 	},
 	{
 		group: "M03",
 		slotName: "03-jangan-dragon-relief",
 		assetPath: "/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_jang_gate03.texture",
 		preserveAlpha: true,
-		url: null
+		url: new URL( "./muc-mai-overrides/03-jangan-dragon-relief__cj_jang_gate03.png", import.meta.url ).href
 	},
 	{
 		group: "M04",
 		slotName: "04-jangan-roof-wall",
 		assetPath: "/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_jang_gate01.texture",
 		preserveAlpha: false,
-		url: null
+		url: new URL( "./muc-mai-overrides/04-jangan-roof-wall__cj_jang_gate01.png", import.meta.url ).href
 	},
 	{
 		group: "M04",
 		slotName: "04-jangan-roof-wall",
 		assetPath: "/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_jang_gate02.texture",
 		preserveAlpha: false,
-		url: null
+		url: new URL( "./muc-mai-overrides/04-jangan-roof-wall__cj_jang_gate02.png", import.meta.url ).href
 	},
 	{
 		group: "M05",
 		slotName: "05-jangan-lacquer-wood",
 		assetPath: "/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan_enter/cj_door.texture",
 		preserveAlpha: false,
-		url: null
+		url: new URL( "./muc-mai-overrides/05-jangan-lacquer-wood__cj_door.png", import.meta.url ).href
 	},
 	{
 		group: "M06",
 		slotName: "06-grassland-grass",
 		assetPath: "/assets/images/Map_extracted/tile2d/c_grass_hmfld_03.texture",
 		preserveAlpha: false,
-		url: null
+		url: M06_GRASS_URL
+	},
+	{
+		group: "M06",
+		slotName: "06-grassland-grass",
+		assetPath: "/assets/images/Map_extracted/tile2d/c_grass_fld_03.texture",
+		preserveAlpha: false,
+		url: M06_GRASS_URL
+	},
+	{
+		group: "M06",
+		slotName: "06-grassland-grass",
+		assetPath: "/assets/images/Map_extracted/tile2d/c_grass_fld_08.texture",
+		preserveAlpha: false,
+		url: M06_GRASS_URL
+	},
+	{
+		group: "M06",
+		slotName: "06-grassland-grass",
+		assetPath: "/assets/images/Map_extracted/tile2d/c_grass_hmfld_01.texture",
+		preserveAlpha: false,
+		url: M06_GRASS_URL
+	},
+	{
+		group: "M06",
+		slotName: "06-grassland-grass",
+		assetPath: "/assets/images/Map_extracted/tile2d/c_grass_fld_11.texture",
+		preserveAlpha: false,
+		url: M06_GRASS_URL
+	},
+	{
+		group: "M06",
+		slotName: "06-grassland-grass",
+		assetPath: "/assets/images/Map_extracted/tile2d/c_grass_fld_05.texture",
+		preserveAlpha: false,
+		url: M06_GRASS_URL
 	},
 	{
 		group: "M07",
 		slotName: "07-grassland-dirt",
 		assetPath: "/assets/images/Map_extracted/tile2d/c_dust_hmfld_03.texture",
 		preserveAlpha: false,
-		url: null
+		url: M07_DIRT_URL
+	},
+	{
+		group: "M07",
+		slotName: "07-grassland-dirt",
+		assetPath: "/assets/images/Map_extracted/tile2d/c_grass_fld_04.texture",
+		preserveAlpha: false,
+		url: M07_DIRT_URL
+	},
+	{
+		group: "M07",
+		slotName: "07-grassland-dirt",
+		assetPath: "/assets/images/Map_extracted/tile2d/c_dust_fld_01.texture",
+		preserveAlpha: false,
+		url: M07_DIRT_URL
+	},
+	{
+		group: "M07",
+		slotName: "07-grassland-dirt",
+		assetPath: "/assets/images/Map_extracted/tile2d/c_dust_fld_03.texture",
+		preserveAlpha: false,
+		url: M07_DIRT_URL
 	},
 	{
 		group: "M08",
 		slotName: "08-grassland-foliage",
 		assetPath: "/assets/world/outdoor/object-textures/prim/mtrl/nature/common/tre_maple01_leaf_green.texture",
 		preserveAlpha: true,
-		url: null
+		url: new URL( "./muc-mai-overrides/08-grassland-foliage__tre_maple01_leaf_green.png", import.meta.url ).href
 	},
 	{
 		group: "M08",
 		slotName: "08-grassland-foliage",
 		assetPath: "/assets/world/outdoor/object-textures/prim/mtrl/nature/common/tree/tre_bank_leaf.texture",
 		preserveAlpha: true,
-		url: null
+		url: new URL( "./muc-mai-overrides/08-grassland-foliage__tre_bank_leaf.png", import.meta.url ).href
 	}
 ] );
 
@@ -183,14 +246,15 @@ export function createMucMaiOverrides(
 ) {
 	const byPath = new Map<string, MucMaiOverrideEntry>();
 	const groups = new Set<MucMaiOverrideGroup>();
-	let activeUrls = 0;
+	const uniqueUrls = new Set<string>();
 	for ( const entry of entries ) {
 		const key = normalizeAssetPath( entry.assetPath );
 		if ( !key ) continue;
 		byPath.set( key, entry );
 		groups.add( entry.group );
-		if ( entry.url ) activeUrls++;
+		if ( entry.url ) uniqueUrls.add( entry.url );
 	}
+	const activeUrls = uniqueUrls.size;
 
 	const pending = new Map<string, AbortController>();
 	const failed = new Set<string>();

@@ -12,6 +12,8 @@ shader invariants, frame pass order, pipeline writeMask, and glyph checks
 import "../helpers/native-source-loader.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createStrictGpu, GPU_BUFFER_USAGE, GPU_TEXTURE_USAGE } from "../helpers/strict-gpu.mjs";
 const { createVisualStyle } = await import( "../../src/engine/runtime/renderer/device/visual-style.ts" );
 const {
@@ -317,10 +319,41 @@ test("texture-stylizer v6 upscales 17-256px 2x (<=512px), enforces VRAM cap fall
 	assert.equal( gpu.live(), 0 );
 });
 
-test("Tier-2 HD override registry covers 8 groups (M01-M08), lazy-loads ONLY in Muc Mai with bypassStylizer=true, hot-swaps draws, and retires 100% VRAM across 5 toggles", async () => {
+test("Tier-2 HD override registry covers 8 groups (M01-M08) with 13 unique HD URLs + 0x60a6 M06/M07 aliases, lazy-loads ONLY in Muc Mai with bypassStylizer=true, hot-swaps draws, and retires 100% VRAM across 5 toggles", async () => {
 	const groups = new Set( MUC_MAI_OVERRIDE_REGISTRY.map( e => e.group ) );
-	assert.equal( groups.size, 8, "registry covers all 8 material groups M01-M08" );
-	assert.equal( MUC_MAI_OVERRIDE_REGISTRY.length, 13, "registry maps all 13 canonical manifest paths" );
+	assert.deepEqual( [ ...groups ].sort(), [ "M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08" ] );
+	assert.equal(
+		MUC_MAI_OVERRIDE_REGISTRY.length,
+		21,
+		"registry maps 13 canonical paths + 8 seamless 0x60a6 M06/M07 aliases"
+	);
+	assert.equal(
+		MUC_MAI_OVERRIDE_REGISTRY.filter( e => e.group === "M08" ).length,
+		2,
+		"M08 foliage stays locked 1:1 with zero aliasing"
+	);
+	const liveOverrides = createMucMaiOverrides();
+	assert.equal( liveOverrides.stats().configuredGroups, 8 );
+	assert.equal( liveOverrides.stats().configuredPaths, 21 );
+	assert.equal( liveOverrides.stats().activeUrls, 13, "all 13 unique Tier-2 HD override PNG URLs are active" );
+	assert.equal(
+		liveOverrides.lookup( "/assets/images/Map_extracted/tile2d/c_grass_fld_03.texture" )?.group,
+		"M06"
+	);
+	assert.equal(
+		liveOverrides.lookup( "/assets/images/Map_extracted/tile2d/c_grass_fld_04.texture" )?.group,
+		"M07"
+	);
+	for ( const entry of MUC_MAI_OVERRIDE_REGISTRY ) {
+		assert.ok( entry.url, `${entry.group} ${entry.assetPath} has active static URL` );
+		const pngPath = fileURLToPath( entry.url );
+		assert.ok( fs.existsSync( pngPath ), `${entry.group} PNG exists at ${pngPath}` );
+		const header = fs.readFileSync( pngPath ).subarray( 0, 24 );
+		assert.equal( header.readUInt32BE( 0 ), 0x89504e47, `${entry.group} is a valid PNG` );
+		assert.equal( header.readUInt32BE( 16 ), 512, `${entry.group} width is 512` );
+		assert.equal( header.readUInt32BE( 20 ), 512, `${entry.group} height is 512` );
+	}
+	liveOverrides.dispose();
 
 	const gpu = createStrictGpu();
 	const device = gpu.device;
@@ -534,6 +567,29 @@ test("geometry stylizePresetFor routes all 5 presets accurately, keeps binding 8
 			"/assets/world/outdoor/object-textures/prim/mtrl/nature/common/tre_bank_leaf.texture"
 		),
 		"foliage"
+	);
+	assert.equal(
+		classify(
+			{ blend: true, alphaCutoff: 0, depthWrite: false, textureStage: { colorOp: 4, alphaOp: 4 } },
+			"/assets/world/outdoor/object-textures/prim/mtrl/nature/common/tre_maple01_leaf_green.texture"
+		),
+		"foliage",
+		"alpha-blended tree canopies with ambient materialModifiers (textureStage, alphaRef=0, depthWrite=false) route to foliage & load M08 overrides"
+	);
+	assert.equal(
+		classify(
+			{ blend: true, alphaCutoff: 0, depthWrite: false, textureStage: { colorOp: 4, alphaOp: 4 } },
+			"/assets/world/outdoor/object-textures/prim/mtrl/nature/common/tree/tre_bank_leaf.texture"
+		),
+		"foliage"
+	);
+	assert.equal(
+		classify(
+			{ blend: true, textureStage: { colorOp: 4, alphaOp: 4 } },
+			"/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_portal.texture"
+		),
+		null,
+		"non-foliage textureStage materials remain excluded"
 	);
 	assert.equal( classify( { sharedPose: true, blend: true } ), "foliage" );
 	assert.equal( classify( { alphaCutoff: 0.5 }, "/assets/world/bldg/shop_sign.texture" ), "signage" );
