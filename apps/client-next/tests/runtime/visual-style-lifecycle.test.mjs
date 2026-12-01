@@ -110,7 +110,7 @@ test("Default owns nothing, muc-mai v3 allocates 3-pass MRT targets + optional M
 			Math.abs( writes[0].data[47] - 1.0 ) < 1e-5,
 			"skyWarmPreserve defaults to 1.0 (protects warm Xuan sky)"
 		);
-		assert.ok( Math.abs( writes[0].data[48] - 0.3 ) < 1e-5, "saturationScale defaults to 0.3" );
+		assert.ok( Math.abs( writes[0].data[48] - 0.5 ) < 1e-5, "saturationScale defaults to 0.5" );
 
 		const timedPasses = [];
 		const fakeTiming = {

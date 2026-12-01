@@ -19,7 +19,7 @@ pipelines (ink-wash-shader.ts + pipelines.ts):
   - Pass 3 (visual-style-composite): Unified 4-Source Coherent Ink (Depth Sobel
     + Normal Crease + Character Boundary with NPC mid-taper + Single-Stamp XDoG
     Coherent Valley), Xuan-Ink Neutral Dam Thai grading around saturationScale
-    0.30 (warm Xuan sky protected), subtle pigment pooling, Tam Vien mist,
+    0.50 (warm Xuan sky protected), subtle pigment pooling, Tam Vien mist,
     0-VRAM Xuan paper fibers, and light vignette.
 
 Runs strictly ahead of world labels and UI (HUD Delta-E = 0.00).
@@ -128,7 +128,7 @@ export const MUC_MAI_DEFAULTS: MucMaiConfig = Object.freeze( {
 	mistMax: 0.78,
 	paperGrainAmp: 0.0315,
 	vignetteStrength: 0.075,
-	saturationScale: 0.3,
+	saturationScale: 0.5,
 	skyWarmPreserve: 1.0,
 	sigmaRangeBld: 0.165,
 	sigmaRangeTerr: 0.20,
@@ -1051,9 +1051,9 @@ fn loadNM(coord: vec2i, nmScale: vec2f, nmDims: vec2i) -> vec4f {
 	shaded = mix(shaded, farInkTone, farDesat);
 	shaded = mix(shaded, mistColor, mist);
 
-	// --- Xuan-Ink Neutral Dam Thai Grading around saturationScale = 0.30 (AD v3 section 5.1) ---
+	// --- Xuan-Ink Neutral Dam Thai Grading around saturationScale = 0.50 (AD v3 section 5.1) ---
 	// Interpolates toward the warm Xuan paper <-> cool clear pine-soot ink axis (NOT dead grey),
-	// with role-based saturation tiers (0.85 stone/walls, 1.05 grass/foliage/wood, 1.25 char/focal).
+	// with role-based saturation tiers (0.94 stone/walls, 1.18 grass/foliage/wood/sign, 1.30 char/focal).
 	let sLuma = calcLuma(shaded);
 	let paperNorm = paperCol / max(calcLuma(paperCol), 1e-4);
 	let pineSootNorm = vec3f(0.94, 0.97, 1.03);
@@ -1074,7 +1074,7 @@ fn loadNM(coord: vec2i, nmScale: vec2f, nmDims: vec2i) -> vec4f {
 	} else if (isSignSharp) {
 		roleMult = 1.18;
 	}
-	var effSat = clamp(u.colorGrade.x * roleMult, 0.22, 0.46);
+	var effSat = clamp(u.colorGrade.x * roleMult, 0.22, 0.75);
 	effSat = mix(effSat, 0.80, vfxMask);
 	shaded = mix(xuanInkAxis, shaded, effSat);
 
