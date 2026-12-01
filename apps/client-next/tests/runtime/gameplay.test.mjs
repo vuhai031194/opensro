@@ -983,6 +983,50 @@ test("target grants require matching intent and despawn clears pending selection
 
 /*
 ================
+a follower shows the playing session's target
+
+Port-only (SRO_CHARACTER_KEYS): a viewer or co-operator is shown the grants
+the playing session (an AI) asked for. It takes them as its target, with
+no talk pane, unless it waits on a selection of its own; the playing
+session's release clears it.
+================
+*/
+test("a follower takes the playing session's target grants, not its own pending ones", () => {
+	const monster = Buffer.alloc( 14 );
+	monster[0] = 1;
+	monster.writeUInt32LE( 42, 1 );
+	monster[5] = 1;
+	monster.writeUInt32LE( 900, 6 );
+	monster.writeUInt32LE( 0x2, 10 );
+	const alone = createTargeting( () => {} );
+	alone.receive( 0xb45a, monster );
+	assert.equal( alone.state().target, 0, "a client playing alone takes only grants it asked for" );
+
+	const viewer = createTargeting( () => {} );
+	viewer.follow( true );
+	viewer.receive( 0xb45a, monster );
+	assert.equal( viewer.state().target, 42 );
+	assert.equal( viewer.opensTalkPane(), false, "another session's grant opens no talk pane here" );
+	viewer.receive( 0xb4b3, Uint8Array.of( 1 ) );
+	assert.equal( viewer.state().target, 0, "the playing session's release clears it" );
+
+	const cooperator = createTargeting( () => {} );
+	cooperator.follow( true );
+	cooperator.select( 9, 0, "monster" );
+	cooperator.receive( 0xb45a, monster );
+	assert.equal( cooperator.state().target, 0, "a pending selection of its own keeps its reply" );
+	monster.writeUInt32LE( 9, 1 );
+	cooperator.receive( 0xb45a, monster );
+	assert.equal( cooperator.state().target, 9 );
+
+	viewer.follow( false );
+	monster.writeUInt32LE( 77, 1 );
+	viewer.receive( 0xb45a, monster );
+	assert.equal( viewer.state().target, 0, "after following ends, unasked grants are ignored again" );
+});
+
+/*
+================
 an unanswered target release is a lost answer
 
 B4B3 carries no identity: a release whose answer was lost across the

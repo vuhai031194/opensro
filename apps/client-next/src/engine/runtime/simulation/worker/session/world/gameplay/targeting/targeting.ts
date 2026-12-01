@@ -132,6 +132,9 @@ export function createTargeting(
 	let gateRows: GateRow[] = [];
 	let localSelection = false;
 	let target = 0, pending: Pending | null = null, error: string | null = null;
+	// Port-only (SRO_CHARACTER_KEYS): another session plays this character,
+	// so its grants reach this client unasked (follow).
+	let following = false;
 	/*
 ================
 forgetGrant
@@ -324,7 +327,11 @@ receive
 				!((gate && (p.length === base || rows)) || (p.length === 11 && p[5] === 0) ||
 					(p.length === 14 && p[5] === 1))
 			) throw new Error( "Unsupported target grant" );
-			if ( pending?.kind !== "select" || gid !== pending.gid ) return true;
+			// A follower shows the playing session's target as its own, when it
+			// is not waiting on a request of its own: the viewer sees what the
+			// player (the AI) fights, with its HP, as a hand-played client does.
+			const adopted = following && !pending && gid !== 0;
+			if ( !adopted && (pending?.kind !== "select" || gid !== pending.gid) ) return true;
 			target = gid;
 			localSelection = false;
 			taxRate = gate && fortress ?
@@ -341,10 +348,23 @@ receive
 			gateRows = rows ?? [];
 			// The click-time family can be stale (above); an unspawned
 			// target is judged by the grant's shape instead.
-			talkPane = talkPaneOpens( replied?.kind, gate, p );
+			// The playing session's NPC talk opens no pane here: only a
+			// selection this client asked for does.
+			talkPane = !adopted && talkPaneOpens( replied?.kind, gate, p );
 			pending = null;
 			error = null;
 			return true;
+		},
+		/*
+================
+follow
+
+Port-only (SRO_CHARACTER_KEYS; world/mirror.ts): whether another session
+plays this character, so its selection grants become this client's target.
+================
+		*/
+		follow( on: boolean ) {
+			following = on;
 		},
 		/*
 ================

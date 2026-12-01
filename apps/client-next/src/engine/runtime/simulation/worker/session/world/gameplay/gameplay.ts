@@ -2559,6 +2559,7 @@ for it here. shared: this client sees answers to another's requests.
 		mirrorRole( following: boolean, shared: boolean ) {
 			followingAnother = following;
 			movement.sharing( shared );
+			targeting.follow( following );
 		},
 		// The playing session's newest move command (mirror.ts).
 		moveMark: ( id: number ) => movement.numberAfter( id ),
