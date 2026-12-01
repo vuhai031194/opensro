@@ -246,6 +246,7 @@ export interface VisualStyleStats {
 	readonly totalVramBytes: number;
 	readonly upscaled2xCount: number;
 	readonly fallback1xCount: number;
+	readonly overrideUniqueCount: number;
 	readonly overrideActiveCount: number;
 	readonly overrideBypassCount: number;
 	readonly overrideConfiguredGroups: number;

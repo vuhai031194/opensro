@@ -70,6 +70,7 @@ export interface ImageStyleStats {
 	readonly totalVramBytes: number;
 	readonly upscaled2xCount: number;
 	readonly fallback1xCount: number;
+	readonly overrideUniqueCount: number;
 	readonly overrideActiveCount: number;
 	readonly overrideBypassCount: number;
 	readonly scratchActive: boolean;
@@ -91,9 +92,15 @@ interface ImageEntry {
 	readonly assetPath?: string;
 	stylized?: Map<string, GPUTexture>;
 	overrideTexture?: GPUTexture;
-	overrideBytes?: number;
+	overrideUrl?: string;
 	uses: number;
 	released: boolean;
+}
+
+interface SharedOverrideEntry {
+	readonly texture: GPUTexture;
+	readonly bytes: number;
+	refs: number;
 }
 
 /*
@@ -127,6 +134,8 @@ the partially initialized allocation before propagating to the caller.
 */
 export function createImages( device: ImageDevice ) {
 	const textures = new Map<ImageDraw, ImageEntry>(), retire = device.retire ?? destroyNow;
+	const sharedOverrides = new Map<string, SharedOverrideEntry>();
+	const pendingOverrides = new Map<string, Set<ImageDraw>>();
 	let l2VramBytes = 0;
 	let overrideActiveCount = 0;
 	let overrideBypassCount = 0;
@@ -151,17 +160,25 @@ export function createImages( device: ImageDevice ) {
 	/*
 	================
 	retireEntryOverride
+
+	Drops this image entry's claim on a canonical-URL shared Tier-2 GPUTexture.
+	The GPU texture is retired only once the last referencing image drops it.
 	================
 	*/
 	function retireEntryOverride( entry: ImageEntry ) {
-		if ( entry.overrideTexture ) {
-			retire( entry.overrideTexture );
-			entry.overrideTexture = undefined;
-			if ( entry.overrideBytes ) {
-				l2VramBytes = Math.max( 0, l2VramBytes - entry.overrideBytes );
-				entry.overrideBytes = undefined;
-			}
-			overrideActiveCount = Math.max( 0, overrideActiveCount - 1 );
+		if ( !entry.overrideTexture ) return;
+		const url = entry.overrideUrl;
+		entry.overrideTexture = undefined;
+		entry.overrideUrl = undefined;
+		overrideActiveCount = Math.max( 0, overrideActiveCount - 1 );
+		if ( !url ) return;
+		const shared = sharedOverrides.get( url );
+		if ( !shared ) return;
+		shared.refs--;
+		if ( shared.refs <= 0 ) {
+			retire( shared.texture );
+			l2VramBytes = Math.max( 0, l2VramBytes - shared.bytes );
+			sharedOverrides.delete( url );
 		}
 	}
 
@@ -205,15 +222,57 @@ export function createImages( device: ImageDevice ) {
 
 	/*
 	================
-	uploadOverrideBitmap
+	attachSharedOverride
 
-	Uploads a Tier-2 HD override PNG bitmap directly to rgba8unorm + full mip
-	chain with bypassStylizer = true (zero Pass A / Kuwahara / Interior Ink).
+	Binds an already-uploaded canonical-URL Tier-2 GPUTexture to entry with
+	bypassStylizer = true, dropping any temporary Tier-1 cache for entry.
 	================
 	*/
-	function uploadOverrideBitmap( image: ImageDraw, entry: ImageEntry, bitmap: ImageBitmap ) {
+	function attachSharedOverride(
+		image: ImageDraw,
+		entry: ImageEntry,
+		url: string,
+		shared: SharedOverrideEntry,
+		notifyReady: boolean
+	) {
+		if ( entry.overrideTexture ) return;
+		// Tier-2 bypass invariant: bypassStylizer = true, drop any temporary Tier-1 cache for this entry.
+		retireEntryStylized( entry );
+		entry.overrideTexture = shared.texture;
+		entry.overrideUrl = url;
+		shared.refs++;
+		overrideActiveCount++;
+		overrideBypassCount++;
+		device.stylizer?.noteBypass();
+		if ( notifyReady ) device.onOverrideReady?.( image );
+	}
+
+	/*
+	================
+	uploadSharedOverrideBitmap
+
+	Uploads a Tier-2 HD override PNG bitmap ONCE per canonical URL to
+	rgba8unorm + full mip chain with bypassStylizer = true (zero Pass A /
+	Kuwahara / Interior Ink), then attaches it to all waiting aliased entries.
+	================
+	*/
+	function uploadSharedOverrideBitmap( url: string, bitmap: ImageBitmap ) {
 		try {
-			if ( disposed || textures.get( image ) !== entry || entry.released || entry.overrideTexture ) {
+			const waiters = pendingOverrides.get( url );
+			pendingOverrides.delete( url );
+			if ( disposed || !waiters || waiters.size === 0 ) return;
+			const targets: { image: ImageDraw; entry: ImageEntry; }[] = [];
+			for ( const image of waiters ) {
+				const entry = textures.get( image );
+				if ( !entry || entry.released || entry.overrideTexture ) continue;
+				targets.push( { image, entry } );
+			}
+			if ( targets.length === 0 ) return;
+			const existing = sharedOverrides.get( url );
+			if ( existing ) {
+				for ( const target of targets ) {
+					attachSharedOverride( target.image, target.entry, url, existing, true );
+				}
 				return;
 			}
 			const gpu = device.current();
@@ -222,7 +281,7 @@ export function createImages( device: ImageDevice ) {
 			gpu.pushErrorScope( "validation" );
 			try {
 				const overrideTex = gpu.createTexture( {
-					label: `muc-mai-override-${entry.assetPath ?? "l2"}`,
+					label: `muc-mai-override-${url.split( "/" ).pop() ?? "l2"}`,
 					size: [ w, h, 1 ],
 					mipLevelCount: levels,
 					format: "rgba8unorm",
@@ -240,16 +299,13 @@ export function createImages( device: ImageDevice ) {
 					overrideTex.destroy();
 					throw error;
 				}
-				// Tier-2 bypass invariant: bypassStylizer = true, drop any temporary Tier-1 cache for this entry.
-				retireEntryStylized( entry );
 				const bytes = estimateTextureVramBytes( w, h, 1 );
-				entry.overrideTexture = overrideTex;
-				entry.overrideBytes = bytes;
+				const shared: SharedOverrideEntry = { texture: overrideTex, bytes, refs: 0 };
+				sharedOverrides.set( url, shared );
 				l2VramBytes += bytes;
-				overrideActiveCount++;
-				overrideBypassCount++;
-				device.stylizer?.noteBypass();
-				device.onOverrideReady?.( image );
+				for ( const target of targets ) {
+					attachSharedOverride( target.image, target.entry, url, shared, true );
+				}
 			} finally {
 				gpu.popErrorScope().then( error => {
 					if ( error ) device.fail( error.message );
@@ -266,8 +322,10 @@ export function createImages( device: ImageDevice ) {
 
 	Returns the active Muc Mai v6 texture for image:
 	  - bypassStylizer = true returns the uploaded texture directly (0 passes).
-	  - If a Tier-2 HD override is ready for entry.assetPath, returns it with
-	    0 stylizer passes; otherwise triggers lazy load while serving Tier 1.
+	  - If a Tier-2 HD override is ready for entry.assetPath's canonical URL,
+	    attaches and returns the shared GPUTexture immediately with 0 stylizer
+	    passes; otherwise triggers at most 1 lazy fetch per canonical URL while
+	    serving Tier 1.
 	  - Images <= 16px or without a stylizer return entry.texture unchanged.
 	================
 	*/
@@ -284,9 +342,32 @@ export function createImages( device: ImageDevice ) {
 			return entry.overrideTexture;
 		}
 		if ( device.overrides && entry.assetPath && entry.layers === 1 ) {
-			device.overrides.request( entry.assetPath, bitmap => {
-				uploadOverrideBitmap( image, entry, bitmap );
-			} );
+			const overrideMeta = device.overrides.lookup( entry.assetPath );
+			if ( overrideMeta?.url ) {
+				const url = overrideMeta.url;
+				const shared = sharedOverrides.get( url );
+				if ( shared ) {
+					attachSharedOverride( image, entry, url, shared, false );
+					return shared.texture;
+				}
+				const waiters = pendingOverrides.get( url );
+				if ( waiters ) {
+					waiters.add( image );
+				} else {
+					const nextWaiters = new Set<ImageDraw>( [ image ] );
+					pendingOverrides.set( url, nextWaiters );
+					const started = device.overrides.request(
+						entry.assetPath,
+						bitmap => uploadSharedOverrideBitmap( url, bitmap ),
+						() => {
+							if ( pendingOverrides.get( url ) === nextWaiters ) pendingOverrides.delete( url );
+						}
+					);
+					if ( !started && pendingOverrides.get( url ) === nextWaiters ) {
+						pendingOverrides.delete( url );
+					}
+				}
+			}
 		}
 		if ( !stylizer || entry.width < MIN_STYLIZE_DIM || entry.height < MIN_STYLIZE_DIM ) {
 			return entry.texture;
@@ -338,10 +419,16 @@ export function createImages( device: ImageDevice ) {
 	*/
 	function clearStylized() {
 		device.overrides?.cancelAll();
+		pendingOverrides.clear();
 		for ( const entry of textures.values() ) {
 			retireEntryStylized( entry );
-			retireEntryOverride( entry );
+			entry.overrideTexture = undefined;
+			entry.overrideUrl = undefined;
 		}
+		for ( const shared of sharedOverrides.values() ) {
+			retire( shared.texture );
+		}
+		sharedOverrides.clear();
 		l2VramBytes = 0;
 		overrideActiveCount = 0;
 		device.stylizer?.resetVram();
@@ -354,10 +441,9 @@ export function createImages( device: ImageDevice ) {
 	================
 	*/
 	function stylizedCount() {
-		let count = 0;
+		let count = sharedOverrides.size;
 		for ( const entry of textures.values() ) {
 			count += entry.stylized?.size ?? 0;
-			if ( entry.overrideTexture ) count++;
 		}
 		return count;
 	}
@@ -378,6 +464,7 @@ export function createImages( device: ImageDevice ) {
 			totalVramBytes: l1VramBytes + l2VramBytes,
 			upscaled2xCount: st?.upscaled2xCount ?? 0,
 			fallback1xCount: st?.fallback1xCount ?? 0,
+			overrideUniqueCount: sharedOverrides.size,
 			overrideActiveCount,
 			overrideBypassCount,
 			scratchActive: st?.scratchActive ?? false,
@@ -528,17 +615,20 @@ export function createImages( device: ImageDevice ) {
 			if ( disposed ) return;
 			disposed = true;
 			device.overrides?.dispose();
+			pendingOverrides.clear();
 			for ( const entry of textures.values() ) {
 				entry.texture.destroy();
 				if ( entry.stylized ) {
 					for ( const tex of entry.stylized.values() ) tex.destroy();
 					entry.stylized.clear();
 				}
-				if ( entry.overrideTexture ) {
-					entry.overrideTexture.destroy();
-					entry.overrideTexture = undefined;
-				}
+				entry.overrideTexture = undefined;
+				entry.overrideUrl = undefined;
 			}
+			for ( const shared of sharedOverrides.values() ) {
+				shared.texture.destroy();
+			}
+			sharedOverrides.clear();
 			textures.clear();
 			l2VramBytes = 0;
 			overrideActiveCount = 0;

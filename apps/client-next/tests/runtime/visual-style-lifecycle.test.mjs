@@ -319,13 +319,16 @@ test("texture-stylizer v6 upscales 17-256px 2x (<=512px), enforces VRAM cap fall
 	assert.equal( gpu.live(), 0 );
 });
 
-test("Tier-2 HD override registry covers 8 groups (M01-M08) with 13 unique HD URLs + 0x60a6 M06/M07 aliases, lazy-loads ONLY in Muc Mai with bypassStylizer=true, hot-swaps draws, and retires 100% VRAM across 5 toggles", async () => {
+test("Tier-2 HD override registry covers 11 groups (M01-M11) with 21 unique HD URLs + M01/M06/M07 aliases, deduplicates fetch & GPUTexture per canonical URL, and retires 100% VRAM across 5 toggles", async () => {
 	const groups = new Set( MUC_MAI_OVERRIDE_REGISTRY.map( e => e.group ) );
-	assert.deepEqual( [ ...groups ].sort(), [ "M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08" ] );
+	assert.deepEqual(
+		[ ...groups ].sort(),
+		[ "M01", "M02", "M03", "M04", "M05", "M06", "M07", "M08", "M09", "M10", "M11" ]
+	);
 	assert.equal(
 		MUC_MAI_OVERRIDE_REGISTRY.length,
-		21,
-		"registry maps 13 canonical paths + 8 seamless 0x60a6 M06/M07 aliases"
+		36,
+		"registry maps 21 canonical paths + 8 0x60a6 M06/M07 aliases + 7 Jangan M01 marble aliases"
 	);
 	assert.equal(
 		MUC_MAI_OVERRIDE_REGISTRY.filter( e => e.group === "M08" ).length,
@@ -333,9 +336,9 @@ test("Tier-2 HD override registry covers 8 groups (M01-M08) with 13 unique HD UR
 		"M08 foliage stays locked 1:1 with zero aliasing"
 	);
 	const liveOverrides = createMucMaiOverrides();
-	assert.equal( liveOverrides.stats().configuredGroups, 8 );
-	assert.equal( liveOverrides.stats().configuredPaths, 21 );
-	assert.equal( liveOverrides.stats().activeUrls, 13, "all 13 unique Tier-2 HD override PNG URLs are active" );
+	assert.equal( liveOverrides.stats().configuredGroups, 11 );
+	assert.equal( liveOverrides.stats().configuredPaths, 36 );
+	assert.equal( liveOverrides.stats().activeUrls, 21, "all 21 unique Tier-2 HD override PNG URLs are active" );
 	assert.equal(
 		liveOverrides.lookup( "/assets/images/Map_extracted/tile2d/c_grass_fld_03.texture" )?.group,
 		"M06"
@@ -344,15 +347,64 @@ test("Tier-2 HD override registry covers 8 groups (M01-M08) with 13 unique HD UR
 		liveOverrides.lookup( "/assets/images/Map_extracted/tile2d/c_grass_fld_04.texture" )?.group,
 		"M07"
 	);
+	const marble02Url = liveOverrides.lookup( "/assets/images/Map_extracted/tile2d/c_marble_jang_02.texture" )?.url;
+	const marble09Url = liveOverrides.lookup( "/assets/images/Map_extracted/tile2d/c_marble_jang_09.texture" )?.url;
+	assert.ok( marble02Url && marble09Url && marble02Url !== marble09Url );
+	assert.equal(
+		liveOverrides.lookup( "/assets/images/Map_extracted/tile2d/c_marble_jang_07_1.texture" )?.url,
+		marble09Url,
+		"c_marble_jang_07_1 aliases to c_marble_jang_09"
+	);
+	for ( const suffix of [ "01", "04", "06", "07", "08", "08_1" ] ) {
+		assert.equal(
+			liveOverrides.lookup( `/assets/images/Map_extracted/tile2d/c_marble_jang_${suffix}.texture` )?.url,
+			marble02Url,
+			`c_marble_jang_${suffix} aliases to c_marble_jang_02`
+		);
+	}
+	assert.equal(
+		liveOverrides.lookup( "/assets/images/Map_extracted/tile2d/c_marble_jang_05.texture" ),
+		undefined,
+		"c_marble_jang_05 stays raw (not aliased)"
+	);
+	assert.equal(
+		liveOverrides.lookup( "/assets/images/Map_extracted/tile2d/c_marble_jang_10.texture" ),
+		undefined,
+		"c_marble_jang_10 stays raw (not aliased)"
+	);
+	for (
+		const path of [
+			"/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_jang_gate07.texture",
+			"/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_jang_gate06.texture",
+			"/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan01/cj_jang_gate08.texture",
+			"/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan_enter/cj_stair.texture",
+			"/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan_enter/cj_wall01.texture",
+			"/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan_enter/cj_wall02.texture",
+			"/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan_enter/cj_wall03.texture",
+			"/assets/world/outdoor/object-textures/prim/mtrl/bldg/china/jangan_enter/cj_wall05.texture"
+		]
+	) {
+		assert.ok( liveOverrides.lookup( path )?.url, `Wave 2 ${path} is registered` );
+	}
+	const uniquePngDims = new Map();
 	for ( const entry of MUC_MAI_OVERRIDE_REGISTRY ) {
 		assert.ok( entry.url, `${entry.group} ${entry.assetPath} has active static URL` );
 		const pngPath = fileURLToPath( entry.url );
 		assert.ok( fs.existsSync( pngPath ), `${entry.group} PNG exists at ${pngPath}` );
 		const header = fs.readFileSync( pngPath ).subarray( 0, 24 );
 		assert.equal( header.readUInt32BE( 0 ), 0x89504e47, `${entry.group} is a valid PNG` );
-		assert.equal( header.readUInt32BE( 16 ), 512, `${entry.group} width is 512` );
-		assert.equal( header.readUInt32BE( 20 ), 512, `${entry.group} height is 512` );
+		const w = header.readUInt32BE( 16 );
+		const h = header.readUInt32BE( 20 );
+		assert.ok(
+			(w === 256 || w === 512) && (h === 256 || h === 512) && Math.max( w, h ) === 512,
+			`${entry.group} dimensions ${w}x${h} match HD Wave 1/2 spec`
+		);
+		uniquePngDims.set( entry.url, [ w, h ] );
 	}
+	assert.equal( uniquePngDims.size, 21 );
+	let totalUniqueL2Bytes = 0;
+	for ( const [w, h] of uniquePngDims.values() ) totalUniqueL2Bytes += estimateTextureVramBytes( w, h, 1 );
+	assert.ok( totalUniqueL2Bytes <= 32 * 1024 * 1024, `all 21 unique PNGs VRAM (${totalUniqueL2Bytes} B) <= 32 MB` );
 	liveOverrides.dispose();
 
 	const gpu = createStrictGpu();
@@ -365,15 +417,32 @@ test("Tier-2 HD override registry covers 8 groups (M01-M08) with 13 unique HD UR
 	const mipUploads = [];
 	const closedBitmaps = [];
 
-	const testPath = "/assets/images/Map_extracted/tile2d/c_marble_jang_02.texture";
+	const testPathA = "/assets/images/Map_extracted/tile2d/c_marble_jang_02.texture";
+	const testPathB = "/assets/images/Map_extracted/tile2d/c_marble_jang_04.texture";
+	const testPathC = "/assets/images/Map_extracted/tile2d/c_marble_jang_08.texture";
+	const sharedUrl = "/src/muc-mai-overrides/m01.png";
 	const overrides = createMucMaiOverrides(
 		[
 			{
 				group: "M01",
 				slotName: "01-jangan-plaza-stone",
-				assetPath: testPath,
+				assetPath: testPathA,
 				preserveAlpha: false,
-				url: "/src/muc-mai-overrides/m01.png"
+				url: sharedUrl
+			},
+			{
+				group: "M01",
+				slotName: "01-jangan-plaza-stone",
+				assetPath: testPathB,
+				preserveAlpha: false,
+				url: sharedUrl
+			},
+			{
+				group: "M01",
+				slotName: "01-jangan-plaza-stone",
+				assetPath: testPathC,
+				preserveAlpha: false,
+				url: sharedUrl
 			}
 		],
 		( url, signal ) => {
@@ -437,29 +506,38 @@ test("Tier-2 HD override registry covers 8 groups (M01-M08) with 13 unique HD UR
 		material: { color: [ 1, 1, 1, 1 ], alphaCutoff: 0, blend: false, doubleSided: false, terrain: true }
 	});
 	try {
-		const plazaImg = images.commands.upload(
+		const plazaImgA = images.commands.upload(
 			/** @type {any} */ ({ width: 512, height: 512 }),
 			undefined,
 			true,
-			testPath
+			testPathA
 		);
-		const draw = geometry.commands.upload( baseGeo, plazaImg );
+		const plazaImgB = images.commands.upload(
+			/** @type {any} */ ({ width: 512, height: 512 }),
+			undefined,
+			true,
+			testPathB
+		);
+		const drawA = geometry.commands.upload( baseGeo, plazaImgA );
+		const drawB = geometry.commands.upload( baseGeo, plazaImgB );
 		const baselineLive = gpu.live();
 
 		// Default: 0 fetches, 0 decodes, 0 VRAM.
 		assert.equal( fetchUrls.length, 0, "Default performs zero Tier-2 fetches" );
 		assert.equal( images.styleStats().l1VramBytes, 0 );
 		assert.equal( images.styleStats().l2VramBytes, 0 );
+		assert.equal( images.styleStats().overrideUniqueCount, 0 );
 
-		// Enable Muc Mai: serves Tier-1 immediately while lazy-fetching Tier-2 asynchronously.
+		// Enable Muc Mai: both aliased draws share 1 canonical URL -> strictly 1 fetch started!
 		geometry.sceneBindings( false, false, true );
-		assert.equal( fetchUrls.length, 1, "Muc Mai lazily starts Tier-2 override fetch" );
-		assert.equal( stylizer.stats().stylizedCount, 1, "Tier-1 renders immediately while Tier-2 loads" );
-		const l1Tex = createdBindGroups.at( -1 ).entries.find( e => e.binding === 4 ).resource.texture;
-		assert.notEqual( l1Tex, images.texture( plazaImg ) );
+		assert.equal( fetchUrls.length, 1, "two aliased paths sharing one URL trigger strictly 1 fetch" );
+		assert.equal( stylizer.stats().stylizedCount, 2, "Tier-1 renders immediately while Tier-2 loads" );
+		const l1TexA = createdBindGroups.at( -2 ).entries.find( e => e.binding === 4 ).resource.texture;
+		assert.notEqual( l1TexA, images.texture( plazaImgA ) );
 
-		// Resolve Tier-2 bitmap -> uploads directly with bypassStylizer=true, reclaims L1, hot-swaps draw on beginFrame!
+		// Resolve single Tier-2 bitmap -> uploads ONCE with bypassStylizer=true, reclaims L1, shares 1 GPUTexture!
 		const stylizeCountBefore = stylizer.stats().stylizedCount;
+		mipUploads.length = 0;
 		const fakeBitmap = /** @type {any} */ ({
 			width: 512,
 			height: 512,
@@ -470,38 +548,77 @@ test("Tier-2 HD override registry covers 8 groups (M01-M08) with 13 unique HD UR
 		deferred[0].resolve( fakeBitmap );
 		await new Promise( r => setTimeout( r, 0 ) );
 
+		const expectedSingleBytes = estimateTextureVramBytes( 512, 512, 1 );
 		assert.equal(
 			stylizer.stats().stylizedCount,
 			stylizeCountBefore,
 			"Tier-2 override NEVER re-runs Kuwahara stylizer"
 		);
-		assert.equal( images.styleStats().overrideBypassCount, 1, "overrideBypassCount recorded" );
-		assert.equal( images.styleStats().overrideActiveCount, 1 );
-		assert.equal( images.styleStats().l1VramBytes, 0, "temporary Tier-1 texture retired once Tier-2 replaces it" );
-		assert.ok( images.styleStats().l2VramBytes > 0, "Tier-2 VRAM accounted accurately" );
-		assert.equal( closedBitmaps.length, 1, "decoded ImageBitmap closed after GPU upload" );
-		assert.ok(
-			mipUploads.some( m => m.levels === 10 && m.layers === 1 ),
-			"Tier-2 override generates full mip chain"
+		assert.equal(
+			images.styleStats().overrideUniqueCount,
+			1,
+			"strictly 1 unique GPUTexture allocated for both aliases"
 		);
+		assert.equal(
+			images.styleStats().overrideActiveCount,
+			2,
+			"both aliased image entries bound to shared override"
+		);
+		assert.equal( images.styleStats().overrideBypassCount, 2, "overrideBypassCount recorded per bound entry" );
+		assert.equal(
+			images.styleStats().l1VramBytes,
+			0,
+			"temporary Tier-1 textures retired once Tier-2 replaces them"
+		);
+		assert.equal(
+			images.styleStats().l2VramBytes,
+			expectedSingleBytes,
+			"L2 VRAM counts shared canonical-URL GPUTexture strictly ONCE"
+		);
+		assert.equal( closedBitmaps.length, 1, "decoded ImageBitmap closed after GPU upload" );
+		assert.equal( mipUploads.filter( m => m.levels === 10 && m.layers === 1 ).length, 1, "mips generated once" );
 
 		createdBindGroups.length = 0;
 		geometry.beginFrame();
-		assert.equal( createdBindGroups.length, 1, "beginFrame seamlessly hot-swaps draw onto Tier-2 texture" );
-		const l2Tex = createdBindGroups[0].entries.find( e => e.binding === 4 ).resource.texture;
-		assert.notEqual( l2Tex, l1Tex );
-		assert.notEqual( l2Tex, images.texture( plazaImg ) );
+		assert.equal( createdBindGroups.length, 2, "beginFrame seamlessly hot-swaps both aliased draws" );
+		const l2TexA = createdBindGroups[0].entries.find( e => e.binding === 4 ).resource.texture;
+		const l2TexB = createdBindGroups[1].entries.find( e => e.binding === 4 ).resource.texture;
+		assert.equal( l2TexA, l2TexB, "both aliased draws bind the exact same deduplicated GPUTexture" );
+		assert.notEqual( l2TexA, l1TexA );
+		assert.notEqual( l2TexA, images.texture( plazaImgA ) );
 
-		// Toggle back to Default x5 (including mid-flight cancel): 0 VRAM leak!
+		// Late-arriving 3rd alias hits sharedOverrides immediately: 0 new fetch, 0 new GPUTexture, 0 Tier-1 work.
+		const plazaImgC = images.commands.upload(
+			/** @type {any} */ ({ width: 512, height: 512 }),
+			undefined,
+			true,
+			testPathC
+		);
+		assert.ok( images.leases.stylizedTexture );
+		const lateTexC = images.leases.stylizedTexture( plazaImgC, { preset: "architecture", clamped: false } );
+		assert.equal( lateTexC, l2TexA, "late alias reuses cached shared GPUTexture immediately" );
+		assert.equal( fetchUrls.length, 1, "late alias triggers 0 extra fetches" );
+		assert.equal( images.styleStats().overrideUniqueCount, 1 );
+		assert.equal( images.styleStats().overrideActiveCount, 3 );
+		assert.equal( images.styleStats().l2VramBytes, expectedSingleBytes );
+
+		// Releasing 1 alias keeps shared GPUTexture alive for remaining references.
+		images.commands.release( plazaImgC );
+		assert.equal( images.styleStats().overrideUniqueCount, 1 );
+		assert.equal( images.styleStats().overrideActiveCount, 2 );
+		assert.equal( images.styleStats().l2VramBytes, expectedSingleBytes );
+
+		// Toggle back to Default x5 (including mid-flight cancel): 0 VRAM leak & 0 double-destroy!
 		for ( let c = 0; c < 5; c++ ) {
 			geometry.sceneBindings( false, false, false );
 			images.clearStylized();
 			assert.equal( images.styleStats().l1VramBytes, 0 );
 			assert.equal( images.styleStats().l2VramBytes, 0 );
+			assert.equal( images.styleStats().overrideUniqueCount, 0 );
 			assert.equal( images.styleStats().overrideActiveCount, 0 );
 			assert.equal( gpu.live(), baselineLive, `cycle ${c}: Default retires 100% L1 + L2 VRAM` );
 
-			// Re-enable Muc Mai and cancel mid-flight before bitmap resolves.
+			// Re-enable Muc Mai and cancel mid-flight before bitmap resolves (still 1 fetch for both aliases).
 			geometry.sceneBindings( false, false, true );
 			assert.equal( fetchUrls.length, c + 2 );
 		}
@@ -510,8 +627,10 @@ test("Tier-2 HD override registry covers 8 groups (M01-M08) with 13 unique HD UR
 		assert.equal( fetchUrls.at( -1 ).aborted(), true, "clearStylized aborts pending Tier-2 fetch" );
 		assert.equal( gpu.live(), baselineLive );
 
-		geometry.commands.release( draw );
-		images.commands.release( plazaImg );
+		geometry.commands.release( drawA );
+		geometry.commands.release( drawB );
+		images.commands.release( plazaImgA );
+		images.commands.release( plazaImgB );
 	} finally {
 		geometry.dispose();
 		images.dispose();
