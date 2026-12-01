@@ -273,6 +273,8 @@
     "src/engine/runtime/renderer/device/pipelines.ts": "src/engine/runtime/renderer/device/device.ts",
     "src/engine/runtime/renderer/device/ink-wash-shader.ts": "src/engine/runtime/renderer/device/device.ts",
     "src/engine/runtime/renderer/device/texture-stylizer.ts": "src/engine/runtime/renderer/device/device.ts",
+    "src/engine/runtime/renderer/device/texture-stylizer-shaders.ts": "src/engine/runtime/renderer/device/device.ts",
+    "src/engine/runtime/renderer/device/muc-mai-overrides.ts": "src/engine/runtime/renderer/device/device.ts",
     "src/engine/runtime/renderer/device/images.ts": "src/engine/runtime/renderer/device/device.ts",
     "src/engine/runtime/renderer/device/geometry.ts": "src/engine/runtime/renderer/device/device.ts",
     "src/engine/runtime/renderer/device/geometry-uploads.ts": "src/engine/runtime/renderer/device/device.ts",

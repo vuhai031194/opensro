@@ -1748,7 +1748,7 @@ export function createWorldRenderer(
 					let imageDraw = imageDraws.get( key );
 					if ( paths.length && !imageDraw ) {
 						const frames = paths.map( path => images.get( path )!.source );
-						imageDraw = textures.upload( frames[0]!, frames );
+						imageDraw = textures.upload( frames[0]!, frames, true, paths[0] );
 						imageDraws.set( key, imageDraw );
 					}
 					const stagePath = stageTexture( group, pending );
@@ -1756,7 +1756,7 @@ export function createWorldRenderer(
 					if ( stagePath ) {
 						stageImage = imageDraws.get( stagePath );
 						if ( !stageImage ) {
-							stageImage = textures.upload( images.get( stagePath )!.source );
+							stageImage = textures.upload( images.get( stagePath )!.source, undefined, true, stagePath );
 							imageDraws.set( stagePath, stageImage );
 						}
 					}

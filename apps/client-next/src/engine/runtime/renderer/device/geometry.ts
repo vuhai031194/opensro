@@ -113,33 +113,62 @@ export function geometryPipelineState( mat: Geometry["material"] ): GeometryPipe
 ================
 stylizePresetFor
 
-Classifies a geometry draw for Muc Mai v5 UV-space texture pre-filtering:
-returns "opaque" for solid/terrain/character/building surfaces, "cutout" for
-alpha-tested foliage/hair/cutout ornaments and swaying canopies, or null to
-keep the original texture untouched (water, sky, lightmaps, decals, VFX,
-additive/translucent effects, and non-world portrait/doll previews).
+Classifies a geometry draw into the 5 Muc Mai v6 UV-space presets
+(Art Direction v6 section 2.1):
+  - "terrain": grass, dirt, hill slopes (maxAlpha 0.00-0.08, 0 on grass)
+  - "architecture": plaza stone/marble paving, railings, gates, roofs,
+    walls, wood, golden dragon (maxAlpha 0.38-0.52)
+  - "character": skinned players/NPCs/monsters (maxAlpha 0.28-0.42, skin <=0.10)
+  - "foliage": swaying canopies and alpha-tested foliage (maxAlpha 0.00,
+    alpha-weighted Kuwahara, out.a = center.a preserved)
+  - "signage": shop/calligraphy signs like "Ma" (R=1-2, q=10, maxAlpha 0.18-0.25)
+  - null: untouched (water, sky, lightmaps, decals, VFX, additive/translucent,
+    non-world portrait/doll previews).
 ================
 */
-export function stylizePresetFor( data: Geometry, state: GeometryPipelineState ): StylizePreset | null {
+const PAVING_TERRAIN_RE = /(?:^|\/)[^/]*(?:marble|stone|brick|pave|plaza|cobble|flagstone|tile_s)/i;
+const FOLIAGE_PATH_RE = /(?:\/nature\/|leaf|leaves|foliage|tree|bush|branch|ivy|flower|fern|reed|weed|grs_)/i;
+const SIGNAGE_PATH_RE = /(?:sign|board|banner|flag|emblem|billboard|shop_sign|horse_sign)/i;
+const ARCH_PATH_RE = /(?:\/bldg\/|pondfen|gate|dragon|roof|wall|pillar|door|window|lantern|rail)/i;
+
+export function stylizePresetFor(
+	data: Geometry,
+	state: GeometryPipelineState,
+	assetPath?: string
+): StylizePreset | null {
 	if ( !data.world ) return null;
 	const mat = data.material;
-	if ( !mat ) return "opaque";
+	if ( !mat ) return "architecture";
 	if (
 		mat.water || mat.sky || mat.lightmap || mat.decal || mat.groundDecal ||
 		mat.deferredParticle || mat.textureStage
 	) {
 		return null;
 	}
-	if ( mat.terrain ) return "opaque";
+	const norm = assetPath ? assetPath.replaceAll( "\\", "/" ) : "";
+	if ( mat.terrain ) {
+		return norm && PAVING_TERRAIN_RE.test( norm ) ? "architecture" : "terrain";
+	}
 	if (
 		mat.blendPair &&
 		(mat.blendPair.source !== DEFAULT_BLEND.source || mat.blendPair.destination !== DEFAULT_BLEND.destination)
 	) {
 		return null;
 	}
-	if ( mat.alphaCutoff > 0 || (mat.sharedPose && mat.blend) ) return "cutout";
+	if ( data.bones && !mat.sharedPose ) {
+		if ( !state.depthWrite ) return null;
+		return "character";
+	}
+	if ( mat.sharedPose && (mat.blend || mat.alphaCutoff > 0) ) return "foliage";
+	if ( mat.alphaCutoff > 0 ) {
+		if ( norm && SIGNAGE_PATH_RE.test( norm ) ) return "signage";
+		if ( norm && FOLIAGE_PATH_RE.test( norm ) ) return "foliage";
+		if ( norm && ARCH_PATH_RE.test( norm ) ) return "architecture";
+		return "foliage";
+	}
 	if ( !state.depthWrite ) return null;
-	return "opaque";
+	if ( norm && SIGNAGE_PATH_RE.test( norm ) ) return "signage";
+	return "architecture";
 }
 
 /*
@@ -489,12 +518,13 @@ export function createGeometryResources(
 		bones = defaultBones,
 		environmentImage?: ImageDraw,
 		capture = false,
-		stylizePreset: StylizePreset | null = null
+		stylizePreset: StylizePreset | null = null,
+		cutoutAlpha = false
 	) => {
 		const cascade = shadowEnabled ? ensureSunShadow().cascadeView() : shadowDummyView;
 		const albedoTexture = image ?
 			(stylizePreset && images.stylizedTexture ?
-				images.stylizedTexture( image, { preset: stylizePreset, clamped: clampedSampling } ) :
+				images.stylizedTexture( image, { preset: stylizePreset, clamped: clampedSampling, cutoutAlpha } ) :
 				images.texture( image )) :
 			white;
 		return current().createBindGroup( {
@@ -534,6 +564,7 @@ export function createGeometryResources(
 	const metadata = new Map<GeometryDraw, {
 		water: boolean;
 		stylizePreset: StylizePreset | null;
+		cutoutAlpha: boolean;
 		state: GeometryPipelineState;
 		uniform: Binding;
 		material: Binding;
@@ -584,6 +615,7 @@ export function createGeometryResources(
 		// The draw handle itself, which this owner updates in place.
 		selection: DeviceDraw;
 	}>();
+	const pendingOverrideRebinds = new Set<ImageDraw>();
 	let shadows: ReturnType<typeof createCharacterShadows> | undefined;
 	// The experimental sun cascade: created on first use (the renderer
 	// prepares it once the stage is on), borrowing each caster's buffers
@@ -633,7 +665,8 @@ export function createGeometryResources(
 					meta.bones,
 					meta.environmentImage,
 					false,
-					inkWashScene ? meta.stylizePreset : null
+					inkWashScene ? meta.stylizePreset : null,
+					meta.cutoutAlpha
 				)
 			);
 		}
@@ -679,7 +712,8 @@ export function createGeometryResources(
 						meta.bones,
 						meta.environmentImage,
 						false,
-						inkWash ? meta.stylizePreset : null
+						inkWash ? meta.stylizePreset : null,
+						meta.cutoutAlpha
 					)
 				}
 			};
@@ -754,7 +788,8 @@ export function createGeometryResources(
 							meta.bones,
 							meta.environmentImage,
 							false,
-							inkWashScene ? meta.stylizePreset : null
+							inkWashScene ? meta.stylizePreset : null,
+							meta.cutoutAlpha
 						)
 					);
 				}
@@ -783,7 +818,8 @@ export function createGeometryResources(
 						meta.bones,
 						meta.environmentImage,
 						true,
-						inkWashScene ? meta.stylizePreset : null
+						inkWashScene ? meta.stylizePreset : null,
+						meta.cutoutAlpha
 					);
 					cached = {
 						source: draw.binding,
@@ -1153,7 +1189,8 @@ export function createGeometryResources(
 								meta.bones,
 								meta.environmentImage,
 								false,
-								inkWashScene ? meta.stylizePreset : null
+								inkWashScene ? meta.stylizePreset : null,
+								meta.cutoutAlpha
 							),
 							capacity
 						);
@@ -1550,7 +1587,9 @@ export function createGeometryResources(
 						dynamicSlice( dynamicMaterialSlabs.allocate( materialData.byteLength ), materialData ) :
 						slice( materialSlabs.allocate( materialData.byteLength ), materialData );
 				const state = geometryPipelineState( mat ),
-					stylizePreset = stylizePresetFor( data, state ),
+					assetPath = image ? images.assetPath?.( image ) : undefined,
+					stylizePreset = stylizePresetFor( data, state, assetPath ),
+					cutoutAlpha = !!(mat && (mat.alphaCutoff > 0 || (mat.sharedPose && mat.blend))),
 					selected = pipelines(
 						state,
 						{ sceneFloat: floatScene, msaa: msaaScene, inkWash: inkWashScene, inkWashMrt: inkWashScene },
@@ -1569,7 +1608,8 @@ export function createGeometryResources(
 					boneBuffer,
 					environmentImage,
 					false,
-					inkWashScene ? stylizePreset : null
+					inkWashScene ? stylizePreset : null,
+					cutoutAlpha
 				);
 				const draw = new DeviceDraw(
 					{
@@ -1602,6 +1642,7 @@ export function createGeometryResources(
 				metadata.set( draw, {
 					water: !!mat?.water,
 					stylizePreset,
+					cutoutAlpha,
 					state,
 					uniform,
 					material: material.binding,
@@ -1710,6 +1751,43 @@ export function createGeometryResources(
 		beginFrame() {
 			uploads.beginFrame();
 			particles?.beginFrame();
+			if ( pendingOverrideRebinds.size > 0 ) {
+				if ( inkWashScene ) {
+					for ( const [draw, meta] of metadata ) {
+						if ( !meta.image || !meta.stylizePreset || !pendingOverrideRebinds.has( meta.image ) ) continue;
+						DeviceDraw.rebind(
+							meta.selection,
+							geometryBinding(
+								meta.uniform,
+								meta.instances,
+								meta.material,
+								meta.rowStates,
+								draw.pipeline,
+								meta.clampedSampling,
+								meta.image,
+								meta.skin,
+								meta.bones,
+								meta.environmentImage,
+								false,
+								meta.stylizePreset,
+								meta.cutoutAlpha
+							)
+						);
+					}
+				}
+				pendingOverrideRebinds.clear();
+			}
+		},
+		/*
+		================
+		queueOverrideRebind
+
+		Schedules draws bound to image to rebind cleanly to its loaded Tier-2
+		override texture at the start of the next frame (zero mid-frame hitch).
+		================
+		*/
+		queueOverrideRebind( image: ImageDraw ) {
+			if ( inkWashScene ) pendingOverrideRebinds.add( image );
 		},
 		/*
 		================
@@ -1794,7 +1872,8 @@ export function createGeometryResources(
 						meta.bones,
 						meta.environmentImage,
 						false,
-						inkWashScene ? meta.stylizePreset : null
+						inkWashScene ? meta.stylizePreset : null,
+						meta.cutoutAlpha
 					)
 				);
 			}
@@ -1833,6 +1912,7 @@ export function createGeometryResources(
 			floatScene = sceneFloat;
 			msaaScene = sceneMsaa;
 			inkWashScene = sceneInkWash;
+			if ( !sceneInkWash ) pendingOverrideRebinds.clear();
 			waterReflection.reformat( sceneFloat ? "rgba16float" : format, sceneMsaa ? MSAA_SAMPLE_COUNT : 1 );
 			if ( sceneInkWash ) images.beginStylizeBatch?.();
 			try {
@@ -1857,7 +1937,8 @@ export function createGeometryResources(
 							meta.bones,
 							meta.environmentImage,
 							false,
-							sceneInkWash ? meta.stylizePreset : null
+							sceneInkWash ? meta.stylizePreset : null,
+							meta.cutoutAlpha
 						)
 					);
 				}
@@ -1940,6 +2021,7 @@ export function createGeometryResources(
 			ownedInstances.clear();
 			geometryBuffers.clear();
 			metadata.clear();
+			pendingOverrideRebinds.clear();
 			worldUniform.destroy();
 			white.destroy();
 			shadowDummy.destroy();

@@ -168,7 +168,7 @@ export function createRenderer(
 	const syncVisualStyleMode = ( nextStyle: import("@/engine/foundation/rendering/video-options").VisualStyle ) => {
 		if ( nextStyle === appliedVisualStyle ) return;
 		appliedVisualStyle = nextStyle;
-		device.visualStyleMode( nextStyle );
+		device.visualStyleMode?.( nextStyle );
 		if ( draw ) {
 			device.images()?.release( draw );
 			draw = null;
@@ -606,12 +606,25 @@ export function createRenderer(
 			source = image;
 		},
 		adapterFacts: () => device.adapterFacts(),
-		gpuTiming: () => ({
-			enabled: diagnostics.gpuTiming === true,
-			...(device.gpuTiming() ??
-				{ supported: false, skipped: 0, failed: 0, attempted: 0, completed: 0, omittedPasses: 0, samples: [] })
-		}),
+		gpuTiming: () => {
+			const styleStats = device.visualStyleStats?.() ?? null;
+			return {
+				enabled: diagnostics.gpuTiming === true,
+				...(device.gpuTiming() ??
+					{
+						supported: false,
+						skipped: 0,
+						failed: 0,
+						attempted: 0,
+						completed: 0,
+						omittedPasses: 0,
+						samples: []
+					}),
+				...(styleStats ? { visualStyle: styleStats } : {})
+			};
+		},
 		gpuWork: () => device.gpuWork(),
+		visualStyleStats: () => device.visualStyleStats?.() ?? null,
 		// A failure with attempts left is a device still starting: the runtime
 		// ends the session on "failed", and the simulation is fine (#2337).
 		phase: () =>
@@ -668,7 +681,7 @@ export function createRenderer(
 					followFeatures( device );
 					device.textureOptions( video.records[video.active][8] === 1, video.records[video.active][9]! );
 					device.experimentalVideo( experimental );
-					device.visualStyleMode( appliedVisualStyle );
+					device.visualStyleMode?.( appliedVisualStyle );
 					for ( const id of uiTextures.keys() ) dirtyUi.add( id );
 				}
 				if ( device.phase() === "failed" && !(device.recoverable() && deviceRecovery.pending()) ) {

@@ -13,6 +13,14 @@ released it and no draw binds it any more, so an owner may drop an image
 while a resident draw still names it: a draw's bind group can be rebuilt
 at any time (texture settings, water reflection) and must find its texture.
 
+Muc Mai v6 Tier-1/Tier-2 integration:
+  - Tier 1: UV-space GPU pre-filter via texture-stylizer.ts (2x sharp
+    upscale <= 96 MB hard cap + Structural Interior Ink, 5 presets).
+  - Tier 2: Lazy HD Stylized Texture Override via muc-mai-overrides.ts
+    (0 fetches / 0 VRAM in Default; bypassStylizer = true upload + mips
+    with zero Kuwahara re-filtering; seamless hot-swap when decoded;
+    100% retirement on clearStylized()).
+
 ===========================================================================
 */
 import type { ImageCommands, ImageDraw } from "@/engine/runtime/renderer/internal/gpu-contract";
@@ -24,7 +32,13 @@ import {
 	validateNativeTexture
 } from "@/engine/foundation/assets/native-texture";
 import { destroyNow, type Retire } from "./retirement";
-import type { createTextureStylizer, TextureStylizeOptions } from "./texture-stylizer";
+import {
+	type createTextureStylizer,
+	estimateTextureVramBytes,
+	STYLIZED_VRAM_CAP_BYTES,
+	type TextureStylizeOptions
+} from "./texture-stylizer";
+import type { createMucMaiOverrides, MucMaiOverrideStats } from "./muc-mai-overrides";
 
 const BLOCK_SIDE = 4;
 const CHANNELS = 4;
@@ -40,11 +54,26 @@ counted claim held for as long as a draw binds it.
 */
 export interface ImageLeases {
 	readonly texture: ( image: ImageDraw ) => GPUTexture;
+	readonly assetPath?: ( image: ImageDraw ) => string | undefined;
 	readonly stylizedTexture?: ( image: ImageDraw, options: TextureStylizeOptions ) => GPUTexture;
 	readonly beginStylizeBatch?: () => void;
 	readonly endStylizeBatch?: () => void;
 	readonly acquire: ( image: ImageDraw ) => void;
 	readonly drop: ( image: ImageDraw ) => void;
+}
+
+export interface ImageStyleStats {
+	readonly stylizedCount: number;
+	readonly l1VramBytes: number;
+	readonly l1VramCapBytes: number;
+	readonly l2VramBytes: number;
+	readonly totalVramBytes: number;
+	readonly upscaled2xCount: number;
+	readonly fallback1xCount: number;
+	readonly overrideActiveCount: number;
+	readonly overrideBypassCount: number;
+	readonly scratchActive: boolean;
+	readonly overrides: MucMaiOverrideStats | null;
 }
 
 /*
@@ -59,7 +88,10 @@ interface ImageEntry {
 	readonly width: number;
 	readonly height: number;
 	readonly layers: number;
+	readonly assetPath?: string;
 	stylized?: Map<string, GPUTexture>;
+	overrideTexture?: GPUTexture;
+	overrideBytes?: number;
 	uses: number;
 	released: boolean;
 }
@@ -81,6 +113,8 @@ interface ImageDevice {
 	readonly sampler: GPUSampler;
 	readonly generateMips: ( texture: GPUTexture, levels: number, layers: number ) => void;
 	readonly stylizer?: ReturnType<typeof createTextureStylizer>;
+	readonly overrides?: ReturnType<typeof createMucMaiOverrides>;
+	readonly onOverrideReady?: ( image: ImageDraw ) => void;
 }
 
 /*
@@ -93,6 +127,44 @@ the partially initialized allocation before propagating to the caller.
 */
 export function createImages( device: ImageDevice ) {
 	const textures = new Map<ImageDraw, ImageEntry>(), retire = device.retire ?? destroyNow;
+	let l2VramBytes = 0;
+	let overrideActiveCount = 0;
+	let overrideBypassCount = 0;
+	let disposed = false;
+
+	/*
+	================
+	retireEntryStylized
+	================
+	*/
+	function retireEntryStylized( entry: ImageEntry ) {
+		if ( entry.stylized ) {
+			for ( const tex of entry.stylized.values() ) {
+				device.stylizer?.releaseTextureBytes( tex );
+				retire( tex );
+			}
+			entry.stylized.clear();
+			entry.stylized = undefined;
+		}
+	}
+
+	/*
+	================
+	retireEntryOverride
+	================
+	*/
+	function retireEntryOverride( entry: ImageEntry ) {
+		if ( entry.overrideTexture ) {
+			retire( entry.overrideTexture );
+			entry.overrideTexture = undefined;
+			if ( entry.overrideBytes ) {
+				l2VramBytes = Math.max( 0, l2VramBytes - entry.overrideBytes );
+				entry.overrideBytes = undefined;
+			}
+			overrideActiveCount = Math.max( 0, overrideActiveCount - 1 );
+		}
+	}
+
 	/*
 	================
 	retireUnused
@@ -103,12 +175,11 @@ export function createImages( device: ImageDevice ) {
 	function retireUnused( draw: ImageDraw, entry: ImageEntry ) {
 		if ( !entry.released || entry.uses > 0 ) return;
 		retire( entry.texture );
-		if ( entry.stylized ) {
-			for ( const tex of entry.stylized.values() ) retire( tex );
-			entry.stylized.clear();
-		}
+		retireEntryStylized( entry );
+		retireEntryOverride( entry );
 		textures.delete( draw );
 	}
+
 	/*
 	================
 	texture
@@ -122,23 +193,105 @@ export function createImages( device: ImageDevice ) {
 		if ( !entry ) throw Error( "Stale image handle" );
 		return entry.texture;
 	}
+
+	/*
+	================
+	assetPath
+	================
+	*/
+	function assetPath( image: ImageDraw ): string | undefined {
+		return textures.get( image )?.assetPath;
+	}
+
+	/*
+	================
+	uploadOverrideBitmap
+
+	Uploads a Tier-2 HD override PNG bitmap directly to rgba8unorm + full mip
+	chain with bypassStylizer = true (zero Pass A / Kuwahara / Interior Ink).
+	================
+	*/
+	function uploadOverrideBitmap( image: ImageDraw, entry: ImageEntry, bitmap: ImageBitmap ) {
+		try {
+			if ( disposed || textures.get( image ) !== entry || entry.released || entry.overrideTexture ) {
+				return;
+			}
+			const gpu = device.current();
+			const w = bitmap.width, h = bitmap.height;
+			const levels = 1 + Math.floor( Math.log2( Math.max( w, h ) ) );
+			gpu.pushErrorScope( "validation" );
+			try {
+				const overrideTex = gpu.createTexture( {
+					label: `muc-mai-override-${entry.assetPath ?? "l2"}`,
+					size: [ w, h, 1 ],
+					mipLevelCount: levels,
+					format: "rgba8unorm",
+					usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST |
+						GPUTextureUsage.RENDER_ATTACHMENT
+				} );
+				try {
+					gpu.queue.copyExternalImageToTexture(
+						{ source: bitmap },
+						{ texture: overrideTex, origin: [ 0, 0, 0 ] },
+						[ w, h ]
+					);
+					if ( levels > 1 ) device.generateMips( overrideTex, levels, 1 );
+				} catch ( error ) {
+					overrideTex.destroy();
+					throw error;
+				}
+				// Tier-2 bypass invariant: bypassStylizer = true, drop any temporary Tier-1 cache for this entry.
+				retireEntryStylized( entry );
+				const bytes = estimateTextureVramBytes( w, h, 1 );
+				entry.overrideTexture = overrideTex;
+				entry.overrideBytes = bytes;
+				l2VramBytes += bytes;
+				overrideActiveCount++;
+				overrideBypassCount++;
+				device.stylizer?.noteBypass();
+				device.onOverrideReady?.( image );
+			} finally {
+				gpu.popErrorScope().then( error => {
+					if ( error ) device.fail( error.message );
+				} ).catch( device.fail );
+			}
+		} finally {
+			bitmap.close?.();
+		}
+	}
+
 	/*
 	================
 	stylizedTexture
 
-	Returns the cached UV-space stylized texture for Muc Mai v5, building it
-	lazily on first use. Images <= 16px or without a stylizer return the
-	original texture unchanged with zero allocation.
+	Returns the active Muc Mai v6 texture for image:
+	  - bypassStylizer = true returns the uploaded texture directly (0 passes).
+	  - If a Tier-2 HD override is ready for entry.assetPath, returns it with
+	    0 stylizer passes; otherwise triggers lazy load while serving Tier 1.
+	  - Images <= 16px or without a stylizer return entry.texture unchanged.
 	================
 	*/
 	function stylizedTexture( image: ImageDraw, options: TextureStylizeOptions ) {
 		const entry = textures.get( image );
 		if ( !entry ) throw Error( "Stale image handle" );
 		const stylizer = device.stylizer;
+		if ( options.bypassStylizer ) {
+			overrideBypassCount++;
+			stylizer?.noteBypass();
+			return entry.texture;
+		}
+		if ( entry.overrideTexture ) {
+			return entry.overrideTexture;
+		}
+		if ( device.overrides && entry.assetPath && entry.layers === 1 ) {
+			device.overrides.request( entry.assetPath, bitmap => {
+				uploadOverrideBitmap( image, entry, bitmap );
+			} );
+		}
 		if ( !stylizer || entry.width < MIN_STYLIZE_DIM || entry.height < MIN_STYLIZE_DIM ) {
 			return entry.texture;
 		}
-		const key = `${options.preset}|${options.clamped ? "c" : "r"}`;
+		const key = `${options.preset}|${options.clamped ? "c" : "r"}|${options.cutoutAlpha ? "a" : "o"}`;
 		const cached = entry.stylized?.get( key );
 		if ( cached ) return cached;
 		const created = stylizer.stylize(
@@ -147,13 +300,16 @@ export function createImages( device: ImageDevice ) {
 			entry.height,
 			entry.layers,
 			options.preset,
-			options.clamped
+			options.clamped,
+			!!options.cutoutAlpha,
+			false
 		);
 		if ( created === entry.texture ) return entry.texture;
 		entry.stylized ??= new Map();
 		entry.stylized.set( key, created );
 		return created;
 	}
+
 	/*
 	================
 	beginStylizeBatch
@@ -162,6 +318,7 @@ export function createImages( device: ImageDevice ) {
 	function beginStylizeBatch() {
 		device.stylizer?.beginBatch();
 	}
+
 	/*
 	================
 	endStylizeBatch
@@ -170,22 +327,27 @@ export function createImages( device: ImageDevice ) {
 	function endStylizeBatch() {
 		device.stylizer?.endBatch();
 	}
+
 	/*
 	================
 	clearStylized
 
-	Retires every cached stylized texture and scratch buffer immediately when
-	returning to Default visual mode so 100% of Muc Mai texture VRAM is freed.
+	Retires 100% of Tier-1 stylized textures, Tier-2 override textures, pending
+	override fetches, and scratch VRAM when returning to Default mode.
 	================
 	*/
 	function clearStylized() {
+		device.overrides?.cancelAll();
 		for ( const entry of textures.values() ) {
-			if ( !entry.stylized ) continue;
-			for ( const tex of entry.stylized.values() ) retire( tex );
-			entry.stylized = undefined;
+			retireEntryStylized( entry );
+			retireEntryOverride( entry );
 		}
+		l2VramBytes = 0;
+		overrideActiveCount = 0;
+		device.stylizer?.resetVram();
 		device.stylizer?.releaseScratch();
 	}
+
 	/*
 	================
 	stylizedCount
@@ -193,31 +355,47 @@ export function createImages( device: ImageDevice ) {
 	*/
 	function stylizedCount() {
 		let count = 0;
-		for ( const entry of textures.values() ) count += entry.stylized?.size ?? 0;
+		for ( const entry of textures.values() ) {
+			count += entry.stylized?.size ?? 0;
+			if ( entry.overrideTexture ) count++;
+		}
 		return count;
 	}
+
+	/*
+	================
+	styleStats
+	================
+	*/
+	function styleStats(): ImageStyleStats {
+		const st = device.stylizer?.stats();
+		const l1VramBytes = st?.vramBytes ?? 0;
+		return {
+			stylizedCount: stylizedCount(),
+			l1VramBytes,
+			l1VramCapBytes: st?.vramCapBytes ?? STYLIZED_VRAM_CAP_BYTES,
+			l2VramBytes,
+			totalVramBytes: l1VramBytes + l2VramBytes,
+			upscaled2xCount: st?.upscaled2xCount ?? 0,
+			fallback1xCount: st?.fallback1xCount ?? 0,
+			overrideActiveCount,
+			overrideBypassCount,
+			scratchActive: st?.scratchActive ?? false,
+			overrides: device.overrides?.stats() ?? null
+		};
+	}
+
 	const leases: ImageLeases = Object.freeze( {
 		texture,
+		assetPath,
 		stylizedTexture,
 		beginStylizeBatch,
 		endStylizeBatch,
-		/*
-		================
-		acquire
-
-		A draw may bind only an image its owner still holds.
-		================
-		*/
 		acquire( image: ImageDraw ) {
 			const entry = textures.get( image );
 			if ( !entry || entry.released ) throw Error( "Stale image handle" );
 			entry.uses++;
 		},
-		/*
-		================
-		drop
-		================
-		*/
 		drop( image: ImageDraw ) {
 			const entry = textures.get( image );
 			if ( !entry || entry.uses === 0 ) throw Error( "Unbalanced image lease" );
@@ -225,16 +403,14 @@ export function createImages( device: ImageDevice ) {
 			retireUnused( image, entry );
 		}
 	} );
-	const commands: ImageCommands = Object.freeze( {
-		/*
-		================
-		upload
 
-		Validate every layer before allocation, including native mip extents.
-		Small native mips copy a complete block into the physical padded extent.
-		================
-		*/
-		upload( image: WorldTexture, frames: readonly WorldTexture[] = [ image ], mipmaps = true ): ImageDraw {
+	const commands: ImageCommands = Object.freeze( {
+		upload(
+			image: WorldTexture,
+			frames: readonly WorldTexture[] = [ image ],
+			mipmaps = true,
+			path?: string
+		): ImageDraw {
 			const gpu = device.current();
 			const native = "kind" in image ? image : null;
 			if (
@@ -254,9 +430,6 @@ export function createImages( device: ImageDevice ) {
 			}
 			const blockBytes = native ? nativeTextureBlockBytes( native.format ) : 0,
 				feature = native ? nativeTextureFeature( native.format ) : null;
-			// WebGPU requires block-aligned base dimensions. Tiny authored textures
-			// therefore use the same fallback as adapters without the format's
-			// feature (only BC has one: decodeNativeSurface).
 			const decompress = !!blockBytes && (!gpu.features.has( feature! ) ||
 				image.width % BLOCK_SIDE !== 0 || image.height % BLOCK_SIDE !== 0);
 			const levels = native ? native.levels.length : mipmaps ?
@@ -319,6 +492,7 @@ export function createImages( device: ImageDevice ) {
 						width: image.width,
 						height: image.height,
 						layers: frames.length,
+						...(path ? { assetPath: path } : {}),
 						uses: 0,
 						released: false
 					} );
@@ -333,14 +507,6 @@ export function createImages( device: ImageDevice ) {
 				} ).catch( device.fail );
 			}
 		},
-		/*
-		================
-		release
-
-		The owner's release. Releasing a stale or already released handle is
-		harmless; the allocation is destroyed once, after its last binding draw.
-		================
-		*/
 		release( draw: ImageDraw ) {
 			const entry = textures.get( draw );
 			if ( !entry || entry.released ) return;
@@ -348,6 +514,7 @@ export function createImages( device: ImageDevice ) {
 			retireUnused( draw, entry );
 		}
 	} );
+
 	return {
 		commands,
 		texture,
@@ -356,23 +523,25 @@ export function createImages( device: ImageDevice ) {
 		endStylizeBatch,
 		clearStylized,
 		stylizedCount,
-		/*
-		================
-		dispose
-
-		Release every allocation in this device generation, including images
-		whose higher-level owners are retaining CPU sources for restoration.
-		================
-		*/
+		styleStats,
 		dispose() {
+			if ( disposed ) return;
+			disposed = true;
+			device.overrides?.dispose();
 			for ( const entry of textures.values() ) {
 				entry.texture.destroy();
 				if ( entry.stylized ) {
 					for ( const tex of entry.stylized.values() ) tex.destroy();
 					entry.stylized.clear();
 				}
+				if ( entry.overrideTexture ) {
+					entry.overrideTexture.destroy();
+					entry.overrideTexture = undefined;
+				}
 			}
 			textures.clear();
+			l2VramBytes = 0;
+			overrideActiveCount = 0;
 			device.stylizer?.dispose();
 		}
 	};

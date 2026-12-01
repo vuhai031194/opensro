@@ -1,7 +1,7 @@
 /*
 ===========================================================================
 
-ink-wash-shader.ts - WGSL sources for the "Muc Mai v5" visual style
+ink-wash-shader.ts - WGSL sources for the "Muc Mai v6" visual style
 
 Port-only, not native. Pure shader-text builders (zero WebGPU API calls, so
 Default compiles none of these modules). Owned by device/device.ts alongside
@@ -10,9 +10,10 @@ pipelines.ts and consumed lazily only when Visual is set to "muc-mai":
   - inkWashSkyShaderSource: Xuan Paper Sky + 2-layer sepia Vien Son distant
     mountains synchronized across Day / Sunset / Night / Dungeon
   - inkWashGeometrySource: clean 1-tap textureSample on UV-space stylized
-    textures (zero v4/v4.1 high-pass/relief or multi-tap hacks), Soft
-    Painterly Lighting (wrap diffuse 0.20-0.35, warm shadow lift, specular
-    <= 0.35), and clean MRT normalMat (octViewNormal.rg, matId 0..6, detailHint).
+    textures (zero v4/v4.1 high-pass/relief or multi-tap hacks), 3-Band Soft
+    Watercolor Ramp + Warm Rim #F4E6C9 + Satin Specular <= 0.32, World-Space
+    Watercolor Brushwork on Terrain (12 deg XZ + triplanar slope blend, 0
+    shimmer), and clean MRT normalMat (octViewNormal.rg, matId 0..6, detailHint).
 
 ===========================================================================
 */
@@ -324,6 +325,21 @@ fn iwSoftShoulder(c: vec3f) -> vec3f {
 	return min(c, vec3f(0.92)) + (over / (vec3f(1.0) + over * 4.5)) * 0.45;
 }
 
+// Section 2.4.C: 3-Band Soft Watercolor Ramp (Lit Paper Wash >0.62, Midtone 0.26..0.62, Warm Shadow <0.26).
+// Smoothstep transitions (+/-0.11 char/bld, +/-0.16 terrain/foliage) prevent hard cel-shading banding.
+fn iwWatercolorRamp(ndotlSoft: f32, edgeWidth: f32) -> vec4f {
+	let tMid = smoothstep(0.26 - edgeWidth, 0.26 + edgeWidth, ndotlSoft);
+	let tLit = smoothstep(0.62 - edgeWidth, 0.62 + edgeWidth, ndotlSoft);
+	let val = mix(mix(0.71, 0.91, tMid), 1.06, tLit);
+	let tint = mix(
+		mix(vec3f(0.99, 0.97, 0.94), vec3f(1.0, 1.0, 1.0), tMid),
+		vec3f(1.02, 1.00, 0.96),
+		tLit
+	);
+	let bandCurve = mix(mix(0.08, 0.52, tMid), 1.00, tLit);
+	return vec4f(tint * val, bandCurve);
+}
+
 struct Out {@location(11) worldY:f32,@location(12) mirrorPosition:vec4f,@builtin(position) position:vec4f,@location(0) uv:vec2f,@location(1) normal:vec3f,@location(2) color:vec4f,@location(3) maskUV:vec2f,@location(4) viewZ:f32,@location(5) objectLighting:vec3f,@location(6) @interpolate(flat) opacity:f32,@location(7) worldXZ:vec2f,@location(8) @interpolate(flat) materialTint:vec3f,@location(9) sphereUV:vec2f,@location(10) equipmentUV:vec2f,@location(14) multiUV:vec2f${
 			rowStates ? ",@location(13) @interpolate(flat) equipmentColor:vec3f" : ""
 		}}
@@ -452,17 +468,19 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
    occlusion = ambientOcclusionFactor(input.position.xy);
   }
   let rawLm = clamp(light.rgb + env.shadow.rgb, vec3f(0.0), vec3f(1.0)) * sunShade * occlusion;
+  let sepiaShadowTint = mix(vec3f(0.93, 0.87, 0.79), vec3f(1.0), sunShade * occlusion);
   // Softly lift deep 2005 lightmap shadows with warm Xuan tone so grass hills stay clean luminous watercolor
   // and dark-armored characters separate clearly in grayscale (P4 & G4).
-  let warmFloor = vec3f(0.76, 0.74, 0.68) * dayScale;
-  var softLm = mix(rawLm, max(rawLm, warmFloor), 0.62 * dayScale) + shadowLift * 0.65;
+  let warmFloor = vec3f(0.84, 0.82, 0.76) * dayScale;
+  var softLm = mix(rawLm, max(rawLm, warmFloor), 0.72 * dayScale) * sepiaShadowTint + shadowLift * 0.65;
   softLm = clamp(softLm, vec3f(0.10), vec3f(1.0));
   let farRelax = smoothstep(70.0, 145.0, zMeters);
   softLm = mix(softLm, vec3f(1.0), farRelax * 0.70);
   return ShadeResult(vec4f(softLm, 1.0), vec4f(octN, MAT_TERRAIN, 0.0));
  }
 
- // Terrain base & splat layers: exact 1-tap sample on UV-space stylized terrain texture.
+ // Terrain base & splat layers: exact 1-tap sample on UV-space stylized terrain texture
+ // + Section 2.4.C 3-Band Watercolor Ramp + Section 2.5 World-Space Watercolor Brushwork.
  if(isTerrain){
   let baseTex = textureSample(albedo, textureSampler, input.uv, layerIdx);
   let cellDelta = floor(input.worldXZ / 320.0) - env.terrainBand.xy;
@@ -476,10 +494,50 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
    let nLen = length(input.normal);
    let worldN = select(vec3f(0.0, 1.0, 0.0), input.normal / nLen, nLen > 1e-5);
    let octN = iwOctEncode(iwViewNormal(worldN));
-   // Soft wrap diffuse (wrap = 0.20 for Terrain, section 3.1) without pre-mist double-wash.
-   let ndotlSoft = clamp((dot(worldN, lightDirection()) + 0.20) / 1.20, 0.0, 1.0);
-   var terrainRgb = baseTex.rgb * material.color.rgb * mix(0.92, 1.12, ndotlSoft);
-   terrainRgb += shadowLift * (1.0 - ndotlSoft * 0.65) * 0.70;
+   // 3-Band Soft Watercolor Ramp (Terrain edgeWidth = +/-0.16, warm paper lift, zero pre-mist double-wash).
+   let ndotlSoft = clamp((dot(worldN, lightDirection()) + 0.22) / 1.22, 0.0, 1.0);
+   let ramp = iwWatercolorRamp(ndotlSoft, 0.16);
+   var terrainRgb = baseTex.rgb * material.color.rgb * mix(vec3f(1.0), ramp.rgb * 1.05, 0.72);
+   terrainRgb += shadowLift * (1.0 - ndotlSoft * 0.65) * 0.72;
+   // Luminous watercolor Xuan lift on sunlit grass meadows so figure-ground separation stays >= 18%.
+   let grassAiry = smoothstep(0.04, 0.18, baseTex.g - baseTex.b) * dayScale * (1.0 - smoothstep(0.60, 0.84, iwLuma(terrainRgb)));
+   terrainRgb = mix(terrainRgb, terrainRgb * vec3f(1.08, 1.10, 1.05) + vec3f(0.075, 0.082, 0.064), grassAiry * 0.58);
+
+   // Section 2.5: World-Space Watercolor Brushwork (100% world meters -> 0 camera shimmer).
+   let wMetersXZ = input.worldXZ * 0.1;
+   let wMetersY = input.worldY * 0.1;
+   // Rotate XZ by 12 degrees to break axis-aligned grid feel.
+   let rotXZ = vec2f(
+    wMetersXZ.x * 0.978148 - wMetersXZ.y * 0.207912,
+    wMetersXZ.x * 0.207912 + wMetersXZ.y * 0.978148
+   );
+   // Gentle triplanar blend on steep slopes (worldN.y < 0.65).
+   let slopeT = 1.0 - smoothstep(0.35, 0.65, worldN.y);
+   let sideProj = vec2f(rotXZ.x * 0.7071 + rotXZ.y * 0.7071, wMetersY * 1.35);
+   let brushCoord = mix(rotXZ, sideProj, slopeT * 0.55);
+
+   let b1 = iwNoise2(brushCoord * vec2f(0.055, 0.24));
+   let b2 = iwNoise2(brushCoord * vec2f(0.16, 0.58) + vec2f(7.3, 3.1));
+   let brush = smoothstep(0.18, 0.82, b1 * 0.65 + b2 * 0.35) - 0.5;
+
+   let brushDistFade = 1.0 - smoothstep(55.0, 125.0, zMeters);
+   let tMax = max(baseTex.r, max(baseTex.g, baseTex.b));
+   let tMin = min(baseTex.r, min(baseTex.g, baseTex.b));
+   let tSat = select(0.0, (tMax - tMin) / tMax, tMax > 1e-4);
+   let stoneGuard = mix(0.35, 1.0, smoothstep(0.10, 0.18, tSat));
+   let bEff = brush * brushDistFade * stoneGuard;
+
+   // Value modulation +/-8.5% (hard cap <= +/-9.5%) + warm Xuan / cool sage wash (<= 4%).
+   let valMul = clamp(1.0 + bEff * 0.19, 0.905, 1.095);
+   let warmTint = vec3f(1.04, 1.03, 0.96);
+   let coolTint = vec3f(0.96, 1.00, 0.97);
+   let tempTint = mix(
+    mix(vec3f(1.0), coolTint, clamp(-bEff * 2.0, 0.0, 1.0)),
+    warmTint,
+    clamp(bEff * 2.0, 0.0, 1.0)
+   );
+   terrainRgb *= valMul * tempTint;
+
    terrainRgb = iwSoftShoulder(terrainRgb);
    if(waterPass.plane.w > 0.5){
     let waterMist = clamp(smoothstep(26.0, 90.0, zMeters) * 0.19 + smoothstep(90.0, 290.0, zMeters) * 0.46, 0.0, 0.65);
@@ -524,10 +582,10 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
   let cMax = max(c.r, max(c.g, c.b));
   let cMin = min(c.r, min(c.g, c.b));
   let sat = select(0.0, (cMax - cMin) / cMax, cMax > 1e-4);
-  let isSwayLeaf = isSwayingWorld && c.g > c.b * 1.08 && c.r <= c.g * 1.65 && sat > 0.12 && iwLuma(c) > 0.22;
-  let isGreenLeaf = !isSwayingWorld && c.g > c.r * 1.02 && c.g > c.b * 1.12 && c.g > 0.18 && sat > 0.18;
-  let isAutumnLeaf = !isSwayingWorld && c.r > c.b * 1.42 && c.g > c.b * 1.25 &&
-   c.r >= c.g * 0.85 && c.r <= c.g * 1.48 && c.r > 0.44 && c.g > 0.30 && sat > 0.34;
+  let isSwayLeaf = isSwayingWorld && c.g > c.b * 1.04 && c.r <= c.g * 1.80 && sat > 0.08 && iwLuma(c) > 0.10;
+  let isGreenLeaf = !isSwayingWorld && c.g > c.r * 1.01 && c.g > c.b * 1.10 && c.g > 0.12 && sat > 0.14;
+  let isAutumnLeaf = !isSwayingWorld && c.r > c.b * 1.32 && c.g > c.b * 1.18 &&
+   c.r >= c.g * 0.82 && c.r <= c.g * 1.55 && c.r > 0.28 && c.g > 0.20 && sat > 0.22;
   isFoliage = isSwayLeaf || isGreenLeaf || isAutumnLeaf;
   isSignOrCutoutBld = !isFoliage && !isSwayingWorld;
  }
@@ -542,18 +600,22 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
   occlusion = ambientOcclusionFactor(input.position.xy);
  }
 
- // Soft Painterly Lighting (section 3.1): wrap diffuse 0.28 (char/bld), 0.35 (foliage) + warm shadow lift.
+ // Section 2.4.C: 3-Band Soft Watercolor Ramp + warm shadow lift + sepia shadow tint.
  let wrap = select(0.28, 0.35, isFoliage);
  let L = lightDirection();
  let ndotlSoft = clamp((dot(worldN, L) + wrap) / (1.0 + wrap), 0.0, 1.0);
+ let ramp = iwWatercolorRamp(ndotlSoft, select(0.11, 0.16, isFoliage));
+ let bandDiffuse = mix(ndotlSoft, ramp.w, 0.74);
  let diffuseFactor = select(material.color.rgb, input.materialTint, material.policy.w > 0.5);
  let ambientFactor = select(material.ambient.rgb, input.materialTint, material.policy.w > 0.5);
  let invStage = 1.0 / max(material.options.w, 1.0);
  let hemiFill = (worldN.y * 0.5 + 0.5) * 0.055 * dayScale * invStage;
- let liftTerm = shadowLift * (1.0 - ndotlSoft * 0.58) * invStage;
- let directTerm = diffuseFactor * env.diffuse.rgb * ndotlSoft * sunShade;
+ let liftTerm = shadowLift * (1.0 - bandDiffuse * 0.58) * invStage;
+ let sepiaShadowTint = mix(vec3f(0.93, 0.87, 0.79), vec3f(1.0), sunShade * occlusion);
+ let directTerm = diffuseFactor * env.diffuse.rgb * bandDiffuse * sunShade;
  let ambientTerm = env.ambient.rgb * ambientFactor * material.lighting.x * occlusion;
- let surfaceLight = clamp(directTerm + ambientTerm + liftTerm + vec3f(hemiFill) + input.objectLighting, vec3f(0.0), vec3f(1.25));
+ let bandTint = ramp.rgb / max(mix(0.71, 1.06, bandDiffuse), 0.5);
+ let surfaceLight = clamp((directTerm + ambientTerm) * sepiaShadowTint * mix(vec3f(1.0), bandTint, 0.65 * dayScale) + liftTerm + vec3f(hemiFill) + input.objectLighting, vec3f(0.0), vec3f(1.25));
 
  // Native alpha-test & fade discard (exact parity with pipelines.ts).
  var color = vec4f(tex.rgb, select(tex.a, 1.0, material.policy.z > 0.5)) * material.color * input.color;
@@ -601,12 +663,14 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
   let waterShading = clamp(env.water.rgb, vec3f(0.0), vec3f(1.0));
   lit = select(tex.rgb * input.color.rgb * waterShading, waterColor, waterPass.plane.z > 0.5 && waterPass.plane.w < 0.5);
  } else if(!isVfx){
-  // Object lightmap (buildings/railings/gates): preserve architectural lighting while lifting dark 2005 mud pockets.
+  // Object lightmap (buildings/railings/gates): preserve architectural lighting while lifting dark 2005 mud pockets
+  // and applying subtle 3-band watercolor tonal separation.
   if(material.stagePolicy.z > 0.5){
    let baseCol = select(clamp(tex.rgb, vec3f(0.0), vec3f(1.0)), color.rgb, material.stage.x > 0.0);
    let rawOl = objectLightmap * 2.0;
    let warmOlFloor = vec3f(0.68, 0.66, 0.60) * dayScale;
-   let softOl = mix(rawOl, max(rawOl, warmOlFloor), 0.62 * dayScale) + shadowLift * 0.65;
+   let softOl = (mix(rawOl, max(rawOl, warmOlFloor), 0.62 * dayScale) * sepiaShadowTint + shadowLift * 0.65)
+    * mix(vec3f(1.0), ramp.rgb * 1.06, 0.36 * dayScale);
    lit = iwSoftShoulder(baseCol * softOl);
   }
   if(material.multiTex.x > 0.5){
@@ -614,13 +678,19 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
    let weight = select(second.a, material.multiTex.z, u32(material.multiTex.y) == 14u);
    lit = second.rgb * weight + lit * (1.0 - weight);
   }
-  // Soft lacquer satin specular (<= 0.35 of native specular to avoid 2005 plastic hotspots).
+  // Soft lacquer satin specular (<= 0.32 of native specular to avoid 2005 plastic hotspots).
   if(environmentAdd){
    lit = clamp(lit + reflected * 0.30, vec3f(0.0), vec3f(1.0));
   } else if(material.reflection.x > 0.5 && env.reflection.w > 0.5 && input.opacity == 1.0){
    let stage0 = clamp(reflected * env.reflection.rgb, vec3f(0.0), vec3f(1.0));
    lit = clamp(lit + tex.a * stage0 * 0.32, vec3f(0.0), vec3f(1.0));
   }
+  // Section 2.4.C: Warm Rim Light (#F4E6C9) separating character/building silhouettes cleanly.
+  let rimFresnel = pow(1.0 - clamp(viewN.z, 0.0, 1.0), 3.0);
+  let rimGate = smoothstep(0.12, 0.72, ndotlSoft) * dayScale;
+  let rimStrength = select(select(0.10, 0.04, isFoliage), 0.19, isCharacter);
+  let warmRim = vec3f(0.957, 0.902, 0.788) * (rimFresnel * rimGate * rimStrength);
+  lit = clamp(lit + warmRim, vec3f(0.0), vec3f(1.0));
   // Keep truly emissive unlit spell/glow cores on MAT_VFX so they never get dark ink outlines.
   if(material.options.y > 0.5 && !isFoliage && !isSignOrCutoutBld){
    let cMax = max(lit.r, max(lit.g, lit.b));

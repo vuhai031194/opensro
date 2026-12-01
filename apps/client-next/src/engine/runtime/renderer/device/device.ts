@@ -31,6 +31,7 @@ import { createUiResources } from "./ui";
 import { bitmapPixels } from "@/engine/foundation/rendering/pick-alpha";
 import { createPipelines, sceneStageKey, type SceneSurface } from "./pipelines";
 import { createImages } from "./images";
+import { createMucMaiOverrides } from "./muc-mai-overrides";
 import { createTextureStylizer } from "./texture-stylizer";
 import { createGeometryResources } from "./geometry";
 import { ENVIRONMENT_STAGES_OFFSET, ENVIRONMENT_UNIFORM_BYTES, frameStages, packStages } from "./environment-block";
@@ -478,6 +479,7 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 				retirement.retire,
 				() => work.noteSubmit()
 			);
+			const mucMaiOverrides = createMucMaiOverrides();
 			images = createImages( {
 				retire: retirement.retire,
 				current,
@@ -487,6 +489,8 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 				pipeline: () => pipelines.image( { sceneFloat: hdrOn, msaa: msaaOn, inkWashMrt: inkWashOn } ),
 				sampler: pipelines.sampler,
 				stylizer: textureStylizer,
+				overrides: mucMaiOverrides,
+				onOverrideReady: image => geometry?.queueOverrideRebind( image ),
 
 				/*
 				================
@@ -999,6 +1003,26 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		================
 		*/
 		gpuWork: () => work.read(),
+		visualStyleStats: () => {
+			const s = images?.styleStats();
+			if ( !s ) return null;
+			return {
+				active: inkWashOn,
+				stylizedCount: s.stylizedCount,
+				l1VramBytes: s.l1VramBytes,
+				l1VramCapBytes: s.l1VramCapBytes,
+				l2VramBytes: s.l2VramBytes,
+				totalVramBytes: s.totalVramBytes,
+				upscaled2xCount: s.upscaled2xCount,
+				fallback1xCount: s.fallback1xCount,
+				overrideActiveCount: s.overrideActiveCount,
+				overrideBypassCount: s.overrideBypassCount,
+				overrideConfiguredGroups: s.overrides?.configuredGroups ?? 0,
+				overrideConfiguredPaths: s.overrides?.configuredPaths ?? 0,
+				overridePendingCount: s.overrides?.pendingCount ?? 0,
+				scratchActive: s.scratchActive
+			};
+		},
 		textureFeatures: () => textureFeatures,
 		/*
 		================

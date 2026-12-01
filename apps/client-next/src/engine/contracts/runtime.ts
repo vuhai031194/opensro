@@ -227,6 +227,31 @@ export interface GpuTimingStats {
 		readonly frameId?: number;
 		readonly passes: readonly { readonly name: string; readonly ms: number; }[];
 	}[];
+	/** Port-only Muc Mai v6 texture stylizer & Tier-2 override telemetry. */
+	readonly visualStyle?: VisualStyleStats;
+}
+/*
+================
+VisualStyleStats
+
+Port-only telemetry for Muc Mai v6 Tier-1 stylized VRAM and Tier-2 HD overrides.
+================
+*/
+export interface VisualStyleStats {
+	readonly active: boolean;
+	readonly stylizedCount: number;
+	readonly l1VramBytes: number;
+	readonly l1VramCapBytes: number;
+	readonly l2VramBytes: number;
+	readonly totalVramBytes: number;
+	readonly upscaled2xCount: number;
+	readonly fallback1xCount: number;
+	readonly overrideActiveCount: number;
+	readonly overrideBypassCount: number;
+	readonly overrideConfiguredGroups: number;
+	readonly overrideConfiguredPaths: number;
+	readonly overridePendingCount: number;
+	readonly scratchActive: boolean;
 }
 /*
 ================
@@ -357,6 +382,8 @@ export interface Renderer extends Disposable {
 	gpuTiming(): GpuTimingStats & { readonly enabled: boolean; };
 	/** The device owner's queue-work totals so far (gpu-work counters, #4392). */
 	gpuWork(): import("@/engine/foundation/rendering/gpu-work").GpuWorkTotals;
+	/** Port-only Muc Mai v6 texture stylizer & Tier-2 override telemetry. */
+	visualStyleStats?(): VisualStyleStats | null;
 	/** The current device's adapter facts for bug reports, null before one. */
 	adapterFacts(): import("@/engine/foundation/rendering/gpu-facts").GpuFacts | null;
 	videoOptions( value: import("@/engine/foundation/rendering/video-options").VideoOptions ): void;
