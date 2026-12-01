@@ -17,9 +17,10 @@ sibling pipelines (ink-wash-shader.ts + pipelines.ts):
          Character 1.00, Building 0.85, Terrain 0.40, Foliage <= 0.08,
          Sky/Water/VFX 0.00, attenuated by mist).
       2. Tone Control (blackFloor 0.038 sepia, whiteCeiling 0.97 Xuan,
-         satMul 1.00 to avoid double-grading UV-space pigments).
-      3. Tam Vien Atmospheric Mist (smooth 75m -> clear 105m+ -> max 0.78 at
-         260m, synchronized across Day / Sunset / Night / Dungeon).
+         world saturationScale 0.60 applied before mist/ink so Xuan sky/mist
+         and sepia ink stay warm).
+      3. Tam Vien Atmospheric Mist (smooth 26m -> 90m -> max 0.65 at 290m,
+         synchronized across Day #F2ECE0 / Sunset / Night / Dungeon).
       4. Ultra-fine 0-VRAM procedural Xuan Paper Fibers (<= 0.018, default
          0.012, luma-weighted mix(0.35, 1.0, luma)).
 
@@ -69,7 +70,7 @@ export const MUC_MAI_DEFAULTS: MucMaiConfig = Object.freeze( {
 	inkColor: [ 0.1333, 0.1059, 0.0863 ] as const, // Sepia #221B16
 	blackFloor: 0.038,
 	whiteCeiling: 0.97,
-	saturationScale: 1.0,
+	saturationScale: 0.6,
 	depthEdgeLow: 0.022,
 	depthEdgeHigh: 0.105,
 	normalEdgeLow: 0.13,
@@ -84,10 +85,10 @@ export const MUC_MAI_DEFAULTS: MucMaiConfig = Object.freeze( {
 	edgeFadeEnd: 110.0,
 	brushPressureMin: 0.85,
 	brushPressureMax: 1.15,
-	mistStart: 75.0,
-	mistMid: 105.0,
-	mistEnd: 260.0,
-	mistMax: 0.78,
+	mistStart: 26.0,
+	mistMid: 90.0,
+	mistEnd: 290.0,
+	mistMax: 0.65,
 	paperGrainAmp: 0.012 // <= 0.018
 } );
 
@@ -102,12 +103,12 @@ const MUC_MAI_COMPOSITE_WGSL = `
 struct MucMaiUniforms {
 	cameraParams: vec4f,      // nearM, farM, invW, invH
 	inkAndFloor: vec4f,       // inkColor.rgb (#221B16), blackFloor (0.038)
-	toneParams: vec4f,        // whiteCeiling (0.97), saturationScale (1.0), paperGrainAmp (0.012), maxInkAlpha
+	toneParams: vec4f,        // whiteCeiling (0.97), saturationScale (0.60), paperGrainAmp (0.012), maxInkAlpha
 	edgeThresholds: vec4f,    // depthEdgeLow, depthEdgeHigh, normalEdgeLow, normalEdgeHigh
 	matWeights: vec4f,        // charW (1.0), bldW (0.85), terrW (0.40), folW (0.06)
 	fadeAndNormal: vec4f,     // edgeFadeStart (45m), edgeFadeEnd (110m), normalEdgeWeight (0.85), unused
 	brushParams: vec4f,       // brushPressureMin (0.85), brushPressureMax (1.15), dayFactor, duskFactor
-	mistParams: vec4f,        // mistStart (75m), mistMid (105m), mistEnd (260m), mistMax (0.78)
+	mistParams: vec4f,        // mistStart (26m), mistMid (90m), mistEnd (290m), mistMax (0.65)
 	mistColorAndPad: vec4f,   // mistColor.rgb, dungeonFactor
 };
 
@@ -175,7 +176,7 @@ fn loadLogDepth(coord: vec2i, depthScale: vec2f, depthDims: vec2i) -> f32 {
 	let sc = vec2i(vec2f(coord) * depthScale);
 	let c = clamp(sc, vec2i(0, 0), depthDims - vec2i(1, 1));
 	let raw = textureLoad(sourceDepth, c, 0);
-	if (raw >= 0.9999) {
+	if (raw >= 0.999999) {
 		return SKY_LOG_DEPTH;
 	}
 	let zM = linearDepthMeters(raw);
@@ -193,12 +194,6 @@ fn loadNM(coord: vec2i, nmScale: vec2f, nmDims: vec2i) -> vec4f {
 
 fn applyToneAndPaper(colIn: vec3f, px: vec2f) -> vec3f {
 	var col = colIn;
-	// Preserve UV-space harmonized lacquer saturation (satMul = 1.00 by default).
-	let satMul = u.toneParams.y;
-	if (abs(satMul - 1.0) > 1e-4) {
-		let l = calcLuma(col);
-		col = mix(vec3f(l), col, satMul);
-	}
 	// Tone Control: warm sepia blackFloor (0.038) and warm Xuan whiteCeiling (0.97).
 	let blackFloor = u.inkAndFloor.w;
 	let whiteCeil = u.toneParams.x;
@@ -232,12 +227,14 @@ fn applyToneAndPaper(colIn: vec3f, px: vec2f) -> vec3f {
 	let matClass = decodeMatClass(nmMC.b);
 	let detailHint = nmMC.a;
 
-	// Fast early-out for Sky (matClass == 0): zero outline/mist cost, only tone + ultra-fine Xuan fiber.
-	if (dMC > 11.5 || matClass == 0) {
+	// Fast early-out for Sky ONLY (matClass == 0): zero outline/mist/desaturation cost.
+	// Far terrain/geometry whose depth approaches camera far plane keeps matClass != 0
+	// so it still receives saturation 0.60 and full Tam Vien horizon mist.
+	if (matClass == 0) {
 		return vec4f(applyToneAndPaper(baseColor, px), 1.0);
 	}
 
-	let zMeters = exp2(dMC);
+	let zMeters = select(exp2(dMC), u.cameraParams.y, dMC > 11.5);
 	let isTerrain = matClass == 1;
 	let isBuilding = matClass == 2;
 	let isFoliage = matClass == 3;
@@ -245,15 +242,17 @@ fn applyToneAndPaper(colIn: vec3f, px: vec2f) -> vec3f {
 	let isWater = matClass == 5;
 	let isVfx = matClass == 6;
 
-	// --- 3. Tam Vien Atmospheric Mist (smooth 75m -> clear 105m+ -> max 0.78 at 260m) ---
+	// --- 3. Tam Vien Atmospheric Mist (2-tier smooth 26m -> 90m -> max 0.65 at 290m) ---
 	let mistStart = u.mistParams.x;
 	let mistMid = u.mistParams.y;
 	let mistEnd = u.mistParams.z;
 	let mistMax = u.mistParams.w;
-	let tNear = smoothstep(mistStart, mistMid + 20.0, zMeters) * 0.24;
-	let tFar = smoothstep(mistMid, mistEnd, zMeters) * (mistMax - 0.24);
-	let heightClear = mix(1.0, 0.86, smoothstep(0.55, 0.12, v.uv.y));
-	let mistFactor = clamp((tNear + tFar) * heightClear, 0.0, mistMax);
+	let outdoorDay = u.brushParams.z * (1.0 - u.mistColorAndPad.w);
+	let nearStrength = mix(0.11, 0.19, outdoorDay);
+	let tNear = smoothstep(mistStart, mistMid, zMeters) * nearStrength;
+	let tFar = smoothstep(mistMid, mistEnd, zMeters) * (mistMax - nearStrength);
+	let horizonBand = mix(0.90, 1.00, smoothstep(0.75, 0.34, v.uv.y) * smoothstep(0.05, 0.26, v.uv.y));
+	let mistFactor = clamp((tNear + tFar) * horizonBand, 0.0, mistMax);
 
 	// --- 1. Geometric Ink Outline (Sepia #221B16) ---
 	var inkAlpha = 0.0;
@@ -383,8 +382,16 @@ fn applyToneAndPaper(colIn: vec3f, px: vec2f) -> vec3f {
 		);
 	}
 
+	// Apply world saturation scale (0.60) BEFORE mist and sepia ink so Xuan mist & #221B16 ink stay warm.
+	let satMul = u.toneParams.y;
+	var worldColor = baseColor;
+	if (abs(satMul - 1.0) > 1e-4) {
+		let l = calcLuma(worldColor);
+		worldColor = clamp(mix(vec3f(l), worldColor, satMul), vec3f(0.0), vec3f(1.0));
+	}
+
 	// Composite Tam Vien mist first, then geometric sepia ink (already attenuated by 1 - mistFactor).
-	var shaded = mix(baseColor, u.mistColorAndPad.rgb, mistFactor);
+	var shaded = mix(worldColor, u.mistColorAndPad.rgb, mistFactor);
 	shaded = mix(shaded, u.inkAndFloor.rgb, inkAlpha);
 
 	// Tone Control + 0-VRAM ultra-fine Xuan Paper Fibers.
@@ -437,7 +444,7 @@ function packMucMaiUniforms(
 		b: readonly [number, number, number],
 		t: number
 	): [number, number, number] => [ a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t ];
-	const dayMist: readonly [number, number, number] = [ 0.925, 0.902, 0.843 ]; // #ECE6D7
+	const dayMist: readonly [number, number, number] = [ 0.949, 0.925, 0.878 ]; // #F2ECE0
 	const sunsetMist: readonly [number, number, number] = [ 0.902, 0.796, 0.659 ]; // #E6CBA8
 	const nightMist: readonly [number, number, number] = [ 0.176, 0.208, 0.259 ]; // #2D3542
 	const dungeonMist: readonly [number, number, number] = [ 0.180, 0.157, 0.137 ]; // #2E2823

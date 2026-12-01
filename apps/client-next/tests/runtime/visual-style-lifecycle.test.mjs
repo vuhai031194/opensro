@@ -117,9 +117,13 @@ test("Default owns nothing, muc-mai v5 allocates 1-pass MRT targets + optional M
 		assert.ok( Math.abs( writes[0].data[1] - 350.0 ) < 1e-4, "far converted to metres (350 m)" );
 		assert.ok( Math.abs( writes[0].data[7] - 0.038 ) < 1e-5, "blackFloor defaults to 0.038" );
 		assert.ok( Math.abs( writes[0].data[8] - 0.97 ) < 1e-5, "whiteCeiling defaults to 0.97" );
-		assert.ok( Math.abs( writes[0].data[9] - 1.0 ) < 1e-5, "saturationScale defaults to 1.00" );
+		assert.ok( Math.abs( writes[0].data[9] - 0.6 ) < 1e-5, "saturationScale defaults to 0.60" );
 		assert.ok( writes[0].data[10] <= 0.018 + 1e-6, "paperGrainAmp <= 0.018" );
 		assert.ok( writes[0].data[19] <= 0.08 + 1e-6, "foliageInkWeight <= 0.08" );
+		assert.ok( Math.abs( writes[0].data[28] - 26.0 ) < 1e-4, "mistStart defaults to 26.0 m" );
+		assert.ok( Math.abs( writes[0].data[29] - 90.0 ) < 1e-4, "mistMid defaults to 90.0 m" );
+		assert.ok( Math.abs( writes[0].data[30] - 290.0 ) < 1e-4, "mistEnd defaults to 290.0 m" );
+		assert.ok( Math.abs( writes[0].data[31] - 0.65 ) < 1e-5, "mistMax defaults to 0.65" );
 
 		const timedPasses = [];
 		const fakeTiming = {

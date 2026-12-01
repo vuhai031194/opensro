@@ -81,7 +81,7 @@ fn iwDungeonFactor() -> f32 {
 
 // Section 3.2 Tam Vien mist color synchronized across Day / Sunset / Night / Dungeon.
 fn iwMistColor(dayF: f32, duskF: f32, dungeonF: f32) -> vec3f {
-	let dayMist = vec3f(0.925, 0.902, 0.843);     // #ECE6D7
+	let dayMist = vec3f(0.949, 0.925, 0.878);     // #F2ECE0
 	let sunsetMist = vec3f(0.902, 0.796, 0.659);  // #E6CBA8
 	let nightMist = vec3f(0.176, 0.208, 0.259);   // #2D3542
 	let dungeonMist = vec3f(0.180, 0.157, 0.137); // #2E2823
@@ -476,14 +476,13 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
    let nLen = length(input.normal);
    let worldN = select(vec3f(0.0, 1.0, 0.0), input.normal / nLen, nLen > 1e-5);
    let octN = iwOctEncode(iwViewNormal(worldN));
-   // Soft wrap diffuse (wrap = 0.20 for Terrain, section 3.1) + airy Xuan watercolor wash lift.
+   // Soft wrap diffuse (wrap = 0.20 for Terrain, section 3.1) without pre-mist double-wash.
    let ndotlSoft = clamp((dot(worldN, lightDirection()) + 0.20) / 1.20, 0.0, 1.0);
    var terrainRgb = baseTex.rgb * material.color.rgb * mix(0.92, 1.12, ndotlSoft);
-   terrainRgb = mix(terrainRgb, mistCol, 0.20 * dayScale * (0.75 + ndotlSoft * 0.25));
    terrainRgb += shadowLift * (1.0 - ndotlSoft * 0.65) * 0.70;
    terrainRgb = iwSoftShoulder(terrainRgb);
    if(waterPass.plane.w > 0.5){
-    let waterMist = clamp(smoothstep(75.0, 260.0, zMeters) * 0.78, 0.0, 0.78);
+    let waterMist = clamp(smoothstep(26.0, 90.0, zMeters) * 0.19 + smoothstep(90.0, 290.0, zMeters) * 0.46, 0.0, 0.65);
     terrainRgb = mix(terrainRgb, mistCol, waterMist);
    }
    terrainRes = ShadeResult(vec4f(clamp(terrainRgb, vec3f(0.0), vec3f(1.0)), alpha), vec4f(octN, MAT_TERRAIN, 0.0));
@@ -638,7 +637,7 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
 		} * material.equipmentColor.w, vec3f(0.0), vec3f(1.0)), vec3f(0.0), vec3f(1.0));
  }
 
- // Dungeon height fog & water-reflection capture mist (main outdoor mist runs in 1-pass composite at 75m+).
+ // Dungeon height fog & water-reflection capture mist (main outdoor mist runs in 1-pass composite at 26m+).
  let fogApplies = (env.settings.y > 0.5 || material.policy.y > 0.5) && material.policy.x < 0.5;
  let shaderFog = material.policy.y > 1.5;
  var fog = 0.0;
@@ -647,7 +646,7 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
   let height = 1.0 - (abs(input.worldY - material.localFogSettings.z) - material.localFogSettings.w) * material.stagePolicy.w;
   fog = 1.0 - clamp(min(exp2(-depth * depth), height), 0.0, 1.0);
  } else if(fogApplies && waterPass.plane.w > 0.5){
-  fog = clamp(smoothstep(75.0, 260.0, zMeters) * 0.78, 0.0, 0.78);
+  fog = clamp(smoothstep(26.0, 90.0, zMeters) * 0.19 + smoothstep(90.0, 290.0, zMeters) * 0.46, 0.0, 0.65);
  }
  let outRgb = mix(clamp(lit, vec3f(0.0), vec3f(1.0)), mistCol, fog);
  let surfaceAlpha = select(select(color.a, clamp(input.color.a, 0.0, 1.0), isWater), select(select(1.0, color.a, material.ambient.w > 0.5), fadeAlpha, fading), material.lighting.z > 0.5);
