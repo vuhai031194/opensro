@@ -77,6 +77,7 @@ const shadows = runtime + "renderer/device/character-shadows.ts";
 const sunShadow = runtime + "renderer/device/sun-shadow.ts";
 const hdr = runtime + "renderer/device/hdr.ts";
 const visualStyle = runtime + "renderer/device/visual-style.ts";
+const textureStylizer = runtime + "renderer/device/texture-stylizer.ts";
 const brightness = runtime + "renderer/device/brightness.ts";
 const ambientOcclusion = runtime + "renderer/device/ambient-occlusion.ts";
 // Port-only: the experimental 4x multisampled scene buffers (device/msaa.ts).
@@ -113,6 +114,7 @@ const deviceInternals = [
 	sunShadow,
 	hdr,
 	visualStyle,
+	textureStylizer,
 	brightness,
 	ambientOcclusion,
 	msaa
@@ -417,6 +419,22 @@ for (
 		"beginRenderPass"
 	]
 ) rules[name].push( visualStyle );
+// Port-only Muc Mai v5 UV-space GPU texture pre-filter (device/texture-stylizer.ts):
+// lazily compiles Structure Tensor + Anisotropic Kuwahara pipelines and batches
+// pre-filter passes + mip generation into one GPU submit when Muc Mai is enabled.
+for (
+	const name of [
+		"createShaderModule",
+		"createRenderPipeline",
+		"createSampler",
+		"createTexture",
+		"createBindGroup",
+		"createCommandEncoder",
+		"beginRenderPass",
+		"finish",
+		"submit"
+	]
+) rules[name].push( textureStylizer );
 // The video page's brightness owner (#3908): the scene intermediate and
 // the gamma pass the frame presents through.
 for (
@@ -570,6 +588,7 @@ export function verifyCapabilities( base = root ) {
 					waterReflection,
 					msaa,
 					finish,
+					textureStylizer,
 					device,
 					runtime + "renderer/surface/surface.ts"
 				].includes( file ) &&

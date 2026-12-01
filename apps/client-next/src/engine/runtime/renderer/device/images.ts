@@ -24,9 +24,11 @@ import {
 	validateNativeTexture
 } from "@/engine/foundation/assets/native-texture";
 import { destroyNow, type Retire } from "./retirement";
+import type { createTextureStylizer, TextureStylizeOptions } from "./texture-stylizer";
 
 const BLOCK_SIDE = 4;
 const CHANNELS = 4;
+const MIN_STYLIZE_DIM = 17;
 
 /*
 ================
@@ -38,6 +40,9 @@ counted claim held for as long as a draw binds it.
 */
 export interface ImageLeases {
 	readonly texture: ( image: ImageDraw ) => GPUTexture;
+	readonly stylizedTexture?: ( image: ImageDraw, options: TextureStylizeOptions ) => GPUTexture;
+	readonly beginStylizeBatch?: () => void;
+	readonly endStylizeBatch?: () => void;
 	readonly acquire: ( image: ImageDraw ) => void;
 	readonly drop: ( image: ImageDraw ) => void;
 }
@@ -51,6 +56,10 @@ released is the owner's release; uses counts the draws binding the image.
 */
 interface ImageEntry {
 	readonly texture: GPUTexture;
+	readonly width: number;
+	readonly height: number;
+	readonly layers: number;
+	stylized?: Map<string, GPUTexture>;
 	uses: number;
 	released: boolean;
 }
@@ -71,6 +80,7 @@ interface ImageDevice {
 	readonly pipeline: () => GPURenderPipeline;
 	readonly sampler: GPUSampler;
 	readonly generateMips: ( texture: GPUTexture, levels: number, layers: number ) => void;
+	readonly stylizer?: ReturnType<typeof createTextureStylizer>;
 }
 
 /*
@@ -93,6 +103,10 @@ export function createImages( device: ImageDevice ) {
 	function retireUnused( draw: ImageDraw, entry: ImageEntry ) {
 		if ( !entry.released || entry.uses > 0 ) return;
 		retire( entry.texture );
+		if ( entry.stylized ) {
+			for ( const tex of entry.stylized.values() ) retire( tex );
+			entry.stylized.clear();
+		}
 		textures.delete( draw );
 	}
 	/*
@@ -108,8 +122,85 @@ export function createImages( device: ImageDevice ) {
 		if ( !entry ) throw Error( "Stale image handle" );
 		return entry.texture;
 	}
+	/*
+	================
+	stylizedTexture
+
+	Returns the cached UV-space stylized texture for Muc Mai v5, building it
+	lazily on first use. Images <= 16px or without a stylizer return the
+	original texture unchanged with zero allocation.
+	================
+	*/
+	function stylizedTexture( image: ImageDraw, options: TextureStylizeOptions ) {
+		const entry = textures.get( image );
+		if ( !entry ) throw Error( "Stale image handle" );
+		const stylizer = device.stylizer;
+		if ( !stylizer || entry.width < MIN_STYLIZE_DIM || entry.height < MIN_STYLIZE_DIM ) {
+			return entry.texture;
+		}
+		const key = `${options.preset}|${options.clamped ? "c" : "r"}`;
+		const cached = entry.stylized?.get( key );
+		if ( cached ) return cached;
+		const created = stylizer.stylize(
+			entry.texture,
+			entry.width,
+			entry.height,
+			entry.layers,
+			options.preset,
+			options.clamped
+		);
+		if ( created === entry.texture ) return entry.texture;
+		entry.stylized ??= new Map();
+		entry.stylized.set( key, created );
+		return created;
+	}
+	/*
+	================
+	beginStylizeBatch
+	================
+	*/
+	function beginStylizeBatch() {
+		device.stylizer?.beginBatch();
+	}
+	/*
+	================
+	endStylizeBatch
+	================
+	*/
+	function endStylizeBatch() {
+		device.stylizer?.endBatch();
+	}
+	/*
+	================
+	clearStylized
+
+	Retires every cached stylized texture and scratch buffer immediately when
+	returning to Default visual mode so 100% of Muc Mai texture VRAM is freed.
+	================
+	*/
+	function clearStylized() {
+		for ( const entry of textures.values() ) {
+			if ( !entry.stylized ) continue;
+			for ( const tex of entry.stylized.values() ) retire( tex );
+			entry.stylized = undefined;
+		}
+		device.stylizer?.releaseScratch();
+	}
+	/*
+	================
+	stylizedCount
+	================
+	*/
+	function stylizedCount() {
+		let count = 0;
+		for ( const entry of textures.values() ) count += entry.stylized?.size ?? 0;
+		return count;
+	}
 	const leases: ImageLeases = Object.freeze( {
 		texture,
+		stylizedTexture,
+		beginStylizeBatch,
+		endStylizeBatch,
 		/*
 		================
 		acquire
@@ -223,7 +314,14 @@ export function createImages( device: ImageDevice ) {
 						]
 					} );
 					const draw = Object.freeze( { pipeline: device.pipeline(), binding } );
-					textures.set( draw, { texture, uses: 0, released: false } );
+					textures.set( draw, {
+						texture,
+						width: image.width,
+						height: image.height,
+						layers: frames.length,
+						uses: 0,
+						released: false
+					} );
 					return draw;
 				} catch ( error ) {
 					texture.destroy();
@@ -254,6 +352,10 @@ export function createImages( device: ImageDevice ) {
 		commands,
 		texture,
 		leases,
+		beginStylizeBatch,
+		endStylizeBatch,
+		clearStylized,
+		stylizedCount,
 		/*
 		================
 		dispose
@@ -263,8 +365,15 @@ export function createImages( device: ImageDevice ) {
 		================
 		*/
 		dispose() {
-			for ( const entry of textures.values() ) entry.texture.destroy();
+			for ( const entry of textures.values() ) {
+				entry.texture.destroy();
+				if ( entry.stylized ) {
+					for ( const tex of entry.stylized.values() ) tex.destroy();
+					entry.stylized.clear();
+				}
+			}
 			textures.clear();
+			device.stylizer?.dispose();
 		}
 	};
 }

@@ -31,6 +31,7 @@ import { createUiResources } from "./ui";
 import { bitmapPixels } from "@/engine/foundation/rendering/pick-alpha";
 import { createPipelines, sceneStageKey, type SceneSurface } from "./pipelines";
 import { createImages } from "./images";
+import { createTextureStylizer } from "./texture-stylizer";
 import { createGeometryResources } from "./geometry";
 import { ENVIRONMENT_STAGES_OFFSET, ENVIRONMENT_UNIFORM_BYTES, frameStages, packStages } from "./environment-block";
 import { isOutOfMemoryRefusal } from "@/engine/foundation/rendering/device-recovery";
@@ -421,6 +422,62 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 					} )
 			} );
 			const pipelines = createPipelines( created, navigator.gpu.getPreferredCanvasFormat() );
+			/*
+			================
+			encodeMips
+
+			Encodes linear mip-chain generation passes for every layer of an
+			rgba8unorm texture into the given command encoder.
+			================
+			*/
+			const encodeMips = (
+				encoder: GPUCommandEncoder,
+				texture: GPUTexture,
+				levels: number,
+				layers: number
+			) => {
+				for ( let layer = 0; layer < layers; layer++ ) {
+					for ( let level = 1; level < levels; level++ ) {
+						const binding = current().createBindGroup( {
+							layout: pipelines.mips().getBindGroupLayout( 0 ),
+							entries: [ { binding: 0, resource: pipelines.worldSampler }, {
+								binding: 1,
+								resource: texture.createView( {
+									dimension: "2d",
+									baseArrayLayer: layer,
+									arrayLayerCount: 1,
+									baseMipLevel: level - 1,
+									mipLevelCount: 1
+								} )
+							} ]
+						} );
+						const pass = encoder.beginRenderPass( {
+							colorAttachments: [ {
+								view: texture.createView( {
+									dimension: "2d",
+									baseArrayLayer: layer,
+									arrayLayerCount: 1,
+									baseMipLevel: level,
+									mipLevelCount: 1
+								} ),
+								loadOp: "clear",
+								storeOp: "store"
+							} ]
+						} );
+						pass.setPipeline( pipelines.mips() );
+						pass.setBindGroup( 0, binding );
+						pass.draw( FULLSCREEN_VERTEX_COUNT );
+						pass.end();
+					}
+				}
+			};
+			const textureStylizer = createTextureStylizer(
+				created,
+				current,
+				encodeMips,
+				retirement.retire,
+				() => work.noteSubmit()
+			);
 			images = createImages( {
 				retire: retirement.retire,
 				current,
@@ -429,6 +486,7 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 				// follows the scene format, sample count, and MRT mode.
 				pipeline: () => pipelines.image( { sceneFloat: hdrOn, msaa: msaaOn, inkWashMrt: inkWashOn } ),
 				sampler: pipelines.sampler,
+				stylizer: textureStylizer,
 
 				/*
 				================
@@ -442,40 +500,7 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 						return;
 					}
 					const encoder = current().createCommandEncoder( { label: "upload-texture-mips" } );
-					for ( let layer = 0; layer < layers; layer++ ) {
-						for ( let level = 1; level < levels; level++ ) {
-							const binding = current().createBindGroup( {
-								layout: pipelines.mips().getBindGroupLayout( 0 ),
-								entries: [ { binding: 0, resource: pipelines.worldSampler }, {
-									binding: 1,
-									resource: texture.createView( {
-										dimension: "2d",
-										baseArrayLayer: layer,
-										arrayLayerCount: 1,
-										baseMipLevel: level - 1,
-										mipLevelCount: 1
-									} )
-								} ]
-							} );
-							const pass = encoder.beginRenderPass( {
-								colorAttachments: [ {
-									view: texture.createView( {
-										dimension: "2d",
-										baseArrayLayer: layer,
-										arrayLayerCount: 1,
-										baseMipLevel: level,
-										mipLevelCount: 1
-									} ),
-									loadOp: "clear",
-									storeOp: "store"
-								} ]
-							} );
-							pass.setPipeline( pipelines.mips() );
-							pass.setBindGroup( 0, binding );
-							pass.draw( FULLSCREEN_VERTEX_COUNT );
-							pass.end();
-						}
-					}
+					encodeMips( encoder, texture, levels, layers );
 					current().queue.submit( [ encoder.finish() ] );
 					work.noteSubmit();
 				}
@@ -643,6 +668,7 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 			if ( phase === "running" ) {
 				skyStages.clear();
 				geometry?.sceneBindings( hdrOn, msaaOn, inkWashOn );
+				if ( !inkWashOn ) images?.clearStylized();
 			}
 		},
 		/*

@@ -56,6 +56,7 @@ import type { Geometry } from "@/engine/contracts/geometry";
 import { meshArrays, packGeometryVertices, sameMesh } from "@/engine/foundation/rendering/geometry-vertices";
 import type { GeometryCommands, GeometryDraw, ImageDraw } from "@/engine/runtime/renderer/internal/gpu-contract";
 import type { ImageLeases } from "./images";
+import type { StylizePreset } from "./texture-stylizer";
 
 // A bound slab range: buffer, offset and size are all set.
 type Binding = BufferSlice["binding"];
@@ -106,6 +107,39 @@ export function geometryPipelineState( mat: Geometry["material"] ): GeometryPipe
 	if ( mat?.deferredParticle ) return { blend, cull, depthWrite: false, depthCompare: "always" };
 	const untested = !!mat?.sky && !(mat.sky === 2 && cull);
 	return { blend, cull, depthWrite: writes, depthCompare: untested ? "always" : "less-equal" };
+}
+
+/*
+================
+stylizePresetFor
+
+Classifies a geometry draw for Muc Mai v5 UV-space texture pre-filtering:
+returns "opaque" for solid/terrain/character/building surfaces, "cutout" for
+alpha-tested foliage/hair/cutout ornaments and swaying canopies, or null to
+keep the original texture untouched (water, sky, lightmaps, decals, VFX,
+additive/translucent effects, and non-world portrait/doll previews).
+================
+*/
+export function stylizePresetFor( data: Geometry, state: GeometryPipelineState ): StylizePreset | null {
+	if ( !data.world ) return null;
+	const mat = data.material;
+	if ( !mat ) return "opaque";
+	if (
+		mat.water || mat.sky || mat.lightmap || mat.decal || mat.groundDecal ||
+		mat.deferredParticle || mat.textureStage
+	) {
+		return null;
+	}
+	if ( mat.terrain ) return "opaque";
+	if (
+		mat.blendPair &&
+		(mat.blendPair.source !== DEFAULT_BLEND.source || mat.blendPair.destination !== DEFAULT_BLEND.destination)
+	) {
+		return null;
+	}
+	if ( mat.alphaCutoff > 0 || (mat.sharedPose && mat.blend) ) return "cutout";
+	if ( !state.depthWrite ) return null;
+	return "opaque";
 }
 
 /*
@@ -454,9 +488,15 @@ export function createGeometryResources(
 		skin = defaultSkin,
 		bones = defaultBones,
 		environmentImage?: ImageDraw,
-		capture = false
+		capture = false,
+		stylizePreset: StylizePreset | null = null
 	) => {
 		const cascade = shadowEnabled ? ensureSunShadow().cascadeView() : shadowDummyView;
+		const albedoTexture = image ?
+			(stylizePreset && images.stylizedTexture ?
+				images.stylizedTexture( image, { preset: stylizePreset, clamped: clampedSampling } ) :
+				images.texture( image )) :
+			white;
 		return current().createBindGroup( {
 			layout: pipeline.getBindGroupLayout( 0 ),
 			entries: [
@@ -477,7 +517,7 @@ export function createGeometryResources(
 				},
 				{
 					binding: 4,
-					resource: (image ? images.texture( image ) : white).createView( { dimension: "2d-array" } )
+					resource: albedoTexture.createView( { dimension: "2d-array" } )
 				},
 				{ binding: 5, resource: { buffer: environment } },
 				{ binding: 6, resource: { buffer: skin } },
@@ -493,6 +533,7 @@ export function createGeometryResources(
 	};
 	const metadata = new Map<GeometryDraw, {
 		water: boolean;
+		stylizePreset: StylizePreset | null;
 		state: GeometryPipelineState;
 		uniform: Binding;
 		material: Binding;
@@ -590,7 +631,9 @@ export function createGeometryResources(
 					meta.image,
 					meta.skin,
 					meta.bones,
-					meta.environmentImage
+					meta.environmentImage,
+					false,
+					inkWashScene ? meta.stylizePreset : null
 				)
 			);
 		}
@@ -634,7 +677,9 @@ export function createGeometryResources(
 						meta.image,
 						meta.skin,
 						meta.bones,
-						meta.environmentImage
+						meta.environmentImage,
+						false,
+						inkWash ? meta.stylizePreset : null
 					)
 				}
 			};
@@ -707,7 +752,9 @@ export function createGeometryResources(
 							meta.image,
 							meta.skin,
 							meta.bones,
-							meta.environmentImage
+							meta.environmentImage,
+							false,
+							inkWashScene ? meta.stylizePreset : null
 						)
 					);
 				}
@@ -735,7 +782,8 @@ export function createGeometryResources(
 						meta.skin,
 						meta.bones,
 						meta.environmentImage,
-						true
+						true,
+						inkWashScene ? meta.stylizePreset : null
 					);
 					cached = {
 						source: draw.binding,
@@ -1103,7 +1151,9 @@ export function createGeometryResources(
 								meta.image,
 								meta.skin,
 								meta.bones,
-								meta.environmentImage
+								meta.environmentImage,
+								false,
+								inkWashScene ? meta.stylizePreset : null
 							),
 							capacity
 						);
@@ -1499,8 +1549,10 @@ export function createGeometryResources(
 					material = data.dynamicMaterial ?
 						dynamicSlice( dynamicMaterialSlabs.allocate( materialData.byteLength ), materialData ) :
 						slice( materialSlabs.allocate( materialData.byteLength ), materialData );
-				const selected = pipelines(
-						geometryPipelineState( mat ),
+				const state = geometryPipelineState( mat ),
+					stylizePreset = stylizePresetFor( data, state ),
+					selected = pipelines(
+						state,
 						{ sceneFloat: floatScene, msaa: msaaScene, inkWash: inkWashScene, inkWashMrt: inkWashScene },
 						!!data.rowStates
 					),
@@ -1515,7 +1567,9 @@ export function createGeometryResources(
 					image,
 					skinBuffer,
 					boneBuffer,
-					environmentImage
+					environmentImage,
+					false,
+					inkWashScene ? stylizePreset : null
 				);
 				const draw = new DeviceDraw(
 					{
@@ -1547,7 +1601,8 @@ export function createGeometryResources(
 				if ( mesh ) drawMeshes.set( draw, mesh );
 				metadata.set( draw, {
 					water: !!mat?.water,
-					state: geometryPipelineState( mat ),
+					stylizePreset,
+					state,
 					uniform,
 					material: material.binding,
 					instances: storage.binding,
@@ -1737,7 +1792,9 @@ export function createGeometryResources(
 						meta.image,
 						meta.skin,
 						meta.bones,
-						meta.environmentImage
+						meta.environmentImage,
+						false,
+						inkWashScene ? meta.stylizePreset : null
 					)
 				);
 			}
@@ -1777,28 +1834,35 @@ export function createGeometryResources(
 			msaaScene = sceneMsaa;
 			inkWashScene = sceneInkWash;
 			waterReflection.reformat( sceneFloat ? "rgba16float" : format, sceneMsaa ? MSAA_SAMPLE_COUNT : 1 );
-			for ( const [draw, meta] of metadata ) {
-				const pipeline = pipelines(
-					meta.state,
-					{ sceneFloat, msaa: sceneMsaa, inkWash: sceneInkWash, inkWashMrt: sceneInkWash },
-					!!meta.rowStates
-				);
-				DeviceDraw.repipeline(
-					meta.selection,
-					pipeline,
-					geometryBinding(
-						meta.uniform,
-						meta.instances,
-						meta.material,
-						meta.rowStates,
+			if ( sceneInkWash ) images.beginStylizeBatch?.();
+			try {
+				for ( const [draw, meta] of metadata ) {
+					const pipeline = pipelines(
+						meta.state,
+						{ sceneFloat, msaa: sceneMsaa, inkWash: sceneInkWash, inkWashMrt: sceneInkWash },
+						!!meta.rowStates
+					);
+					DeviceDraw.repipeline(
+						meta.selection,
 						pipeline,
-						meta.clampedSampling,
-						meta.image,
-						meta.skin,
-						meta.bones,
-						meta.environmentImage
-					)
-				);
+						geometryBinding(
+							meta.uniform,
+							meta.instances,
+							meta.material,
+							meta.rowStates,
+							pipeline,
+							meta.clampedSampling,
+							meta.image,
+							meta.skin,
+							meta.bones,
+							meta.environmentImage,
+							false,
+							sceneInkWash ? meta.stylizePreset : null
+						)
+					);
+				}
+			} finally {
+				if ( sceneInkWash ) images.endStylizeBatch?.();
 			}
 		},
 		/*
