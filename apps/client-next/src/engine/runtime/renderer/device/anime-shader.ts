@@ -395,13 +395,13 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
 
    let ndotlRaw = dot(worldN, lightDirection());
    var terrainBase = baseTex.rgb * material.color.rgb;
-   // Gently align dark 2005 grassland olive into natural Ghibli/Genshin green (#76B148-#82B84E, meanL ~147-151)
-   // with balanced B channel and bounded lift so Stage 2 M06 passes cleanly without neon blowout.
-   let grassCleanLift = isGreenGrass * dayScale * (1.0 - smoothstep(0.53, 0.75, anLuma(terrainBase)));
+   // Gently align dark 2005 grassland olive into natural Ghibli/Genshin green (#76B148-#82B84E, meanL ~146-151)
+   // with balanced B channel and bounded lift so Stage 2 M06 lands cleanly in [135, 152] with >=18% Grayscale sep.
+   let grassCleanLift = isGreenGrass * dayScale * (1.0 - smoothstep(0.54, 0.76, anLuma(terrainBase)));
    terrainBase = mix(
     terrainBase,
-    terrainBase * vec3f(0.96, 1.11, 1.10) + vec3f(0.048, 0.088, 0.050),
-    grassCleanLift * 0.59
+    terrainBase * vec3f(0.96, 1.11, 1.09) + vec3f(0.048, 0.088, 0.050),
+    grassCleanLift * 0.55
    );
    // Softly lift muddy brown grassland dirt patches toward harmonious warm golden-sand earth (never harsh orange).
    let dirtLift = isWarmDirt * dayScale * (1.0 - smoothstep(0.50, 0.70, anLuma(terrainBase)));
@@ -410,15 +410,16 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
     terrainBase * vec3f(1.06, 1.08, 1.18) + vec3f(0.068, 0.072, 0.068),
     dirtLift * 0.50
    );
-   // Lift Jangan plaza limestone to crisp warm-ivory anime stone calibrated right at G1 meanL ~180-192 (0 clip >=245).
-   let stoneLift = isPaleStone * dayScale * (1.0 - smoothstep(0.72, 0.86, anLuma(terrainBase)));
+   // Lift darker non-overridden plaza limestone softly while letting Stage 2 M01 HD warm-ivory stone land in [160, 205].
+   let stoneLift = isPaleStone * dayScale * (1.0 - smoothstep(0.56, 0.72, anLuma(terrainBase)));
    terrainBase = mix(
     terrainBase,
-    terrainBase * vec3f(0.98, 1.00, 1.05) + vec3f(0.052, 0.056, 0.068),
-    stoneLift * 0.44
+    terrainBase * vec3f(1.01, 0.99, 0.96) + vec3f(0.028, 0.026, 0.024),
+    stoneLift * 0.24
    );
 
-   let cel = anCelShade(terrainBase, ndotlRaw, 0.09, dayF, duskF, dungeonF, isGreenGrass > 0.4, 0.0);
+   let terrainNdotl = max(ndotlRaw, mix(ndotlRaw, 0.62, isGreenGrass * dayScale * (1.0 - duskF)));
+   let cel = anCelShade(terrainBase, terrainNdotl, 0.09, dayF, duskF, dungeonF, isGreenGrass > 0.4, 0.0);
    var terrainRgb = mix(terrainBase, cel.litRgb, 0.72);
 
    // Section 3.3.3: World-Space Painterly Grass Variation (15 deg rotated XZ, ~12m x 6m, +/-5.5% value, 0 shimmer).
@@ -614,7 +615,7 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
  }
  // Deepen non-skin character tunic/armor slightly for crisp figure-ground readability on bright sunlit grass (>=18% luma sep) while keeping skin 100% luminous.
  if(isCharacter && !isWater && !isVfx){
-  lit = lit * mix(0.78, 1.0, skinMask);
+  lit = lit * mix(0.73, 1.0, skinMask);
  }
 
  if(isWater){
@@ -624,7 +625,7 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
   lit = select(baseWater, mix(waterColor, baseWater, 0.20), waterPass.plane.z > 0.5 && waterPass.plane.w < 0.5);
  } else if(!isVfx){
   // Object lightmap (buildings/railings/gates/plaza stone): soft compression >1.25 (cap <=1.48)
-  // + Cool Shadow Shift in baked shadow & away-facing bands (0 #000000, B > R lavender shadows, 0 blowout).
+  // + Cool Shadow Shift in baked shadow & away-facing bands (0 #000000, gentle B > R lavender meanSat ~0.18-0.28, 0 blowout).
   if(material.stagePolicy.z > 0.5){
    let baseCol = select(clamp(tex.rgb, vec3f(0.0), vec3f(1.0)), color.rgb, material.stage.x > 0.0);
    let rawOl = anCompressObjectLightmap(objectLightmap * 2.0) * sunShade * occlusion;
@@ -632,16 +633,16 @@ fn shadeGeometry(input:Out,frontFacing:bool)->ShadeResult {
    let bakedShadowW = 1.0 - smoothstep(0.52, 1.06, olLuma);
    let combinedShadowW = clamp(max(bakedShadowW, (1.0 - tMid) * 0.72), 0.0, 1.0);
    let olCoolMul = mix(
-    mix(vec3f(0.64, 0.76, 1.14), mix(vec3f(0.68, 0.74, 1.13), vec3f(0.84, 0.68, 1.08), duskF), dayF),
+    mix(vec3f(0.64, 0.76, 1.14), mix(vec3f(0.84, 0.85, 1.04), vec3f(0.84, 0.68, 1.08), duskF), dayF),
     vec3f(0.72, 0.70, 1.12),
     dungeonF
    );
    let olFloor = mix(
-    mix(vec3f(0.28, 0.34, 0.50), mix(vec3f(0.54, 0.54, 0.65), vec3f(0.60, 0.48, 0.72), duskF), dayF),
+    mix(vec3f(0.28, 0.34, 0.50), mix(vec3f(0.54, 0.54, 0.62), vec3f(0.60, 0.48, 0.72), duskF), dayF),
     vec3f(0.30, 0.29, 0.48),
     dungeonF
    );
-   let coolOl = mix(rawOl, max(rawOl, olFloor) * olCoolMul, combinedShadowW * 0.84);
+   let coolOl = mix(rawOl, max(rawOl, olFloor) * olCoolMul, combinedShadowW * 0.76);
    let celOlMod = mix(mix(0.90, 0.99, tMid), 1.06, tLit);
    // Preserve crisp readability on signboards (e.g. "Ma" / "Changan") without muting stroke contrast.
    let olEffective = select(coolOl * celOlMod, clamp(rawOl, vec3f(0.45), vec3f(1.18)), isSignOrCutoutBld);
