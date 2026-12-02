@@ -273,7 +273,7 @@ Port-only visual post-processing style selected in the Option window's
 Video tab (Default keeps the native scene path byte-identical).
 ================
 */
-export type VisualStyle = "default" | "muc-mai";
+export type VisualStyle = "default" | "muc-mai" | "anime";
 export const DEFAULT_VISUAL_STYLE: VisualStyle = "default";
 /*
 ================
@@ -286,7 +286,8 @@ never encoded into the native detail banks.
 export function visualStyles(): readonly { readonly id: VisualStyle; readonly label: string; }[] {
 	return [
 		{ id: "default", label: "Default" },
-		{ id: "muc-mai", label: "Mực Mài" }
+		{ id: "muc-mai", label: "Mực Mài" },
+		{ id: "anime", label: "Anime" }
 	];
 }
 /*

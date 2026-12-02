@@ -42,6 +42,9 @@ import { cameraBasis, projectionTangents } from "@/engine/foundation/rendering/w
 import type { GpuTimingFrame, VisualStyleDraw } from "../internal/gpu-contract";
 import { MSAA_SAMPLE_COUNT, transientUsage } from "./msaa";
 import { destroyNow, type Retire } from "./retirement";
+import { ANIME_COMPOSITE_WGSL, ANIME_DEFAULTS, packAnimeUniforms } from "./visual-style-anime";
+
+export { ANIME_DEFAULTS };
 
 // Silkroad Online world space is 10 units per metre.
 export const WORLD_UNITS_PER_METER = 10.0;
@@ -715,34 +718,54 @@ createVisualStyle
 
 Owns the scene colour intermediate, the MRT normalMat target (rgba8unorm,
 plus transient 4x msaaNormalMat when MSAA 4x is active), the uniform buffer,
-and the single-pass Muc Mai v6 composite pipeline. prepare() at "default"
-owns nothing and returns undefined.
+and lazy 1-pass composite pipelines for "muc-mai" and "anime". prepare() at
+"default" owns nothing, compiles nothing, and returns undefined.
 ================
 */
 export function createVisualStyle(
 	device: GPUDevice,
 	format: GPUTextureFormat,
 	retire: Retire = destroyNow,
-	config: MucMaiConfig = MUC_MAI_DEFAULTS
+	config: MucMaiConfig = MUC_MAI_DEFAULTS,
+	animeConfig: MucMaiConfig = ANIME_DEFAULTS
 ) {
-	let compositePipeline: GPURenderPipeline | null = null;
+	let mucMaiPipeline: GPURenderPipeline | null = null;
+	let animePipeline: GPURenderPipeline | null = null;
 	const uniformData = new Float32Array( UNIFORM_FLOATS );
 	const uploadedUniforms = new Float32Array( UNIFORM_FLOATS );
 	let uniformDirty = true;
 
-	const ensurePipeline = () => {
-		if ( compositePipeline ) return;
-		const compositeModule = device.createShaderModule( {
-			label: "visual-style-muc-mai-composite",
-			code: MUC_MAI_COMPOSITE_WGSL
-		} );
-		compositePipeline = device.createRenderPipeline( {
-			label: "visual-style-muc-mai-composite",
-			layout: "auto",
-			vertex: { module: compositeModule, entryPoint: "vs" },
-			fragment: { module: compositeModule, entryPoint: "fs", targets: [ { format } ] },
-			primitive: { topology: "triangle-list" }
-		} );
+	const ensurePipeline = ( style: "muc-mai" | "anime" ): GPURenderPipeline => {
+		if ( style === "anime" ) {
+			if ( !animePipeline ) {
+				const compositeModule = device.createShaderModule( {
+					label: "visual-style-anime-composite",
+					code: ANIME_COMPOSITE_WGSL
+				} );
+				animePipeline = device.createRenderPipeline( {
+					label: "visual-style-anime-composite",
+					layout: "auto",
+					vertex: { module: compositeModule, entryPoint: "vs" },
+					fragment: { module: compositeModule, entryPoint: "fs", targets: [ { format } ] },
+					primitive: { topology: "triangle-list" }
+				} );
+			}
+			return animePipeline;
+		}
+		if ( !mucMaiPipeline ) {
+			const compositeModule = device.createShaderModule( {
+				label: "visual-style-muc-mai-composite",
+				code: MUC_MAI_COMPOSITE_WGSL
+			} );
+			mucMaiPipeline = device.createRenderPipeline( {
+				label: "visual-style-muc-mai-composite",
+				layout: "auto",
+				vertex: { module: compositeModule, entryPoint: "vs" },
+				fragment: { module: compositeModule, entryPoint: "fs", targets: [ { format } ] },
+				primitive: { topology: "triangle-list" }
+			} );
+		}
+		return mucMaiPipeline;
 	};
 
 	let target: GPUTexture | null = null,
@@ -754,6 +777,7 @@ export function createVisualStyle(
 		uniformBuffer: GPUBuffer | null = null,
 		compositeBinding: GPUBindGroup | null = null,
 		boundDepth: GPUTextureView | null = null,
+		boundPipeline: GPURenderPipeline | null = null,
 		width = 0,
 		height = 0,
 		normalWidth = 0,
@@ -773,6 +797,7 @@ export function createVisualStyle(
 		msaaNormalMatView = null;
 		compositeBinding = null;
 		boundDepth = null;
+		boundPipeline = null;
 		width =
 			height =
 			normalWidth =
@@ -798,17 +823,18 @@ export function createVisualStyle(
 			sceneW: number = w,
 			sceneH: number = h,
 			msaa = false,
-			diffuseTint?: readonly [number, number, number]
+			diffuseTint?: readonly [number, number, number],
+			skyTimeOfDay?: number
 		): VisualStyleDraw | undefined {
 			if ( disposed ) throw Error( "Visual style owner disposed" );
 			if ( !style || style === "default" ) {
 				clearAll();
 				return;
 			}
-			ensurePipeline();
+			const activePipeline = ensurePipeline( style );
 			if ( !uniformBuffer ) {
 				uniformBuffer = device.createBuffer( {
-					label: "visual-style-muc-mai-uniforms",
+					label: "visual-style-uniforms",
 					size: UNIFORM_BYTES,
 					usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
 				} );
@@ -857,11 +883,16 @@ export function createVisualStyle(
 				}
 				bindingsDirty = true;
 			}
-			if ( bindingsDirty ) {
+			if ( bindingsDirty || boundPipeline !== activePipeline ) {
 				compositeBinding = null;
 				boundDepth = null;
+				boundPipeline = null;
 			}
-			packMucMaiUniforms( uniformData, w, h, camera, skyTint, diffuseTint, config );
+			if ( style === "anime" ) {
+				packAnimeUniforms( uniformData, w, h, camera, skyTint, diffuseTint, animeConfig, skyTimeOfDay );
+			} else {
+				packMucMaiUniforms( uniformData, w, h, camera, skyTint, diffuseTint, config );
+			}
 			let changed = uniformDirty;
 			if ( !changed ) {
 				for ( let i = 0; i < UNIFORM_FLOATS; i++ ) {
@@ -884,14 +915,14 @@ export function createVisualStyle(
 				...(msaaNormalMatView ? { msaaNormalMatView } : {}),
 				encode( encoder, output, depth, timing?: GpuTimingFrame ) {
 					if (
-						disposed || epoch !== target || nmEpoch !== normalMatTarget || !compositePipeline ||
+						disposed || epoch !== target || nmEpoch !== normalMatTarget ||
 						!view || !normalMatView || !uniformBuffer
 					) {
 						throw Error( "Stale visual style target" );
 					}
-					if ( !compositeBinding || boundDepth !== depth ) {
+					if ( !compositeBinding || boundDepth !== depth || boundPipeline !== activePipeline ) {
 						compositeBinding = device.createBindGroup( {
-							layout: compositePipeline.getBindGroupLayout( 0 ),
+							layout: activePipeline.getBindGroupLayout( 0 ),
 							entries: [
 								{ binding: 0, resource: view },
 								{ binding: 1, resource: depth },
@@ -900,6 +931,7 @@ export function createVisualStyle(
 							]
 						} );
 						boundDepth = depth;
+						boundPipeline = activePipeline;
 					}
 
 					const compositePass = encoder.beginRenderPass( {
@@ -907,7 +939,7 @@ export function createVisualStyle(
 						timestampWrites: timing?.pass( "visual-style-composite" ),
 						colorAttachments: [ { view: output, loadOp: "clear", storeOp: "store" } ]
 					} );
-					compositePass.setPipeline( compositePipeline );
+					compositePass.setPipeline( activePipeline );
 					compositePass.setBindGroup( 0, compositeBinding );
 					compositePass.draw( 3 );
 					compositePass.end();
@@ -919,7 +951,8 @@ export function createVisualStyle(
 			if ( disposed ) return;
 			disposed = true;
 			clearAll();
-			compositePipeline = null;
+			mucMaiPipeline = null;
+			animePipeline = null;
 		}
 	};
 }

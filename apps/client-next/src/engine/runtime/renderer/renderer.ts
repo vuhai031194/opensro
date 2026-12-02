@@ -1095,7 +1095,8 @@ export function createRenderer(
 								scene.environment[8]!,
 								scene.environment[9]!,
 								scene.environment[10]!
-							]
+							],
+							scene.environment[48]
 						),
 						// The video page's brightness step (#3908): prepared
 						// against the presented size, since its intermediate

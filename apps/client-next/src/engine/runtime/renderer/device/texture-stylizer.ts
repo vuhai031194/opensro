@@ -30,12 +30,14 @@ import {
 	buildInteriorInkWgsl,
 	buildKuwaharaWgsl,
 	STRUCTURE_TENSOR_WGSL,
+	type StylizedMode,
 	type StylizePreset
 } from "./texture-stylizer-shaders";
 
-export type { StylizePreset };
+export type { StylizedMode, StylizePreset };
 
 export interface TextureStylizeOptions {
+	readonly style?: StylizedMode;
 	readonly preset: StylizePreset;
 	readonly clamped: boolean;
 	readonly cutoutAlpha?: boolean;
@@ -160,13 +162,17 @@ export function createTextureStylizer(
 	ensureKuwaharaPipeline
 	================
 	*/
-	function ensureKuwaharaPipeline( preset: StylizePreset, alphaWeighted: boolean ): GPURenderPipeline {
-		const key = `${preset}|${alphaWeighted ? "a" : "o"}`;
+	function ensureKuwaharaPipeline(
+		style: StylizedMode,
+		preset: StylizePreset,
+		alphaWeighted: boolean
+	): GPURenderPipeline {
+		const key = `${style}|${preset}|${alphaWeighted ? "a" : "o"}`;
 		let pipe = kuwaharaPipelines.get( key );
 		if ( pipe ) return pipe;
 		const module = created.createShaderModule( {
 			label: `texture-stylizer-kuwahara-${key}`,
-			code: buildKuwaharaWgsl( preset, alphaWeighted )
+			code: buildKuwaharaWgsl( preset, alphaWeighted, style )
 		} );
 		pipe = created.createRenderPipeline( {
 			label: `texture-stylizer-kuwahara-${key}`,
@@ -184,13 +190,17 @@ export function createTextureStylizer(
 	ensureInkPipeline
 	================
 	*/
-	function ensureInkPipeline( preset: StylizePreset, alphaWeighted: boolean ): GPURenderPipeline {
-		const key = `${preset}|${alphaWeighted ? "a" : "o"}`;
+	function ensureInkPipeline(
+		style: StylizedMode,
+		preset: StylizePreset,
+		alphaWeighted: boolean
+	): GPURenderPipeline {
+		const key = `${style}|${preset}|${alphaWeighted ? "a" : "o"}`;
 		let pipe = inkPipelines.get( key );
 		if ( pipe ) return pipe;
 		const module = created.createShaderModule( {
 			label: `texture-stylizer-interior-ink-${key}`,
-			code: buildInteriorInkWgsl( preset, alphaWeighted )
+			code: buildInteriorInkWgsl( preset, alphaWeighted, style )
 		} );
 		pipe = created.createRenderPipeline( {
 			label: `texture-stylizer-interior-ink-${key}`,
@@ -271,11 +281,12 @@ export function createTextureStylizer(
 		layers: number,
 		preset: StylizePreset,
 		clamped: boolean,
-		alphaWeighted: boolean
+		alphaWeighted: boolean,
+		style: StylizedMode
 	): GPUTexture {
 		const levels = 1 + Math.floor( Math.log2( Math.max( dstW, dstH ) ) );
 		const target = gpu.createTexture( {
-			label: `muc-mai-stylized-${preset}`,
+			label: `${style}-stylized-${preset}`,
 			size: [ dstW, dstH, layers ],
 			mipLevelCount: levels,
 			format: "rgba8unorm",
@@ -283,12 +294,13 @@ export function createTextureStylizer(
 		} );
 		try {
 			const tensorView = ensureTensorScratch( gpu, srcW, srcH );
-			const runInteriorInk = preset !== "foliage";
+			// Foliage skips Pass B2 in all modes; Anime terrain also skips Pass B2 (0.00 interior lines on grass/dirt).
+			const runInteriorInk = preset !== "foliage" && !(style === "anime" && preset === "terrain");
 			const cleanView = runInteriorInk ? ensureCleanScratch( gpu, dstW, dstH ) : null;
 			const passASampler = clamped ? nearestClampSampler! : nearestRepeatSampler!;
 			const linearSampler = clamped ? linearClampSampler! : linearRepeatSampler!;
-			const kuwaharaPipe = ensureKuwaharaPipeline( preset, alphaWeighted );
-			const inkPipe = runInteriorInk ? ensureInkPipeline( preset, alphaWeighted ) : null;
+			const kuwaharaPipe = ensureKuwaharaPipeline( style, preset, alphaWeighted );
+			const inkPipe = runInteriorInk ? ensureInkPipeline( style, preset, alphaWeighted ) : null;
 
 			for ( let layer = 0; layer < layers; layer++ ) {
 				const srcView = source.createView( {
@@ -408,7 +420,8 @@ export function createTextureStylizer(
 			preset: StylizePreset,
 			clamped: boolean,
 			cutoutAlpha = false,
-			bypassStylizer = false
+			bypassStylizer = false,
+			style: StylizedMode = "muc-mai"
 		): GPUTexture {
 			if ( disposed ) throw Error( "Texture stylizer disposed" );
 			if ( bypassStylizer ) {
@@ -469,7 +482,8 @@ export function createTextureStylizer(
 					layers,
 					preset,
 					clamped,
-					alphaWeighted
+					alphaWeighted,
+					style
 				);
 			} else {
 				const encoder = gpu.createCommandEncoder( { label: "texture-stylizer-single" } );
@@ -485,7 +499,8 @@ export function createTextureStylizer(
 						layers,
 						preset,
 						clamped,
-						alphaWeighted
+						alphaWeighted,
+						style
 					);
 					gpu.queue.submit( [ encoder.finish() ] );
 					noteSubmit?.();

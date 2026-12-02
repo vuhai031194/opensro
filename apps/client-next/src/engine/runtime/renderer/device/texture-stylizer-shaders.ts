@@ -1,7 +1,8 @@
 /*
 ===========================================================================
 
-texture-stylizer-shaders.ts - WGSL builders for Muc Mai v6 UV-space pre-filter
+texture-stylizer-shaders.ts - WGSL builders for multi-style UV-space pre-filter
+("Muc Mai v6" & "Anime v1")
 
 Port-only, not native. Pure shader-text builders (zero WebGPU API calls,
 so Default compiles nothing). Owned by device/device.ts alongside
@@ -9,15 +10,18 @@ texture-stylizer.ts:
   - STRUCTURE_TENSOR_WGSL: Pass A (3x3 Sobel on Rec.601 luma + 0.35 chroma,
     3x3 Gaussian smoothed tensor -> tangent, anisotropy, edgeStrength)
   - buildKuwaharaWgsl: Pass B1 (2x directional sharp upscale + 8-sector
-    Anisotropic Kuwahara + Lacquer Pigment Alignment across 5 presets)
-  - buildInteriorInkWgsl: Pass B2 (Structural Interior Ink strictly on the
-    already-clean Pass B1 image, sepia #2E241C, coherence aniso > 0.25,
-    1.0-1.5 texels @ 512px, skin/grass/signage/cutout guards)
+    Anisotropic Kuwahara + style-specific pigment alignment across 5 presets:
+    Muc Mai Lacquer Alignment or Anime Pigment Cleanse)
+  - buildInteriorInkWgsl: Pass B2 (Selective Interior Linework strictly on the
+    already-clean Pass B1 image: sepia #2E241C for Muc Mai; indigo-brown
+    #2B253A blended with base pigment for Anime with coherence aniso > 0.28,
+    0 lines on terrain/foliage, skin <= 0.04, signage preserved)
 
 ===========================================================================
 */
 
 export type StylizePreset = "terrain" | "architecture" | "character" | "foliage" | "signage";
+export type StylizedMode = "muc-mai" | "anime";
 
 interface PresetShaderConfig {
 	readonly radiusLow: number;
@@ -79,6 +83,60 @@ const PRESET_CONFIG: Record<StylizePreset, PresetShaderConfig> = {
 		inkMaxAlpha: 0.22,
 		inkEdgeLow: 0.20,
 		inkEdgeHigh: 0.40,
+		modeCode: 4
+	}
+};
+
+// Anime v1 UV-space preset parameters (Docs/Art/anime-look-v1.md section 3.2).
+const ANIME_PRESET_CONFIG: Record<StylizePreset, PresetShaderConfig> = {
+	terrain: {
+		radiusLow: 3.0,
+		radiusHigh: 4.0,
+		q: 8.0,
+		maxAspect: 2.8,
+		inkMaxAlpha: 0.0,
+		inkEdgeLow: 1.0,
+		inkEdgeHigh: 1.0,
+		modeCode: 0
+	},
+	architecture: {
+		radiusLow: 3.0,
+		radiusHigh: 4.0,
+		q: 9.0,
+		maxAspect: 2.8,
+		inkMaxAlpha: 0.36,
+		inkEdgeLow: 0.15,
+		inkEdgeHigh: 0.34,
+		modeCode: 1
+	},
+	character: {
+		radiusLow: 2.0,
+		radiusHigh: 3.0,
+		q: 9.5,
+		maxAspect: 2.6,
+		inkMaxAlpha: 0.30,
+		inkEdgeLow: 0.16,
+		inkEdgeHigh: 0.36,
+		modeCode: 2
+	},
+	foliage: {
+		radiusLow: 2.0,
+		radiusHigh: 2.0,
+		q: 6.5,
+		maxAspect: 2.4,
+		inkMaxAlpha: 0.0,
+		inkEdgeLow: 1.0,
+		inkEdgeHigh: 1.0,
+		modeCode: 3
+	},
+	signage: {
+		radiusLow: 1.0,
+		radiusHigh: 1.75,
+		q: 10.5,
+		maxAspect: 2.2,
+		inkMaxAlpha: 0.18,
+		inkEdgeLow: 0.22,
+		inkEdgeHigh: 0.42,
 		modeCode: 4
 	}
 };
@@ -239,45 +297,85 @@ fn rgbToYCbCrWeighted(c: vec3f) -> vec3f {
 buildKuwaharaWgsl
 
 Pass B1: 2x directional sharp upscale + 8-sector Anisotropic Kuwahara +
-Lacquer Pigment Alignment.
+style-specific pigment alignment (Muc Mai Lacquer or Anime Pigment Cleanse).
 ================
 */
-export function buildKuwaharaWgsl( preset: StylizePreset, alphaWeighted: boolean ): string {
-	const cfg = PRESET_CONFIG[preset];
-	return `
-@group(0) @binding(0) var srcTex: texture_2d<f32>;
-@group(0) @binding(1) var srcSampler: sampler;
-@group(0) @binding(2) var tensorTex: texture_2d<f32>;
-@group(0) @binding(3) var tensorSampler: sampler;
+export function buildKuwaharaWgsl(
+	preset: StylizePreset,
+	alphaWeighted: boolean,
+	style: StylizedMode = "muc-mai"
+): string {
+	const cfg = style === "anime" ? ANIME_PRESET_CONFIG[preset] : PRESET_CONFIG[preset];
+	const pigmentFn = style === "anime" ?
+		`
+fn harmonizePigment(rgbIn: vec3f) -> vec3f {
+	let c = clamp(rgbIn, vec3f(0.0), vec3f(1.0));
+	let luma = dot(c, vec3f(0.299, 0.587, 0.114));
+	let hsv = rgbToHsv(c);
+	var h = hsv.x;
+	var s = hsv.y;
+	var v = hsv.z;
 
-const ALPHA_WEIGHTED: bool = ${alphaWeighted ? "true" : "false"};
-const PRESET_MODE: i32 = ${cfg.modeCode};
-const RADIUS_LOW: f32 = ${cfg.radiusLow.toFixed( 2 )};
-const RADIUS_HIGH: f32 = ${cfg.radiusHigh.toFixed( 2 )};
-const BASE_Q: f32 = ${cfg.q.toFixed( 2 )};
-const MAX_ASPECT: f32 = ${cfg.maxAspect.toFixed( 2 )};
+	// Anime Pigment Cleanse (Docs/Art/anime-look-v1.md section 3.2):
+	// Clean out muddy 2005 olive/brown DXT grime with bounded chroma <= 1.12
+	// so surfaces enter 3D cel-shading luminous and clean without clipping highlights.
+	let greenW = hueRangeWeight(h, 110.0, 42.0, 12.0) * smoothstep(0.10, 0.22, s);
+	if (PRESET_MODE == 0) {
+		// Terrain meadow grass: lift dark muddy 2005 olive cleanly into natural Ghibli/Genshin green (matching M06 target, non-neon).
+		h = pullHueDeg(h, 98.0, greenW * 0.40);
+		let darkGrassW = greenW * (1.0 - smoothstep(0.56, 0.80, v));
+		s *= mix(1.0, 0.80, greenW);
+		v = mix(v, mix(0.58, 0.80, pow(max(v, 0.001), 0.64)), darkGrassW * 0.80);
 
-${FULLSCREEN_VERTEX_WGSL}
-${HSV_HELPERS_WGSL}
-
-fn sampleSharpSrc(uv: vec2f, invSrc: vec2f, tangent: vec2f, aniso: f32, isUpscaled: bool) -> vec4f {
-	let c = textureSampleLevel(srcTex, srcSampler, uv, 0.0);
-	if (!isUpscaled || ALPHA_WEIGHTED) {
-		return c;
+		// Clean dark muddy grassland dirt patches toward soft warm golden-sand anime earth (zero harsh orange).
+		let dirtW = hueRangeWeight(h, 38.0, 20.0, 10.0) * smoothstep(0.16, 0.30, s) * (1.0 - smoothstep(0.52, 0.74, v));
+		s *= mix(1.0, 0.66, dirtW);
+		v = mix(v, mix(0.48, 0.70, pow(max(v, 0.001), 0.70)), dirtW * 0.56);
+	} else if (PRESET_MODE == 3) {
+		// Tree foliage: crisp fresh green/sunlit canopy without bleaching value.
+		h = pullHueDeg(h, 98.0, greenW * 0.16);
+		s *= mix(1.0, 1.10, greenW);
+		let deepFolW = greenW * (1.0 - smoothstep(0.30, 0.54, v));
+		v = mix(v, mix(0.36, 0.60, pow(max(v, 0.001), 0.78)), deepFolW * 0.34);
 	}
-	let nDir = vec2f(-tangent.y, tangent.x);
-	let p1 = textureSampleLevel(srcTex, srcSampler, uv + nDir * invSrc * 0.75, 0.0).rgb;
-	let n1 = textureSampleLevel(srcTex, srcSampler, uv - nDir * invSrc * 0.75, 0.0).rgb;
-	let avg = 0.5 * (p1 + n1);
-	let detail = c.rgb - avg;
-	let sharpAmt = mix(0.18, 0.42, aniso);
-	let lo = min(c.rgb, min(p1, n1));
-	let hi = max(c.rgb, max(p1, n1));
-	let sharpened = clamp(c.rgb + detail * sharpAmt, lo, hi);
-	return vec4f(sharpened, c.a);
-}
 
-fn harmonizeLacquer(rgbIn: vec3f) -> vec3f {
+	let redW = hueRangeWeight(h, 6.0, 16.0, 8.0) * smoothstep(0.24, 0.36, s);
+	h = pullHueDeg(h, 6.0, redW * 0.14);
+	s *= mix(1.0, 1.11, redW);
+
+	let goldW = hueRangeWeight(h, 44.0, 13.0, 8.0) * smoothstep(0.24, 0.36, s);
+	s *= mix(1.0, 1.10, goldW);
+	v = min(0.94, v * mix(1.0, 1.07, goldW));
+
+	let blueW = hueRangeWeight(h, 206.0, 28.0, 12.0) * smoothstep(0.10, 0.22, s);
+	h = pullHueDeg(h, 202.0, blueW * 0.22);
+	s = min(0.84, s * mix(1.0, 1.12, blueW) + 0.07 * blueW);
+	v = mix(v, min(0.84, v * 1.14 + 0.04), blueW * 0.55);
+
+	// Architecture limestone / plaza stone: neutralize muddy 2005 warm-brown cast into crisp anime limestone
+	// calibrated for G1 plaza meanL ~180-192 (protects rich crimson, gold, blue roof, and dark wood).
+	if (PRESET_MODE == 1) {
+		let paleStoneW = (1.0 - smoothstep(0.24, 0.38, s)) * smoothstep(0.22, 0.38, luma) * (1.0 - max(max(redW, goldW), blueW));
+		s *= mix(1.0, 0.64, paleStoneW);
+		v = mix(v, mix(0.55, 0.78, pow(max(v, 0.001), 0.72)), paleStoneW * 0.46);
+	}
+
+	// Clean muddy greenish/gray 2005 moss tint off neutral stone while keeping bright stone unclipped.
+	let muddyStoneW = hueRangeWeight(h, 80.0, 34.0, 12.0)
+		* (1.0 - smoothstep(0.18, 0.30, s))
+		* smoothstep(0.10, 0.22, luma)
+		* (1.0 - smoothstep(0.56, 0.74, luma));
+	s *= mix(1.0, 0.60, muddyStoneW);
+
+	// Gentle lift on very dark muddy 2005 shadows (never clip bright stone >0.65).
+	let deepShadowW = (1.0 - smoothstep(0.16, 0.36, v)) * smoothstep(0.02, 0.08, v);
+	v = mix(v, v + 0.065, deepShadowW * 0.68);
+
+	var outRgb = hsvToRgb(vec3f(h, clamp(s, 0.0, 0.94), clamp(v, 0.0, 0.95)));
+	return clamp(outRgb, vec3f(0.0), vec3f(1.0));
+}` :
+		`
+fn harmonizePigment(rgbIn: vec3f) -> vec3f {
 	let c = clamp(rgbIn, vec3f(0.0), vec3f(1.0));
 	let luma = dot(c, vec3f(0.299, 0.587, 0.114));
 	let hsv = rgbToHsv(c);
@@ -336,7 +434,40 @@ fn harmonizeLacquer(rgbIn: vec3f) -> vec3f {
 	outRgb += vec3f(localLift * 1.02, localLift, localLift * 0.94);
 
 	return clamp(outRgb, vec3f(0.0), vec3f(1.0));
+}`;
+	return `
+@group(0) @binding(0) var srcTex: texture_2d<f32>;
+@group(0) @binding(1) var srcSampler: sampler;
+@group(0) @binding(2) var tensorTex: texture_2d<f32>;
+@group(0) @binding(3) var tensorSampler: sampler;
+
+const ALPHA_WEIGHTED: bool = ${alphaWeighted ? "true" : "false"};
+const PRESET_MODE: i32 = ${cfg.modeCode};
+const RADIUS_LOW: f32 = ${cfg.radiusLow.toFixed( 2 )};
+const RADIUS_HIGH: f32 = ${cfg.radiusHigh.toFixed( 2 )};
+const BASE_Q: f32 = ${cfg.q.toFixed( 2 )};
+const MAX_ASPECT: f32 = ${cfg.maxAspect.toFixed( 2 )};
+
+${FULLSCREEN_VERTEX_WGSL}
+${HSV_HELPERS_WGSL}
+
+fn sampleSharpSrc(uv: vec2f, invSrc: vec2f, tangent: vec2f, aniso: f32, isUpscaled: bool) -> vec4f {
+	let c = textureSampleLevel(srcTex, srcSampler, uv, 0.0);
+	if (!isUpscaled || ALPHA_WEIGHTED) {
+		return c;
+	}
+	let nDir = vec2f(-tangent.y, tangent.x);
+	let p1 = textureSampleLevel(srcTex, srcSampler, uv + nDir * invSrc * 0.75, 0.0).rgb;
+	let n1 = textureSampleLevel(srcTex, srcSampler, uv - nDir * invSrc * 0.75, 0.0).rgb;
+	let avg = 0.5 * (p1 + n1);
+	let detail = c.rgb - avg;
+	let sharpAmt = mix(0.18, 0.42, aniso);
+	let lo = min(c.rgb, min(p1, n1));
+	let hi = max(c.rgb, max(p1, n1));
+	let sharpened = clamp(c.rgb + detail * sharpAmt, lo, hi);
+	return vec4f(sharpened, c.a);
 }
+${pigmentFn}
 
 @fragment fn fs(v: V) -> @location(0) vec4f {
 	let srcDims = vec2f(textureDimensions(srcTex));
@@ -471,7 +602,7 @@ fn harmonizeLacquer(rgbIn: vec3f) -> vec3f {
 	let kuwaharaRgb = select(center.rgb, accRgb / accW, accW > 1e-5);
 	let sharpBlend = select(0.0, smoothstep(0.28, 0.52, edgeStrength) * 0.25, isUpscaled && PRESET_MODE == 4);
 	let cleanRgb = mix(kuwaharaRgb, center.rgb, sharpBlend);
-	let finalRgb = harmonizeLacquer(cleanRgb);
+	let finalRgb = harmonizePigment(cleanRgb);
 	return vec4f(finalRgb, center.a);
 }
 `;
@@ -481,12 +612,32 @@ fn harmonizeLacquer(rgbIn: vec3f) -> vec3f {
 ================
 buildInteriorInkWgsl
 
-Pass B2: Structural Interior Ink strictly on the already-clean Pass B1 image
-(zero raw DXT sampling), sepia #2E241C, coherence aniso > 0.25, 1.0-1.5 texels.
+Pass B2: Selective Interior Linework strictly on the already-clean Pass B1 image
+(zero raw DXT sampling).
+  - Muc Mai: sepia #2E241C, coherence aniso > 0.25, 1.0-1.5 texels.
+  - Anime: indigo-brown #2B253A blended with clean base pigment
+    (mix(cleanRgb * 0.30, #2B253A, 0.70)), coherence aniso > 0.28,
+    0.85-1.25 texels, 0 lines on terrain/foliage, skin <= 0.04.
 ================
 */
-export function buildInteriorInkWgsl( preset: StylizePreset, alphaWeighted: boolean ): string {
-	const cfg = PRESET_CONFIG[preset];
+export function buildInteriorInkWgsl(
+	preset: StylizePreset,
+	alphaWeighted: boolean,
+	style: StylizedMode = "muc-mai"
+): string {
+	const isAnime = style === "anime";
+	const cfg = isAnime ? ANIME_PRESET_CONFIG[preset] : PRESET_CONFIG[preset];
+	const inkRgbLiteral = isAnime ?
+		"vec3f(0.1686, 0.1451, 0.2275); // #2B253A" :
+		"vec3f(0.1804, 0.1412, 0.1098); // #2E241C";
+	const nStep1 = isAnime ? "0.95" : "1.15";
+	const nStep2 = isAnime ? "1.85" : "2.15";
+	const cohLow = isAnime ? "0.28" : "0.24";
+	const cohHigh = isAnime ? "0.46" : "0.42";
+	const skinMax = isAnime ? "0.02" : "0.08";
+	const inkMixExpr = isAnime ?
+		"let inkRgb = mix(c0.rgb * 0.30, BASE_INK, 0.70);\n\tlet outRgb = mix(c0.rgb, inkRgb, inkAlpha);" :
+		"let outRgb = mix(c0.rgb, BASE_INK, inkAlpha);";
 	return `
 @group(0) @binding(0) var cleanTex: texture_2d<f32>;
 @group(0) @binding(1) var cleanSampler: sampler;
@@ -498,7 +649,7 @@ const PRESET_MODE: i32 = ${cfg.modeCode};
 const INK_MAX_ALPHA: f32 = ${cfg.inkMaxAlpha.toFixed( 3 )};
 const INK_EDGE_LOW: f32 = ${cfg.inkEdgeLow.toFixed( 3 )};
 const INK_EDGE_HIGH: f32 = ${cfg.inkEdgeHigh.toFixed( 3 )};
-const SEPIA_INK: vec3f = vec3f(0.1804, 0.1412, 0.1098); // #2E241C
+const BASE_INK: vec3f = ${inkRgbLiteral}
 
 ${FULLSCREEN_VERTEX_WGSL}
 ${HSV_HELPERS_WGSL}
@@ -519,10 +670,10 @@ fn luma(c: vec3f) -> f32 {
 	let aniso = clamp(st.z, 0.0, 1.0);
 	let nDir = vec2f(-tangent.y, tangent.x);
 
-	let sP1 = textureSampleLevel(cleanTex, cleanSampler, uv + nDir * invDst * 1.15, 0.0);
-	let sN1 = textureSampleLevel(cleanTex, cleanSampler, uv - nDir * invDst * 1.15, 0.0);
-	let sP2 = textureSampleLevel(cleanTex, cleanSampler, uv + nDir * invDst * 2.15, 0.0);
-	let sN2 = textureSampleLevel(cleanTex, cleanSampler, uv - nDir * invDst * 2.15, 0.0);
+	let sP1 = textureSampleLevel(cleanTex, cleanSampler, uv + nDir * invDst * ${nStep1}, 0.0);
+	let sN1 = textureSampleLevel(cleanTex, cleanSampler, uv - nDir * invDst * ${nStep1}, 0.0);
+	let sP2 = textureSampleLevel(cleanTex, cleanSampler, uv + nDir * invDst * ${nStep2}, 0.0);
+	let sN2 = textureSampleLevel(cleanTex, cleanSampler, uv - nDir * invDst * ${nStep2}, 0.0);
 	let sL = textureSampleLevel(cleanTex, cleanSampler, uv + vec2f(-invDst.x, 0.0), 0.0);
 	let sR = textureSampleLevel(cleanTex, cleanSampler, uv + vec2f(invDst.x, 0.0), 0.0);
 	let sU = textureSampleLevel(cleanTex, cleanSampler, uv + vec2f(0.0, -invDst.y), 0.0);
@@ -546,7 +697,7 @@ fn luma(c: vec3f) -> f32 {
 	let stepSignal = (dLum + 0.42 * dChr) * 0.72 * darkSide;
 
 	let structSignal = max(max(dirValley, isoValley * 0.88), stepSignal);
-	let coherence = smoothstep(0.24, 0.42, aniso);
+	let coherence = smoothstep(${cohLow}, ${cohHigh}, aniso);
 	let rawInk = smoothstep(INK_EDGE_LOW, INK_EDGE_HIGH, structSignal) * coherence;
 
 	var presetMax = INK_MAX_ALPHA;
@@ -557,11 +708,11 @@ fn luma(c: vec3f) -> f32 {
 		presetMax *= (1.0 - grassMask);
 	}
 	if (PRESET_MODE == 2) {
-		let skinMask = hueRangeWeight(hsv.x, 24.0, 12.0, 8.0)
+		let skinMask = hueRangeWeight(hsv.x, 24.0, 14.0, 8.0)
 			* smoothstep(0.12, 0.20, hsv.y)
-			* (1.0 - smoothstep(0.44, 0.56, hsv.y))
+			* (1.0 - smoothstep(0.46, 0.56, hsv.y))
 			* smoothstep(0.38, 0.48, l0);
-		presetMax = mix(presetMax, 0.08, skinMask);
+		presetMax = mix(presetMax, ${skinMax}, skinMask);
 	}
 	if (PRESET_MODE == 4) {
 		let darkStroke = 1.0 - smoothstep(0.26, 0.44, l0);
@@ -576,7 +727,7 @@ fn luma(c: vec3f) -> f32 {
 
 	let darkFloorGuard = smoothstep(0.06, 0.18, l0);
 	let inkAlpha = clamp(rawInk * presetMax * alphaGuard * darkFloorGuard, 0.0, presetMax);
-	let outRgb = mix(c0.rgb, SEPIA_INK, inkAlpha);
+	${inkMixExpr}
 	return vec4f(outRgb, c0.a);
 }
 `;

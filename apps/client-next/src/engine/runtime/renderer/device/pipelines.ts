@@ -8,33 +8,24 @@ mip generation, and the samplers they bind.
 
 ===========================================================================
 */
-import { NATIVE_CHARACTER_LIGHTING } from "@/engine/foundation/rendering/video-options";
+import { NATIVE_CHARACTER_LIGHTING, type VisualStyle } from "@/engine/foundation/rendering/video-options";
 import {
 	ENVIRONMENT_STRUCT_WGSL,
 	INK_WASH_IMAGE_MRT_SOURCE,
 	inkWashGeometrySource,
 	inkWashSkyShaderSource
 } from "./ink-wash-shader";
+import { animeGeometrySource, animeSkyShaderSource } from "./anime-shader";
 import { MSAA_SAMPLE_COUNT } from "./msaa";
 import {
-	D3DBLEND_BLENDFACTOR,
-	D3DBLEND_BOTHINVSRCALPHA,
-	D3DBLEND_BOTHSRCALPHA,
-	D3DBLEND_DESTALPHA,
-	D3DBLEND_DESTCOLOR,
-	D3DBLEND_INVBLENDFACTOR,
-	D3DBLEND_INVDESTALPHA,
-	D3DBLEND_INVDESTCOLOR,
-	D3DBLEND_INVSRCALPHA,
-	D3DBLEND_INVSRCCOLOR,
-	D3DBLEND_ONE,
-	D3DBLEND_SRCALPHA,
-	D3DBLEND_SRCALPHASAT,
-	D3DBLEND_SRCCOLOR,
-	D3DBLEND_ZERO,
-	type BlendPair,
-	validBlend
-} from "@/engine/foundation/rendering/blend-state";
+	blendState,
+	COMMON_GEOMETRY_STATES,
+	DEFAULT_BLEND,
+	geometryPipelineKey,
+	type GeometryPipelineState
+} from "./pipeline-blend";
+
+export { blendState, DEFAULT_BLEND, geometryPipelineKey, type GeometryPipelineState };
 
 /*
 ================
@@ -51,8 +42,8 @@ export interface SceneSurface {
 	readonly sceneFloat?: boolean;
 	readonly msaa?: boolean;
 	readonly fullscreenPreview?: boolean;
-	readonly inkWash?: boolean;
-	readonly inkWashMrt?: boolean;
+	readonly visualStyle?: VisualStyle;
+	readonly styleMrt?: boolean;
 }
 
 /*
@@ -64,188 +55,23 @@ families here and the device's sky draws (device.ts) key by it.
 ================
 */
 export function sceneStageKey(
-	{ sceneFloat = false, msaa = false, inkWash = false, inkWashMrt = false }: SceneSurface
+	{ sceneFloat = false, msaa = false, visualStyle = "default", styleMrt = false }: SceneSurface
 ) {
-	return (sceneFloat ? "hdr" : "ldr") + (msaa ? "|msaa" : "") + (inkWash ? "|iw" : "") + (inkWashMrt ? "|mrt" : "");
+	const styleTag = visualStyle === "default" ? "" : `|${visualStyle}`;
+	return (sceneFloat ? "hdr" : "ldr") + (msaa ? "|msaa" : "") + styleTag + (styleMrt ? "|mrt" : "");
 }
 
-// The pair a material that blends without naming one draws with.
-export const DEFAULT_BLEND: BlendPair = Object.freeze( {
-	source: D3DBLEND_SRCALPHA,
-	destination: D3DBLEND_INVSRCALPHA
-} );
-
-// Experimental video stages (Experimental > Image / World). Each is off by
-// default, which is the native frame; env.stages carries the switches
-// (x height fog; y sun direction; z and w retired, always 0).
-// Water reflection and equipment shine are native options (Video slots 4
-// and 6), not experimental stages.
-//
-// Height fog - a deliberate deviation from the retail D3DFOG_LINEAR the
-// native client authored (EnvironmentVectorTrack_SampleAtTime start/end): the same start/end
-// uniforms drive an exp2 falloff with a height term and a horizon tint,
-// which keeps the mid-range clear, softens the horizon and lets peaks
-// rise out of the haze. Off, the retail linear ramp and colours stand.
-const FOG_EXP2_REACH = 2.5; // exp2 factor reaches 1 - 1/255 at the fog end
-const FOG_HEIGHT_FALLOFF = 0.004; // fog density e-folds 250 m above the eye
-const FOG_SKY_TINT = 0.3; // global fog colour blended toward the horizon colour
-
-// Port-only, not native: Sun direction replaces the pinned diagonal light
-// (0.707, 0.707, 0) for every surface and every hour; only its colour
-// animates. The deviation rides the sky's sun arc (env.sunDirection,
-// world-environment.ts packs it) so dawn and dusk rake across geometry.
-
-// Port-only, not native: Textured horizon changes the flat fog applied to
-// terrain past the detail band (8ABFD0): 2005 minification aliased there.
-// Authored mip levels remain unchanged. Single-level terrain textures can
-// alias at grazing angles when the textured band is exposed. Off, the
-// native flat fog return stands.
-
-// Port-only, not native: the second experimental stages vec4 (byte 368 of
-// the environment block; env.stages2 in WGSL) switches the lighting
-// stages of the 2026-10-08 wave: x the HDR intermediate with its tone map,
-// y the sun shadow cascade, z per-pixel character and object lighting,
-// w the ambient occlusion of the previous frame's depth (#2094).
-//
-// HDR - the scene renders into an rgba16float intermediate and the
-// presentation applies a filmic tone map. The 2005 frame is authored
-// display-referred LDR, so the only values above 1.0 are the stages that
-// lift them (the sun disc gain below); the tone map is the fitted ACES
-// curve of hdr.ts, shared by the bloom owner's float composite.
-const SUN_HDR_GAIN = 4.0; // sun disc radiance multiplier while the HDR stage is on
-
-// Sun shadow - one orthographic cascade covering SHADOW_EXTENT world units
-// around the eye (sun-shadow-math.ts builds the matrix), 2048 taps with a
-// 3x3 hardware PCF, fading to unshadowed at the cascade border so the
-// boundary never shows a hard step.
-const SUN_SHADOW_STRENGTH = 1.0; // fraction of the diffuse term a full shadow removes
-const SUN_SHADOW_TEXEL = 1.0 / 2048.0; // one cascade tap in shadow-map UV space
-const SUN_SHADOW_FADE = 0.45; // border fraction where the cascade fade begins
+const FOG_EXP2_REACH = 2.5;
+const FOG_HEIGHT_FALLOFF = 0.004;
+const FOG_SKY_TINT = 0.3;
+const SUN_HDR_GAIN = 4.0;
+const SUN_SHADOW_STRENGTH = 1.0;
+const SUN_SHADOW_TEXEL = 1.0 / 2048.0;
+const SUN_SHADOW_FADE = 0.45;
 
 // Anisotropic filtering - the experimental sampler level; retail is 1.
 const ANISOTROPY = 16;
 
-/*
-================
-blendFactor
-
-One D3DBLEND factor as WebGPU's. The back buffer is X8R8G8B8, so
-DESTALPHA reads 1 and INVDESTALPHA 0; BLENDFACTOR reads the pass's blend
-constant (D3DRS_BLENDFACTOR, which the frame owner holds).
-================
-*/
-function blendFactor( factor: number ): GPUBlendFactor {
-	switch ( factor ) {
-		case D3DBLEND_ZERO:
-		case D3DBLEND_INVDESTALPHA:
-			return "zero";
-		case D3DBLEND_ONE:
-		case D3DBLEND_DESTALPHA:
-			return "one";
-		case D3DBLEND_SRCCOLOR:
-			return "src";
-		case D3DBLEND_INVSRCCOLOR:
-			return "one-minus-src";
-		case D3DBLEND_SRCALPHA:
-			return "src-alpha";
-		case D3DBLEND_INVSRCALPHA:
-			return "one-minus-src-alpha";
-		case D3DBLEND_DESTCOLOR:
-			return "dst";
-		case D3DBLEND_INVDESTCOLOR:
-			return "one-minus-dst";
-		case D3DBLEND_SRCALPHASAT:
-			return "src-alpha-saturated";
-		case D3DBLEND_BLENDFACTOR:
-			return "constant";
-		case D3DBLEND_INVBLENDFACTOR:
-			return "one-minus-constant";
-		default:
-			throw Error( "Undefined D3D blend factor" );
-	}
-}
-
-/*
-================
-blendState
-
-A D3D9 SRCBLEND/DESTBLEND pair as the WebGPU blend the fixed-function
-pipeline applies. Without D3DRS_SEPARATEALPHABLENDENABLE alpha blends with
-the same factors; BOTHSRCALPHA and BOTHINVSRCALPHA, as the source, set
-both factors.
-================
-*/
-export function blendState( pair: BlendPair ): GPUBlendState {
-	if ( !validBlend( pair ) ) throw Error( "Undefined D3D blend pair" );
-	let source = pair.source, destination = pair.destination;
-	if ( source === D3DBLEND_BOTHSRCALPHA ) {
-		source = D3DBLEND_SRCALPHA;
-		destination = D3DBLEND_INVSRCALPHA;
-	} else if ( source === D3DBLEND_BOTHINVSRCALPHA ) {
-		source = D3DBLEND_INVSRCALPHA;
-		destination = D3DBLEND_SRCALPHA;
-	}
-	const component: GPUBlendComponent = {
-		srcFactor: blendFactor( source ),
-		dstFactor: blendFactor( destination ),
-		operation: "add"
-	};
-	return { color: component, alpha: component };
-}
-
-/*
-================
-GeometryPipelineState
-
-What a geometry draw's pipeline varies by: its D3D blend pair (null draws
-opaque), back-face culling, depth writes and the depth test.
-================
-*/
-export interface GeometryPipelineState {
-	readonly blend: BlendPair | null;
-	readonly cull: boolean;
-	readonly depthWrite: boolean;
-	readonly depthCompare: "less-equal" | "always";
-}
-
-/*
-================
-geometryPipelineKey
-================
-*/
-export function geometryPipelineKey( state: GeometryPipelineState ): string {
-	const blend = state.blend ? `${state.blend.source}/${state.blend.destination}` : "opaque";
-	return `${blend}|${state.cull ? "cull" : "none"}|${state.depthWrite ? "write" : "keep"}|${state.depthCompare}`;
-}
-
-// The states every scene draws with, compiled before the device runs:
-// opaque, alpha blended (with and without depth writes), additive, the
-// lightmap multiply, and the no-test passes (sky, deferred particles,
-// ground decals), each culled and not.
-const COMMON_GEOMETRY_STATES: readonly GeometryPipelineState[] = [ false, true ].flatMap( cull => [
-	{ blend: null, cull, depthWrite: true, depthCompare: "less-equal" as const },
-	{ blend: DEFAULT_BLEND, cull, depthWrite: false, depthCompare: "less-equal" as const },
-	{ blend: DEFAULT_BLEND, cull, depthWrite: true, depthCompare: "less-equal" as const },
-	{
-		blend: { source: D3DBLEND_SRCALPHA, destination: D3DBLEND_ONE },
-		cull,
-		depthWrite: false,
-		depthCompare: "less-equal" as const
-	},
-	{
-		blend: { source: D3DBLEND_ZERO, destination: D3DBLEND_SRCCOLOR },
-		cull,
-		depthWrite: false,
-		depthCompare: "less-equal" as const
-	},
-	{ blend: DEFAULT_BLEND, cull, depthWrite: false, depthCompare: "always" as const },
-	{
-		blend: { source: D3DBLEND_SRCALPHA, destination: D3DBLEND_ONE },
-		cull,
-		depthWrite: false,
-		depthCompare: "always" as const
-	}
-] );
 /*
 ================
 createPipelines
@@ -340,10 +166,12 @@ fn skyNoise(p:vec2f)->f32{
 	// lazily-filled map keyed by the pair.
 	const skyStagePipelines = new Map<string, GPURenderPipeline>(),
 		imageStagePipelines = new Map<string, GPURenderPipeline>();
-	// Lazy Muc Mai v2 shader modules: compiled only when Visual === "muc-mai",
-	// so a Default device never compiles or allocates them.
+	// Lazy visual-style shader modules: compiled strictly on first use of each
+	// style ("muc-mai" or "anime"), so Default compiles none of them.
 	let inkWashSkyShader: GPUShaderModule | undefined,
 		inkWashSkyMrtShader: GPUShaderModule | undefined,
+		animeSkyShader: GPUShaderModule | undefined,
+		animeSkyMrtShader: GPUShaderModule | undefined,
 		imageMrtShader: GPUShaderModule | undefined;
 	/*
 	================
@@ -357,9 +185,9 @@ fn skyNoise(p:vec2f)->f32{
 	function stageSibling(
 		family: Map<string, GPURenderPipeline>,
 		module: GPUShaderModule,
-		{ sceneFloat = false, msaa = false, inkWash = false, inkWashMrt = false }: SceneSurface
+		{ sceneFloat = false, msaa = false, visualStyle = "default", styleMrt = false }: SceneSurface
 	) {
-		const key = sceneStageKey( { sceneFloat, msaa, inkWash, inkWashMrt } );
+		const key = sceneStageKey( { sceneFloat, msaa, visualStyle, styleMrt } );
 		let selected = family.get( key );
 		if ( !selected ) {
 			selected = created.createRenderPipeline( {
@@ -370,7 +198,7 @@ fn skyNoise(p:vec2f)->f32{
 					entryPoint: "fs",
 					targets: [
 						{ format: sceneFloat ? SCENE_FLOAT_FORMAT : format },
-						...(inkWashMrt ? [ { format: "rgba8unorm" as const } ] : [])
+						...(styleMrt ? [ { format: "rgba8unorm" as const } ] : [])
 					]
 				},
 				primitive: { topology: "triangle-list" },
@@ -788,11 +616,15 @@ if(env.stages2.w>0.5&&material.reflection.z>0.5&&material.skin.z==0.0&&material.
 	const geometryShader = created.createShaderModule( { code: geometrySource( false ) } );
 	// The row-state variant, compiled when the first draw with row states asks.
 	let rowStateShader: GPUShaderModule | undefined;
-	// Lazy Muc Mai v2 geometry shader siblings (compiled only when Visual === "muc-mai").
+	// Lazy visual-style geometry shader siblings (compiled strictly on first use of each style).
 	let inkWashGeometryShader: GPUShaderModule | undefined,
 		inkWashGeometryMrtShader: GPUShaderModule | undefined,
 		inkWashRowStateShader: GPUShaderModule | undefined,
-		inkWashRowStateMrtShader: GPUShaderModule | undefined;
+		inkWashRowStateMrtShader: GPUShaderModule | undefined,
+		animeGeometryShader: GPUShaderModule | undefined,
+		animeGeometryMrtShader: GPUShaderModule | undefined,
+		animeRowStateShader: GPUShaderModule | undefined,
+		animeRowStateMrtShader: GPUShaderModule | undefined;
 	/*
 	================
 	geometryDescriptor
@@ -806,7 +638,7 @@ if(env.stages2.w>0.5&&material.reflection.z>0.5&&material.skin.z==0.0&&material.
 		target: GPUTextureFormat = format,
 		previewCoverage = false,
 		module = geometryShader,
-		inkWashMrt = false
+		styleMrt = false
 	): GPURenderPipelineDescriptor => {
 		const blend = state.blend ? blendState( state.blend ) : undefined;
 		const overwrite = blend?.color.srcFactor === "one" && blend.color.dstFactor === "zero";
@@ -845,7 +677,7 @@ if(env.stages2.w>0.5&&material.reflection.z>0.5&&material.skin.z==0.0&&material.
 					{ format: target, ...(blend ? { blend } : {}) },
 					// Non-depth-writing overlays (lightmaps, terrain overlays, decals, particles,
 					// sky meshes) keep writeMask: 0 so they never corrupt underlying normal/matID.
-					...(inkWashMrt ?
+					...(styleMrt ?
 						[
 							state.depthWrite ?
 								{ format: "rgba8unorm" as const } :
@@ -936,9 +768,12 @@ if(env.stages2.w>0.5&&material.reflection.z>0.5&&material.skin.z==0.0&&material.
 			return anisotropic ? anisotropicLightmapSampler : lightmapSampler;
 		},
 		sky( surface: SceneSurface = {} ) {
-			if ( !surface.sceneFloat && !surface.msaa && !surface.inkWash && !surface.inkWashMrt ) return skyPipeline!;
-			const module = surface.inkWash ?
-				(surface.inkWashMrt ?
+			const style = surface.visualStyle ?? "default";
+			const mrt = surface.styleMrt === true;
+			if ( !surface.sceneFloat && !surface.msaa && style === "default" && !mrt ) return skyPipeline!;
+			let module = skyShader;
+			if ( style === "muc-mai" ) {
+				module = mrt ?
 					(inkWashSkyMrtShader ??= created.createShaderModule( {
 						label: "ink-wash-sky-mrt",
 						code: inkWashSkyShaderSource( true )
@@ -946,29 +781,45 @@ if(env.stages2.w>0.5&&material.reflection.z>0.5&&material.skin.z==0.0&&material.
 					(inkWashSkyShader ??= created.createShaderModule( {
 						label: "ink-wash-sky",
 						code: inkWashSkyShaderSource( false )
-					} ))) :
-				skyShader;
-			return stageSibling( skyStagePipelines, module, surface );
+					} ));
+			} else if ( style === "anime" ) {
+				module = mrt ?
+					(animeSkyMrtShader ??= created.createShaderModule( {
+						label: "anime-sky-mrt",
+						code: animeSkyShaderSource( true )
+					} )) :
+					(animeSkyShader ??= created.createShaderModule( {
+						label: "anime-sky",
+						code: animeSkyShaderSource( false )
+					} ));
+			}
+			return stageSibling( skyStagePipelines, module, { ...surface, visualStyle: style, styleMrt: mrt } );
 		},
 		mips: () => mipPipeline!,
 		image( surface: SceneSurface = {} ) {
-			if ( !surface.sceneFloat && !surface.msaa && !surface.inkWashMrt ) return pipeline!;
-			const module = surface.inkWashMrt ?
+			const mrt = surface.styleMrt === true;
+			if ( !surface.sceneFloat && !surface.msaa && !mrt ) return pipeline!;
+			const module = mrt ?
 				(imageMrtShader ??= created.createShaderModule( {
-					label: "ink-wash-image-mrt",
+					label: "visual-style-image-mrt",
 					code: INK_WASH_IMAGE_MRT_SOURCE
 				} )) :
 				shader;
-			return stageSibling( imageStagePipelines, module, surface );
+			return stageSibling( imageStagePipelines, module, {
+				sceneFloat: surface.sceneFloat,
+				msaa: surface.msaa,
+				visualStyle: "default",
+				styleMrt: mrt
+			} );
 		},
 		/*
 ================
 geometry
 
 The geometry pipeline for state, compiled on first use. The HDR stage's
-rgba16float sibling, the MSAA stage's 4x sibling, and the Muc Mai v2
-ink-wash/MRT siblings compile lazily under the same rule, and so does
-each one's row-state variant (rowStates, for a draw uploaded with
+rgba16float sibling, the MSAA stage's 4x sibling, and the multi-style
+("muc-mai" / "anime") MRT siblings compile lazily under the same rule, and
+so does each one's row-state variant (rowStates, for a draw uploaded with
 Geometry.rowStates).
 ================
 		*/
@@ -978,21 +829,22 @@ Geometry.rowStates).
 				sceneFloat = false,
 				fullscreenPreview = false,
 				msaa = false,
-				inkWash = false,
-				inkWashMrt = false
+				visualStyle = "default",
+				styleMrt = false
 			}: SceneSurface = {},
 			rowStates = false
 		) {
 			const previewCoverage = sceneFloat && fullscreenPreview;
+			const styleTag = visualStyle === "default" ? "" : `|${visualStyle}`;
 			const key = geometryPipelineKey( state ) + (sceneFloat ? "|hdr" : "") +
-				(previewCoverage ? "|preview" : "") + (msaa ? "|msaa" : "") + (inkWash ? "|iw" : "") +
-				(inkWashMrt ? "|mrt" : "") + (rowStates ? "|rows" : "");
+				(previewCoverage ? "|preview" : "") + (msaa ? "|msaa" : "") + styleTag +
+				(styleMrt ? "|mrt" : "") + (rowStates ? "|rows" : "");
 			let selected = geometryPipelines.get( key );
 			if ( !selected ) {
 				let module: GPUShaderModule;
-				if ( inkWash ) {
+				if ( visualStyle === "muc-mai" ) {
 					if ( rowStates ) {
-						module = inkWashMrt ?
+						module = styleMrt ?
 							(inkWashRowStateMrtShader ??= created.createShaderModule( {
 								label: "ink-wash-geometry-rows-mrt",
 								code: inkWashGeometrySource( true, true )
@@ -1002,7 +854,7 @@ Geometry.rowStates).
 								code: inkWashGeometrySource( true, false )
 							} ));
 					} else {
-						module = inkWashMrt ?
+						module = styleMrt ?
 							(inkWashGeometryMrtShader ??= created.createShaderModule( {
 								label: "ink-wash-geometry-mrt",
 								code: inkWashGeometrySource( false, true )
@@ -1010,6 +862,28 @@ Geometry.rowStates).
 							(inkWashGeometryShader ??= created.createShaderModule( {
 								label: "ink-wash-geometry",
 								code: inkWashGeometrySource( false, false )
+							} ));
+					}
+				} else if ( visualStyle === "anime" ) {
+					if ( rowStates ) {
+						module = styleMrt ?
+							(animeRowStateMrtShader ??= created.createShaderModule( {
+								label: "anime-geometry-rows-mrt",
+								code: animeGeometrySource( true, true )
+							} )) :
+							(animeRowStateShader ??= created.createShaderModule( {
+								label: "anime-geometry-rows",
+								code: animeGeometrySource( true, false )
+							} ));
+					} else {
+						module = styleMrt ?
+							(animeGeometryMrtShader ??= created.createShaderModule( {
+								label: "anime-geometry-mrt",
+								code: animeGeometrySource( false, true )
+							} )) :
+							(animeGeometryShader ??= created.createShaderModule( {
+								label: "anime-geometry",
+								code: animeGeometrySource( false, false )
 							} ));
 					}
 				} else {
@@ -1021,7 +895,7 @@ Geometry.rowStates).
 					sceneFloat ? SCENE_FLOAT_FORMAT : format,
 					previewCoverage,
 					module,
-					inkWashMrt
+					styleMrt
 				);
 				if ( msaa ) descriptor.multisample = { count: MSAA_SAMPLE_COUNT };
 				selected = created.createRenderPipeline( descriptor );

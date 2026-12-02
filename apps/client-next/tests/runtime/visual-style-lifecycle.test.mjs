@@ -529,7 +529,7 @@ test("Tier-2 HD override registry covers 11 groups (M01-M11) with 21 unique HD U
 		assert.equal( images.styleStats().overrideUniqueCount, 0 );
 
 		// Enable Muc Mai: both aliased draws share 1 canonical URL -> strictly 1 fetch started!
-		geometry.sceneBindings( false, false, true );
+		geometry.sceneBindings( false, false, "muc-mai" );
 		assert.equal( fetchUrls.length, 1, "two aliased paths sharing one URL trigger strictly 1 fetch" );
 		assert.equal( stylizer.stats().stylizedCount, 2, "Tier-1 renders immediately while Tier-2 loads" );
 		const l1TexA = createdBindGroups.at( -2 ).entries.find( e => e.binding === 4 ).resource.texture;
@@ -610,7 +610,7 @@ test("Tier-2 HD override registry covers 11 groups (M01-M11) with 21 unique HD U
 
 		// Toggle back to Default x5 (including mid-flight cancel): 0 VRAM leak & 0 double-destroy!
 		for ( let c = 0; c < 5; c++ ) {
-			geometry.sceneBindings( false, false, false );
+			geometry.sceneBindings( false, false, "default" );
 			images.clearStylized();
 			assert.equal( images.styleStats().l1VramBytes, 0 );
 			assert.equal( images.styleStats().l2VramBytes, 0 );
@@ -619,10 +619,10 @@ test("Tier-2 HD override registry covers 11 groups (M01-M11) with 21 unique HD U
 			assert.equal( gpu.live(), baselineLive, `cycle ${c}: Default retires 100% L1 + L2 VRAM` );
 
 			// Re-enable Muc Mai and cancel mid-flight before bitmap resolves (still 1 fetch for both aliases).
-			geometry.sceneBindings( false, false, true );
+			geometry.sceneBindings( false, false, "muc-mai" );
 			assert.equal( fetchUrls.length, c + 2 );
 		}
-		geometry.sceneBindings( false, false, false );
+		geometry.sceneBindings( false, false, "default" );
 		images.clearStylized();
 		assert.equal( fetchUrls.at( -1 ).aborted(), true, "clearStylized aborts pending Tier-2 fetch" );
 		assert.equal( gpu.live(), baselineLive );
@@ -739,7 +739,7 @@ test("geometry stylizePresetFor routes all 5 presets accurately, keeps binding 8
 	);
 });
 
-test("createPipelines compiles zero ink-wash shaders at Default and sets writeMask: 0 on non-depth-writing MRT targets", async () => {
+test("createPipelines compiles zero stylized shaders at Default, lazily compiles muc-mai and anime independently, and sets writeMask: 0 on non-depth-writing MRT targets", async () => {
 	const gpu = createStrictGpu(), shaders = [], pipelines = [];
 	const device = {
 		...gpu.device,
@@ -759,22 +759,46 @@ test("createPipelines compiles zero ink-wash shaders at Default and sets writeMa
 	const owner = createPipelines( /** @type {any} */ (device), "bgra8unorm" );
 	await owner.ready;
 	const startupShaders = shaders.length;
-	assert.ok( shaders.every( s => !String( s.label ?? "" ).startsWith( "ink-wash-" ) ) );
+	assert.ok(
+		shaders.every( s =>
+			!String( s.label ?? "" ).startsWith( "ink-wash-" ) && !String( s.label ?? "" ).startsWith( "anime-" )
+		)
+	);
 
 	const beforePipelines = pipelines.length;
 	owner.geometry(
 		{ blend: null, cull: true, depthWrite: true, depthCompare: "less-equal" },
-		{ inkWash: true, inkWashMrt: true }
+		{ visualStyle: "muc-mai", styleMrt: true }
 	);
 	assert.equal( shaders.length, startupShaders + 1 );
+	assert.equal( shaders.at( -1 ).label, "ink-wash-geometry-mrt" );
 	assert.equal( pipelines[beforePipelines].fragment.targets.length, 2 );
 	assert.equal( pipelines[beforePipelines].fragment.targets[1].writeMask, undefined );
 
 	owner.geometry(
 		{ blend: { source: 1, destination: 3 }, cull: false, depthWrite: false, depthCompare: "less-equal" },
-		{ inkWash: true, inkWashMrt: true }
+		{ visualStyle: "muc-mai", styleMrt: true }
 	);
 	assert.equal( pipelines[beforePipelines + 1].fragment.targets[1].writeMask, 0 );
+
+	const beforeAnime = pipelines.length;
+	owner.geometry(
+		{ blend: null, cull: true, depthWrite: true, depthCompare: "less-equal" },
+		{ visualStyle: "anime", styleMrt: true }
+	);
+	assert.equal( shaders.length, startupShaders + 2 );
+	assert.equal( shaders.at( -1 ).label, "anime-geometry-mrt" );
+	assert.equal( pipelines[beforeAnime].fragment.targets.length, 2 );
+	assert.equal( pipelines[beforeAnime].fragment.targets[1].writeMask, undefined );
+
+	owner.geometry(
+		{ blend: { source: 1, destination: 3 }, cull: false, depthWrite: false, depthCompare: "less-equal" },
+		{ visualStyle: "anime", styleMrt: true }
+	);
+	assert.equal( pipelines[beforeAnime + 1].fragment.targets[1].writeMask, 0 );
+
+	owner.sky( { visualStyle: "anime", styleMrt: true } );
+	assert.equal( shaders.at( -1 ).label, "anime-sky-mrt" );
 });
 
 function recordingCommands() {
@@ -953,9 +977,13 @@ test("Mực Mài composes Vietnamese horn and dot-below glyphs and Option Video 
 		assert.equal( saved.length, 0 );
 		ui.event( { kind: "activate", id: "option-apply" } );
 		assert.equal( saved[0].visualStyle, "muc-mai" );
+		ui.event( { kind: "activate", id: "option-video-combo:-4" } );
+		ui.event( { kind: "activate", id: "option-video-choice:-4:2" } );
+		ui.event( { kind: "activate", id: "option-apply" } );
+		assert.equal( saved[1].visualStyle, "anime" );
 		ui.event( { kind: "activate", id: "option-default" } );
 		ui.event( { kind: "activate", id: "option-ok" } );
-		assert.equal( saved[1].visualStyle, "default" );
+		assert.equal( saved[2].visualStyle, "default" );
 	} finally {
 		ui.dispose();
 	}

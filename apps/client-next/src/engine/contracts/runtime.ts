@@ -234,11 +234,12 @@ export interface GpuTimingStats {
 ================
 VisualStyleStats
 
-Port-only telemetry for Muc Mai v6 Tier-1 stylized VRAM and Tier-2 HD overrides.
+Port-only telemetry for stylized visual modes (Muc Mai / Anime) Tier-1 VRAM and Tier-2 HD overrides.
 ================
 */
 export interface VisualStyleStats {
 	readonly active: boolean;
+	readonly style?: import("@/engine/foundation/rendering/video-options").VisualStyle;
 	readonly stylizedCount: number;
 	readonly l1VramBytes: number;
 	readonly l1VramCapBytes: number;

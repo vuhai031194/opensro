@@ -134,21 +134,26 @@ test("visualStyle defaults to default, persists, validates, and resets", () => {
 	assert.equal( DEFAULT_VISUAL_STYLE, "default" );
 	assert.deepEqual( visualStyles(), [
 		{ id: "default", label: "Default" },
-		{ id: "muc-mai", label: "Mực Mài" }
+		{ id: "muc-mai", label: "Mực Mài" },
+		{ id: "anime", label: "Anime" }
 	] );
 	assert.equal( visualStyleIndex( undefined ), 0 );
 	assert.equal( visualStyleIndex( "default" ), 0 );
 	assert.equal( visualStyleIndex( "muc-mai" ), 1 );
+	assert.equal( visualStyleIndex( "anime" ), 2 );
 	assert.equal( defaultVideoOptions().visualStyle, "default" );
 	const bare = JSON.parse( JSON.stringify( defaultVideoOptions() ) );
 	delete bare.visualStyle;
 	assert.equal( videoOptions( bare ).visualStyle, "default" );
 	assert.equal( videoOptions( { ...bare, visualStyle: "muc-mai" } ).visualStyle, "muc-mai" );
+	assert.equal( videoOptions( { ...bare, visualStyle: "anime" } ).visualStyle, "anime" );
 	for ( const bad of [ "ink", "", 1, null ] ) {
 		assert.throws( () => videoOptions( { ...bare, visualStyle: bad } ), /Invalid visual style/, String( bad ) );
 	}
 	assert.equal( changeVideo( { ...bare, visualStyle: "muc-mai" }, 0, 1 ).visualStyle, "muc-mai" );
+	assert.equal( changeVideo( { ...bare, visualStyle: "anime" }, 0, 1 ).visualStyle, "anime" );
 	assert.equal( resetVideoRecord( { ...bare, visualStyle: "muc-mai" } ).visualStyle, "default" );
+	assert.equal( resetVideoRecord( { ...bare, visualStyle: "anime" } ).visualStyle, "default" );
 });
 
 /*

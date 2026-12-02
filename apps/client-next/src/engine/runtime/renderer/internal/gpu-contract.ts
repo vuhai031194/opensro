@@ -241,7 +241,8 @@ export interface DeviceOwner extends Disposable {
 		sceneWidth?: number,
 		sceneHeight?: number,
 		msaa?: boolean,
-		diffuseTint?: readonly [number, number, number]
+		diffuseTint?: readonly [number, number, number],
+		skyTimeOfDay?: number
 	): VisualStyleDraw | undefined;
 	brightness( width: number, height: number, gamma: number ): BloomDraw | undefined;
 	msaa( width: number, height: number, enabled: boolean ): MsaaDraw | undefined;

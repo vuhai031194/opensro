@@ -32,10 +32,12 @@ import { bitmapPixels } from "@/engine/foundation/rendering/pick-alpha";
 import { createPipelines, sceneStageKey, type SceneSurface } from "./pipelines";
 import { createImages } from "./images";
 import { createMucMaiOverrides } from "./muc-mai-overrides";
+import { createAnimeOverrides } from "./anime-overrides";
 import { createTextureStylizer } from "./texture-stylizer";
 import { createGeometryResources } from "./geometry";
 import { ENVIRONMENT_STAGES_OFFSET, ENVIRONMENT_UNIFORM_BYTES, frameStages, packStages } from "./environment-block";
 import { isOutOfMemoryRefusal } from "@/engine/foundation/rendering/device-recovery";
+import type { VisualStyle } from "@/engine/foundation/rendering/video-options";
 import type { DeviceOwner, FrameCommands, SurfaceCommands } from "@/engine/runtime/renderer/internal/gpu-contract";
 import { createRetirement } from "./retirement";
 import type { RuntimePhase } from "@/engine/contracts/runtime";
@@ -97,8 +99,8 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		bloomFloat = false,
 		hdrOn = false,
 		sunShadowOn = false,
-		msaaOn = false,
-		inkWashOn = false;
+		msaaOn = false;
+	let visualStyle: VisualStyle = "default";
 	const stages = new Float32Array( 8 ), frameStageWords = new Float32Array( 8 );
 	/*
 	================
@@ -295,9 +297,9 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 							label: "retained-scene",
 							// Scene bundles execute into the frame's scene target: the
 							// canvas format, or the HDR stage's float intermediate, plus
-							// the MRT normalMat target when Muc Mai is on, at the MSAA
-							// stage's sample count when that row is on.
-							colorFormats: scene && inkWashOn ?
+							// the MRT normalMat target when a visual style is on, at the
+							// MSAA stage's sample count when that row is on.
+							colorFormats: scene && visualStyle !== "default" ?
 								[ sceneFormat(), "rgba8unorm" ] :
 								[ scene ? sceneFormat() : navigator.gpu.getPreferredCanvasFormat() ],
 							...(depth ? { depthStencilFormat: "depth24plus" as const } : {}),
@@ -480,16 +482,21 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 				() => work.noteSubmit()
 			);
 			const mucMaiOverrides = createMucMaiOverrides();
+			const animeOverrides = createAnimeOverrides();
 			images = createImages( {
 				retire: retirement.retire,
 				current,
 				fail,
 				// The fullscreen image draws in the main pass, so its pipeline
 				// follows the scene format, sample count, and MRT mode.
-				pipeline: () => pipelines.image( { sceneFloat: hdrOn, msaa: msaaOn, inkWashMrt: inkWashOn } ),
+				pipeline: () =>
+					pipelines.image( { sceneFloat: hdrOn, msaa: msaaOn, styleMrt: visualStyle !== "default" } ),
 				sampler: pipelines.sampler,
 				stylizer: textureStylizer,
-				overrides: mucMaiOverrides,
+				overridesByStyle: {
+					"muc-mai": mucMaiOverrides,
+					anime: animeOverrides
+				},
 				onOverrideReady: image => geometry?.queueOverrideRebind( image ),
 
 				/*
@@ -599,8 +606,9 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 					sky = skyDraw( {} );
 					skyFactory = skyDraw;
 					phase = "running";
+					images!.setVisualStyle( visualStyle );
 					geometry!.textureOptions( textureFiltered, textureDetail, anisotropic );
-					geometry!.sceneBindings( hdrOn, msaaOn, inkWashOn );
+					geometry!.sceneBindings( hdrOn, msaaOn, visualStyle );
 					geometry!.refreshShadowBindings( sunShadowOn );
 				}
 			} ).catch( fail );
@@ -661,18 +669,28 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		visualStyleMode
 
 		Flips the scene pipelines between native 1-target (Default) and lazy
-		Muc Mai v2 ink-wash + MRT siblings. Retained across startup like
+		multi-style ("muc-mai" / "anime") + MRT siblings. Retires 100% of the
+		departing style's Tier-1/Tier-2 VRAM and cancels in-flight override
+		fetches on every cross-mode switch. Retained across startup like
 		experimentalVideo.
 		================
 		*/
 		visualStyleMode( style ) {
-			const next = style === "muc-mai";
-			if ( inkWashOn === next ) return;
-			inkWashOn = next;
+			const next: VisualStyle = style === "muc-mai" || style === "anime" ? style : "default";
+			if ( visualStyle === next ) return;
+			const prev = visualStyle;
+			visualStyle = next;
 			if ( phase === "running" ) {
 				skyStages.clear();
-				geometry?.sceneBindings( hdrOn, msaaOn, inkWashOn );
-				if ( !inkWashOn ) images?.clearStylized();
+				if ( next === "default" ) {
+					images?.setVisualStyle( "default" );
+					geometry?.sceneBindings( hdrOn, msaaOn, "default" );
+					images?.clearStylized();
+				} else {
+					if ( prev !== "default" ) images?.clearStylized();
+					images?.setVisualStyle( next );
+					geometry?.sceneBindings( hdrOn, msaaOn, next );
+				}
 			}
 		},
 		/*
@@ -683,7 +701,7 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		and pass; undefined while Visual is Default.
 		================
 		*/
-		visualStyle( width, height, style, camera, skyTint, sceneWidth, sceneHeight, msaa, diffuseTint ) {
+		visualStyle( width, height, style, camera, skyTint, sceneWidth, sceneHeight, msaa, diffuseTint, skyTimeOfDay ) {
 			if ( phase !== "running" || !visualStyleStage ) throw Error( "Visual style device is not ready" );
 			return visualStyleStage.prepare(
 				width,
@@ -694,7 +712,8 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 				sceneWidth,
 				sceneHeight,
 				msaa,
-				diffuseTint
+				diffuseTint,
+				skyTimeOfDay
 			);
 		},
 		/*
@@ -824,7 +843,7 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 			msaaOn = value.msaa;
 			if ( (hdrChanged || msaaChanged) && phase === "running" ) {
 				skyStages.clear();
-				geometry?.sceneBindings( hdrOn, msaaOn, inkWashOn );
+				geometry?.sceneBindings( hdrOn, msaaOn, visualStyle );
 				if ( hdrChanged ) ui?.releasePortraits();
 			}
 			// The cascade toggling only changes bindings 13/14's view.
@@ -885,8 +904,9 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 		================
 		*/
 		sky: () => {
-			if ( !skyFactory || (!hdrOn && !msaaOn && !inkWashOn) ) return sky;
-			const surface = { sceneFloat: hdrOn, msaa: msaaOn, inkWash: inkWashOn, inkWashMrt: inkWashOn },
+			if ( !skyFactory || (!hdrOn && !msaaOn && visualStyle === "default") ) return sky;
+			const hasStyle = visualStyle !== "default";
+			const surface = { sceneFloat: hdrOn, msaa: msaaOn, visualStyle, styleMrt: hasStyle },
 				key = sceneStageKey( surface );
 			let draw = skyStages.get( key );
 			if ( !draw ) {
@@ -1007,7 +1027,8 @@ export function createDevice( timingEnabled = false, gpuAnimationEnabled = true,
 			const s = images?.styleStats();
 			if ( !s ) return null;
 			return {
-				active: inkWashOn,
+				active: visualStyle !== "default",
+				style: visualStyle,
 				stylizedCount: s.stylizedCount,
 				l1VramBytes: s.l1VramBytes,
 				l1VramCapBytes: s.l1VramCapBytes,

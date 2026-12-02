@@ -56,6 +56,7 @@ import type { Geometry } from "@/engine/contracts/geometry";
 import { meshArrays, packGeometryVertices, sameMesh } from "@/engine/foundation/rendering/geometry-vertices";
 import type { GeometryCommands, GeometryDraw, ImageDraw } from "@/engine/runtime/renderer/internal/gpu-contract";
 import type { ImageLeases } from "./images";
+import type { VisualStyle } from "@/engine/foundation/rendering/video-options";
 import type { StylizePreset } from "./texture-stylizer";
 
 // A bound slab range: buffer, offset and size are all set.
@@ -227,8 +228,9 @@ export function createGeometryResources(
 	let filtered = true, detail = 2, anisotropic = false, mixedCpuUploadBytes = 0;
 	// The HDR stage's scene intermediate flips the colour format every
 	// geometry pipeline renders into, the MSAA stage flips the sample count,
-	// and Muc Mai flips the ink-wash MRT sibling; sceneBindings swaps all draws.
-	let floatScene = false, msaaScene = false, inkWashScene = false, shadowEnabled = false;
+	// and visualStyleScene flips the stylized MRT sibling ("muc-mai" / "anime");
+	// sceneBindings swaps all draws.
+	let floatScene = false, msaaScene = false, visualStyleScene: VisualStyle = "default", shadowEnabled = false;
 	const waterReflection = createWaterReflection( created, format, retire );
 	// 8BA130 fixes water MIN/MAG to linear independently of the video filter.
 	const waterSampler = worldSampler;
@@ -523,12 +525,18 @@ export function createGeometryResources(
 		environmentImage?: ImageDraw,
 		capture = false,
 		stylizePreset: StylizePreset | null = null,
-		cutoutAlpha = false
+		cutoutAlpha = false,
+		stylizeMode: VisualStyle = visualStyleScene
 	) => {
 		const cascade = shadowEnabled ? ensureSunShadow().cascadeView() : shadowDummyView;
 		const albedoTexture = image ?
-			(stylizePreset && images.stylizedTexture ?
-				images.stylizedTexture( image, { preset: stylizePreset, clamped: clampedSampling, cutoutAlpha } ) :
+			(stylizePreset && stylizeMode !== "default" && images.stylizedTexture ?
+				images.stylizedTexture( image, {
+					style: stylizeMode,
+					preset: stylizePreset,
+					clamped: clampedSampling,
+					cutoutAlpha
+				} ) :
 				images.texture( image )) :
 			white;
 		return current().createBindGroup( {
@@ -669,8 +677,9 @@ export function createGeometryResources(
 					meta.bones,
 					meta.environmentImage,
 					false,
-					inkWashScene ? meta.stylizePreset : null,
-					meta.cutoutAlpha
+					visualStyleScene !== "default" ? meta.stylizePreset : null,
+					meta.cutoutAlpha,
+					visualStyleScene
 				)
 			);
 		}
@@ -688,7 +697,7 @@ export function createGeometryResources(
 		draw: GeometryDraw,
 		bindings: typeof previewBindings,
 		previewCoverage: boolean,
-		inkWash = false
+		visualStyle: VisualStyle = "default"
 	) {
 		const meta = metadata.get( draw ), buffers = geometryBuffers.get( draw );
 		if ( !meta || !buffers ) throw Error( "Unknown or released sibling draw" );
@@ -696,7 +705,7 @@ export function createGeometryResources(
 		if ( !cached || cached.source !== draw.binding ) {
 			const pipeline = pipelines(
 				meta.state,
-				{ sceneFloat: floatScene, fullscreenPreview: previewCoverage, inkWash, inkWashMrt: false },
+				{ sceneFloat: floatScene, fullscreenPreview: previewCoverage, visualStyle, styleMrt: false },
 				!!meta.rowStates
 			);
 			cached = {
@@ -716,8 +725,9 @@ export function createGeometryResources(
 						meta.bones,
 						meta.environmentImage,
 						false,
-						inkWash ? meta.stylizePreset : null,
-						meta.cutoutAlpha
+						visualStyle !== "default" ? meta.stylizePreset : null,
+						meta.cutoutAlpha,
+						visualStyle
 					)
 				}
 			};
@@ -738,12 +748,12 @@ export function createGeometryResources(
 		Port-only, not native: only the fullscreen preview resolve consumes
 		coverage alpha. Portrait and doll UI textures retain authored alpha.
 		The preview pass is single-sampled and single-target, so MSAA and
-		ink-wash MRT need native 1-target siblings here even without HDR.
+		visual-style MRT need native 1-target siblings here even without HDR.
 		================
 		*/
 		hdrPreview( draws: readonly GeometryDraw[] ): readonly GeometryDraw[] {
-			if ( !floatScene && !msaaScene && !inkWashScene ) return draws;
-			return draws.map( draw => passSibling( draw, previewBindings, floatScene, false ) );
+			if ( !floatScene && !msaaScene && visualStyleScene === "default" ) return draws;
+			return draws.map( draw => passSibling( draw, previewBindings, floatScene, "default" ) );
 		},
 		/*
 		================
@@ -751,16 +761,16 @@ export function createGeometryResources(
 
 		Port-only, not native: single-sampled siblings for deferred particles
 		under MSAA, or 1-target native siblings (nativeTarget = true) for
-		portraits and dolls so HUD portraits never see ink-wash or MRT.
+		portraits and dolls so HUD portraits never see stylized shaders or MRT.
 		================
 		*/
 		singleSampled( draws: readonly GeometryDraw[], nativeTarget = false ): readonly GeometryDraw[] {
 			if ( nativeTarget ) {
-				if ( !msaaScene && !inkWashScene ) return draws;
-				return draws.map( draw => passSibling( draw, nativeBindings, false, false ) );
+				if ( !msaaScene && visualStyleScene === "default" ) return draws;
+				return draws.map( draw => passSibling( draw, nativeBindings, false, "default" ) );
 			}
 			if ( !msaaScene ) return draws;
-			return draws.map( draw => passSibling( draw, singleSampledBindings, false, inkWashScene ) );
+			return draws.map( draw => passSibling( draw, singleSampledBindings, false, visualStyleScene ) );
 		},
 		/*
         ================
@@ -792,8 +802,9 @@ export function createGeometryResources(
 							meta.bones,
 							meta.environmentImage,
 							false,
-							inkWashScene ? meta.stylizePreset : null,
-							meta.cutoutAlpha
+							visualStyleScene !== "default" ? meta.stylizePreset : null,
+							meta.cutoutAlpha,
+							visualStyleScene
 						)
 					);
 				}
@@ -807,7 +818,7 @@ export function createGeometryResources(
 				if ( !cached || cached.source !== draw.binding ) {
 					const pipeline = pipelines(
 						meta.state,
-						{ sceneFloat: floatScene, msaa: msaaScene, inkWash: inkWashScene, inkWashMrt: false },
+						{ sceneFloat: floatScene, msaa: msaaScene, visualStyle: visualStyleScene, styleMrt: false },
 						!!meta.rowStates
 					);
 					const binding = geometryBinding(
@@ -822,8 +833,9 @@ export function createGeometryResources(
 						meta.bones,
 						meta.environmentImage,
 						true,
-						inkWashScene ? meta.stylizePreset : null,
-						meta.cutoutAlpha
+						visualStyleScene !== "default" ? meta.stylizePreset : null,
+						meta.cutoutAlpha,
+						visualStyleScene
 					);
 					cached = {
 						source: draw.binding,
@@ -870,11 +882,11 @@ export function createGeometryResources(
 						undefined;
 				},
 				// The receiver draws land in the scene target: the getters
-				// follow the HDR stage's format, MSAA samples, and ink-wash MRT.
+				// follow the HDR stage's format, MSAA samples, and visual-style MRT.
 				() => (floatScene ? "rgba16float" : format),
 				() => (msaaScene ? MSAA_SAMPLE_COUNT : 1),
 				retire,
-				() => inkWashScene
+				() => visualStyleScene !== "default"
 			);
 			return shadows.prepare( requests, blob );
 		},
@@ -1193,8 +1205,9 @@ export function createGeometryResources(
 								meta.bones,
 								meta.environmentImage,
 								false,
-								inkWashScene ? meta.stylizePreset : null,
-								meta.cutoutAlpha
+								visualStyleScene !== "default" ? meta.stylizePreset : null,
+								meta.cutoutAlpha,
+								visualStyleScene
 							),
 							capacity
 						);
@@ -1596,7 +1609,12 @@ export function createGeometryResources(
 					cutoutAlpha = !!(mat && (mat.alphaCutoff > 0 || (mat.sharedPose && mat.blend))),
 					selected = pipelines(
 						state,
-						{ sceneFloat: floatScene, msaa: msaaScene, inkWash: inkWashScene, inkWashMrt: inkWashScene },
+						{
+							sceneFloat: floatScene,
+							msaa: msaaScene,
+							visualStyle: visualStyleScene,
+							styleMrt: visualStyleScene !== "default"
+						},
 						!!data.rowStates
 					),
 					clampedSampling = !!(mat?.lightmap || mat?.decal) && !mat?.groundDecal;
@@ -1612,8 +1630,9 @@ export function createGeometryResources(
 					boneBuffer,
 					environmentImage,
 					false,
-					inkWashScene ? stylizePreset : null,
-					cutoutAlpha
+					visualStyleScene !== "default" ? stylizePreset : null,
+					cutoutAlpha,
+					visualStyleScene
 				);
 				const draw = new DeviceDraw(
 					{
@@ -1756,7 +1775,7 @@ export function createGeometryResources(
 			uploads.beginFrame();
 			particles?.beginFrame();
 			if ( pendingOverrideRebinds.size > 0 ) {
-				if ( inkWashScene ) {
+				if ( visualStyleScene !== "default" ) {
 					for ( const [draw, meta] of metadata ) {
 						if ( !meta.image || !meta.stylizePreset || !pendingOverrideRebinds.has( meta.image ) ) continue;
 						DeviceDraw.rebind(
@@ -1774,7 +1793,8 @@ export function createGeometryResources(
 								meta.environmentImage,
 								false,
 								meta.stylizePreset,
-								meta.cutoutAlpha
+								meta.cutoutAlpha,
+								visualStyleScene
 							)
 						);
 					}
@@ -1791,7 +1811,7 @@ export function createGeometryResources(
 		================
 		*/
 		queueOverrideRebind( image: ImageDraw ) {
-			if ( inkWashScene ) pendingOverrideRebinds.add( image );
+			if ( visualStyleScene !== "default" ) pendingOverrideRebinds.add( image );
 		},
 		/*
 		================
@@ -1876,8 +1896,9 @@ export function createGeometryResources(
 						meta.bones,
 						meta.environmentImage,
 						false,
-						inkWashScene ? meta.stylizePreset : null,
-						meta.cutoutAlpha
+						visualStyleScene !== "default" ? meta.stylizePreset : null,
+						meta.cutoutAlpha,
+						visualStyleScene
 					)
 				);
 			}
@@ -1906,24 +1927,26 @@ export function createGeometryResources(
 		sceneBindings
 
 		The scene surface flip: every live draw moves to the pipeline of the
-		current scene format and sample count (a new implicit layout, so a
-		new binding), and the water mirror reformats to match the reflected
-		pass. Nothing renders between the flip and the walk's completion.
+		current scene format, sample count, and visual style (a new implicit
+		layout, so a new binding), and the water mirror reformats to match the
+		reflected pass. Nothing renders between the flip and the walk's completion.
 		================
 		*/
-		sceneBindings( sceneFloat: boolean, sceneMsaa = false, sceneInkWash = false ) {
-			if ( floatScene === sceneFloat && msaaScene === sceneMsaa && inkWashScene === sceneInkWash ) return;
+		sceneBindings( sceneFloat: boolean, sceneMsaa = false, sceneStyle: VisualStyle = "default" ) {
+			if ( floatScene === sceneFloat && msaaScene === sceneMsaa && visualStyleScene === sceneStyle ) return;
+			const styleChanged = visualStyleScene !== sceneStyle;
 			floatScene = sceneFloat;
 			msaaScene = sceneMsaa;
-			inkWashScene = sceneInkWash;
-			if ( !sceneInkWash ) pendingOverrideRebinds.clear();
+			visualStyleScene = sceneStyle;
+			const hasStyle = sceneStyle !== "default";
+			if ( styleChanged || !hasStyle ) pendingOverrideRebinds.clear();
 			waterReflection.reformat( sceneFloat ? "rgba16float" : format, sceneMsaa ? MSAA_SAMPLE_COUNT : 1 );
-			if ( sceneInkWash ) images.beginStylizeBatch?.();
+			if ( hasStyle ) images.beginStylizeBatch?.();
 			try {
 				for ( const [draw, meta] of metadata ) {
 					const pipeline = pipelines(
 						meta.state,
-						{ sceneFloat, msaa: sceneMsaa, inkWash: sceneInkWash, inkWashMrt: sceneInkWash },
+						{ sceneFloat, msaa: sceneMsaa, visualStyle: sceneStyle, styleMrt: hasStyle },
 						!!meta.rowStates
 					);
 					DeviceDraw.repipeline(
@@ -1941,13 +1964,14 @@ export function createGeometryResources(
 							meta.bones,
 							meta.environmentImage,
 							false,
-							sceneInkWash ? meta.stylizePreset : null,
-							meta.cutoutAlpha
+							hasStyle ? meta.stylizePreset : null,
+							meta.cutoutAlpha,
+							sceneStyle
 						)
 					);
 				}
 			} finally {
-				if ( sceneInkWash ) images.endStylizeBatch?.();
+				if ( hasStyle ) images.endStylizeBatch?.();
 			}
 		},
 		/*

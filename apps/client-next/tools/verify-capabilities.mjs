@@ -79,6 +79,7 @@ const hdr = runtime + "renderer/device/hdr.ts";
 const visualStyle = runtime + "renderer/device/visual-style.ts";
 const textureStylizer = runtime + "renderer/device/texture-stylizer.ts";
 const mucMaiOverrides = runtime + "renderer/device/muc-mai-overrides.ts";
+const animeOverrides = runtime + "renderer/device/anime-overrides.ts";
 const brightness = runtime + "renderer/device/brightness.ts";
 const ambientOcclusion = runtime + "renderer/device/ambient-occlusion.ts";
 // Port-only: the experimental 4x multisampled scene buffers (device/msaa.ts).
@@ -180,8 +181,9 @@ export const rules = {
 	submit: [ frame, device ],
 	createImageBitmap: [
 		runtime + "assets/worker/loader.ts",
-		// Port-only Muc Mai v6 Tier-2 HD override lazy decoder (active only when Muc Mai is on).
-		mucMaiOverrides
+		// Port-only Tier-2 HD override lazy decoders (active only when their style is on).
+		mucMaiOverrides,
+		animeOverrides
 	],
 	createSampler: [ device ],
 	getContext: [
@@ -253,8 +255,9 @@ export const rules = {
 		runtime + "ui/hud/maintenance-notice-hud.ts",
 		// The port-only title registration (SRO_ACCOUNT_REGISTRATION): GET and POST /title/register.
 		runtime + "ui/title/register.ts",
-		// Port-only Muc Mai v6 Tier-2 HD override static asset lazy fetch (0 requests in Default).
-		mucMaiOverrides
+		// Port-only Tier-2 HD override static asset lazy fetch (0 requests in Default).
+		mucMaiOverrides,
+		animeOverrides
 	],
 	WebSocket: [
 		runtime + "simulation/worker/network/network.ts",
