@@ -145,8 +145,8 @@ const MODE_WAIT_MS = 4000;
 // What the pet takes: its mode admits gold, gear and other items, and the
 // runtime's item list (loot.ts pickupFilter) narrows the other items.
 const PICKUP_TEXT =
-	"gold, gear, herbs, elixirs and the worn bow's or crossbow's ammunition, nothing else; a full bag goes to town to sell what the build does not use (sro_pet action=pickup equipment=false leaves gear on the ground)";
-export const PICKUP_SHORT = "gold, gear, herbs, elixirs and the worn bow's ammunition";
+	"gold, gear, herbs, elixirs, monster scraps to sell and the worn bow's or crossbow's ammunition, nothing else; a full bag goes to town to sell what the build does not use (sro_pet action=pickup equipment=false leaves gear on the ground)";
+export const PICKUP_SHORT = "gold, gear, herbs, elixirs, scraps and the worn bow's ammunition";
 // A pick-up pet can be summoned from this character level.
 export const PET_SUMMON_LEVEL = 5;
 // What the pet picks unless told otherwise: everything (owner, 2026-11-27,

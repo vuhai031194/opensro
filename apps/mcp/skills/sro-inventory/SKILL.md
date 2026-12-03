@@ -39,10 +39,11 @@ town trips.
 ## Pickup
 
 - Owner's list (2026-11-27), for the pet and the character: gold, gear, herbs (HP, MP, all-round
-  potions), elixirs, and the worn bow's or crossbow's ammunition; nothing else is picked up. Gear sells
+  potions), elixirs, and the worn bow's or crossbow's ammunition. The pet also takes the monsters' scraps
+  (alchemy materials), sold on the next town trip (2026-12-03). Nothing else is picked up. Gear sells
   in town and is worn at once when it beats the worn piece. Turn gear off with
   `sro_pet action=pickup equipment=false` only when the player asks.
-- Without a pet: the hunt loots the same list (`loot=true`), plus a held quest's own drops.
+- Without a pet: the hunt loots the same list without the scraps (`loot=true`), plus a held quest's own drops.
 
 ## Storage
 

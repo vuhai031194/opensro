@@ -133,6 +133,12 @@ test("The pickup list: gold, gear, herbs, elixirs and the worn bow's arrows; not
 		[ "a quest's own drop", 0x46c, true ]
 	];
 	for ( const [what, type, yes] of wanted ) assert.equal( pickupWanted( type, bow ), yes, what );
+	// The monsters' scraps, sold in town: for the pet, not worth the character's steps.
+	assert.equal( pickupWanted( etc( 11, 4 ), bow ), false, "a scrap by hand" );
+	const pet = pickupFilter( 6, true );
+	assert.equal( pickupWanted( etc( 11, 4 ), pet ), true, "a scrap for the pet" );
+	assert.equal( pickupWanted( etc( 11, 1 ), pet ), false, "a magic stone, the pet's list too" );
+	assert.equal( pet.text, "gold, gear, herbs, elixirs, scraps, arrows" );
 	assert.equal( pickupWanted( etc( 4, 1 ), sword ), false, "no arrows beside a sword" );
 	assert.equal( pickupWanted( etc( 4, 2 ), crossbow ), true, "bolts beside a crossbow" );
 	assert.equal( pickupWanted( etc( 1, 1 ) | 1, bow ), true, "the flag bits do not count" );

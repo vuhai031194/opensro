@@ -158,7 +158,8 @@ potions or arrows:
 A character that neither fights nor walks has a problem; find it and fix it at once (owner, 2026-11-28).
 
 - Act in the same turn on `Behaviour: idle` while a hunt is planned, and on `hunt-stopped`, `task-failed`
-  or `stuck` (sro-recovery). Nothing restarts a stopped hunt: one stood idle for four hours.
+  or `stuck` (sro-recovery). Above all after your own `sro_hunt_stop`, or a hunt that reached its time or
+  level: the runtime takes that as wanted rest and starts nothing. One stood idle for four hours.
 - Before you end a turn, check that the status shows a hunt or a task running. If it does not, start one or
   tell the player plainly that the character is idle and why. Never report it as hunting from an older
   status.

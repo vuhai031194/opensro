@@ -313,7 +313,7 @@ export function petTick( this: Runtime ) {
 	const c = this.client, now = Date.now();
 	// The pet picks the owner's list only (loot.ts pickupFilter): the
 	// worn weapon names the ammunition.
-	c.petPickupFilter( pickupFilter( equippedWeaponKind( c.gameplay?.inventory ?? [] ) ) );
+	c.petPickupFilter( pickupFilter( equippedWeaponKind( c.gameplay?.inventory ?? [] ), true ) );
 	if ( this.petSummoning ) return;
 	const out = ownPets( c )[0];
 	if ( out ) {

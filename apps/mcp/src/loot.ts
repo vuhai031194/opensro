@@ -179,8 +179,12 @@ export function storeInWarehouse( codename: string ): boolean {
 // all-round potions 1/1-3, arrows 4/1, bolts 4/2, elixirs 10/1, advanced
 // elixirs 10/4). Cures (2), lucky powder (10/2), stones and tablets (11)
 // and the rest stay on the ground.
+// The pet takes the monsters' scraps too (alchemy materials, 11/4), to sell
+// (owner, 2026-12-03: "level cao nhưng ko có vàng"): they sell for a median
+// of 924 gold each and stack to 250. The character does not walk to them.
 const HERB_TYPES = [ etcTypeKey( 1, 1 ), etcTypeKey( 1, 2 ), etcTypeKey( 1, 3 ) ];
 const ELIXIR_TYPES = [ etcTypeKey( 10, 1 ), etcTypeKey( 10, 4 ) ];
+const SCRAP_TYPES = [ etcTypeKey( 11, 4 ) ];
 const AMMO_TYPES: Readonly<Record<number, number>> = { 6: etcTypeKey( 4, 1 ), 12: etcTypeKey( 4, 2 ) };
 const AMMO_WORDS: Readonly<Record<number, string>> = { 6: "arrows", 12: "bolts" };
 const ELIXIR = /^ITEM_ETC_ARCHEMY_(UPPER_)?REINFORCE_RECIPE_/;
@@ -201,15 +205,22 @@ export interface PickupFilter {
 pickupFilter
 
 The list for a character whose worn weapon is of weaponKind (its
-ammunition only for a bow or a crossbow).
+ammunition only for a bow or a crossbow); the pet's has the scraps too.
 ================
 */
-export function pickupFilter( weaponKind: number | undefined ): PickupFilter {
+export function pickupFilter( weaponKind: number | undefined, pet = false ): PickupFilter {
 	const ammo = weaponKind === undefined ? undefined : AMMO_TYPES[weaponKind];
 	return {
 		kinds: PICKUP_KIND_GOLD | PICKUP_KIND_EQUIPMENT,
-		types: [ ...HERB_TYPES, ...ELIXIR_TYPES, ...(ammo === undefined ? [] : [ ammo ]) ],
-		text: `gold, gear, herbs, elixirs${ammo === undefined ? "" : `, ${AMMO_WORDS[weaponKind!]}`}`
+		types: [
+			...HERB_TYPES,
+			...ELIXIR_TYPES,
+			...(pet ? SCRAP_TYPES : []),
+			...(ammo === undefined ? [] : [ ammo ])
+		],
+		text: `gold, gear, herbs, elixirs${pet ? ", scraps" : ""}${
+			ammo === undefined ? "" : `, ${AMMO_WORDS[weaponKind!]}`
+		}`
 	};
 }
 

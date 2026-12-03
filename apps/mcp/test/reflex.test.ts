@@ -782,7 +782,7 @@ test("A pick-up pet out with its pickup on gets the drops; the character leaves 
 	const { client, runtime, notes } = scriptedCharacter();
 	runtime.startHunt( { ...PLAN, lootRadius: 25 }, false );
 	// Type words: gold heap 0x2ec, HP herb 0x8ec, bolts 0x126c, an alchemy
-	// material 0x1dec, gear 0x82c.
+	// material 0x25ec, gear 0x82c.
 	const drop = ( gid: number, codename: string, x: number, typeFlags: number ) => ({
 		gid,
 		kind: "item",
@@ -800,7 +800,7 @@ test("A pick-up pet out with its pickup on gets the drops; the character leaves 
 	// No pet: the nearest drop on the owner's list. Bolts with no crossbow
 	// and an alchemy material lie nearer, and stay.
 	const bolts = drop( 3, "ITEM_ETC_AMMO_BOLT_01", 6540, 0x126c ),
-		turtleback = drop( 4, "ITEM_ETC_ARCHEMY_MATERIAL_CH_WATERGHOST2", 6541, 0x1dec );
+		turtleback = drop( 4, "ITEM_ETC_ARCHEMY_MATERIAL_CH_WATERGHOST2", 6541, 0x25ec );
 	assert.equal( inner.nearestLoot( [ bolts, turtleback, gold, herb ], here, inner.hunt )?.gid, 1 );
 	// Pickup on (0x80), whatever it takes: the character picks nothing,
 	// even what the pet's mode leaves.

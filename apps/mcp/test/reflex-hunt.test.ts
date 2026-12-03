@@ -753,12 +753,16 @@ test("An out pet under the old mode is set once to take gear too, unless the mod
 		mode: 0xc7
 	} ] );
 	assert.ok(
-		notes.some( n => n.words === "The pet now picks up gold, gear, herbs, elixirs and the worn bow's ammunition" )
+		notes.some( n =>
+			n.words === "The pet now picks up gold, gear, herbs, elixirs, scraps and the worn bow's ammunition"
+		)
 	);
 	// The owner's list went to the pet's filter: gold and gear, herbs and elixirs.
 	const filters = (client as unknown as { petFilters: { kinds: number; types: number[]; }[]; }).petFilters;
 	assert.equal( filters.at( -1 )?.kinds, 3 );
 	assert.ok( filters.at( -1 )?.types.includes( 0x8ec ) );
+	// And the monsters' scraps, to sell.
+	assert.ok( filters.at( -1 )?.types.includes( 0x25ec ) );
 	// Once per pet; and a new pet whose mode the model set is left alone.
 	pet.commandMode = 0xc5;
 	inner.petTick();

@@ -27,10 +27,11 @@ items into the pet's bag. It never hungers and monsters ignore it. It needs leve
 
 - `sro_pet action=summon` brings it out and turns pickup on. The owner's list (2026-11-27), for the pet and
   the character alike: gold, gear, herbs (HP, MP and all-round potions), elixirs, and the worn bow's or
-  crossbow's ammunition - nothing else (no cures, lucky powder, stones or tablets). An older pet is switched
-  to it once by itself ("The pet now picks up gold, gear, herbs, elixirs and the worn bow's ammunition").
+  crossbow's ammunition; the pet also takes the monsters' scraps (alchemy materials), sold on the next town trip
+  (owner, 2026-12-03) - nothing else (no cures, lucky powder, stones or tablets). An older pet is switched
+  to it once by itself ("The pet now picks up gold, gear, herbs, elixirs, scraps and the worn bow's ammunition").
   In the player's window the same list applies while you play ("AI pet pickup: gold, gear, herbs, elixirs,
-  arrows"); when the player takes the controls, their own pickup settings come back.
+  scraps, arrows"); when the player takes the controls, their own pickup settings come back.
   The game refuses a summon
   for 20 s after the last hit; the tool keeps trying across that window, so call it right after `sro_hunt_stop`.
   If it still fails, a monster is still on you: finish it or step away, then summon.
@@ -44,7 +45,7 @@ items into the pet's bag. It never hungers and monsters ignore it. It needs leve
 
 ## "The pet picks up junk" / "the pet picks nothing up"
 
-- Materials are already left on the ground, and plain gear the pet brings is sold on the full-bag trip. Tell
+- Scraps are picked up to be sold, 250 to a slot, and plain gear the pet brings is sold on the full-bag trip. Tell
   the player that first.
 - Switch gear pickup off only when they say they want no gear picked up at all, and say what it costs: rare
   drops stay on the ground too. Switching it off for a "junk" complaint made the player report that the pet

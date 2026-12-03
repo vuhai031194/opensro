@@ -14,6 +14,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Trong lúc tính bãi kế tiếp, AI săn luôn tại chỗ, không đứng yên giữa bãi quái.
 - Quái yếu hơn nhiều cấp không còn bị coi là chặn đường; AI đánh rồi đi tiếp.
 - Dư vàng thì AI mua 5 cây hồi sinh thú mỗi lần về thành thay vì 2.
+- Thú nhặt đồ của AI nhặt thêm phế liệu quái rơi ra và bán khi về thành, để có thêm vàng.
 
 ## 0.7.8 - 2026-12-03
 
