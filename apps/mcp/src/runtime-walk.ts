@@ -11,7 +11,7 @@ runtime's state stays in one place.
 */
 import { closeNpc, holdsReturnScroll, inTown, potionCount, recallToTown } from "./actions";
 import type { TrackedEntity } from "./client";
-import { fallingFast, noteTrouble, seatHunt, struckLately } from "./runtime-escape";
+import { fallingFast, noteFled, noteTrouble, seatHunt, struckLately } from "./runtime-escape";
 import { crossToward } from "./travel";
 import { appointRecall } from "./recall";
 import { fmtPoint } from "./context";
@@ -299,6 +299,7 @@ const HURT_PCT = 40;
 const HEALED_PCT = 80;
 const HEAL_WAIT_MS = 60000;
 const HURT_TRIP_GAP_MS = 2 * 60000;
+const HURT_ABOVE = 3;
 const hurtTripAt = new WeakMap<Runtime, number>();
 // Errands the hunt can do without: each is tried again at its next check.
 const OPTIONAL_ERRANDS: ReadonlySet<string> = new Set( [ "wear stored gear", "quests" ] );
@@ -744,9 +745,14 @@ town to heal, then on to the plan, instead of a fight there. An archer
 walked, defended and walked again under a quarter of its HP for half a
 minute and died; no retreat watches a walk (playtest, 2026-11-30). True
 when the trip to town began.
+
+The place is noted as fled: healed in four seconds, a level-39 archer read
+the reverse return back among the same level-46 monsters and died ten
+seconds later (play, 2026-12-03). Struck by monsters HURT_ABOVE levels over
+it or ranked ones, the hunt goes to another area, unless the plan is pinned.
 ================
 */
-function tooHurtToFight( rt: Runtime, plan: HuntPlan ): boolean {
+function tooHurtToFight( rt: Runtime, plan: HuntPlan, here: WorldPoint ): boolean {
 	const me = rt.client.localVitals();
 	if ( !me?.maxHp || me.hp === undefined || me.hp * 100 >= me.maxHp * HURT_PCT || inTown( rt.client ) ) {
 		return false;
@@ -757,7 +763,21 @@ function tooHurtToFight( rt: Runtime, plan: HuntPlan ): boolean {
 		return false;
 	}
 	hurtTripAt.set( rt, Date.now() );
-	rt.client.note( "hunt", `Attacked on the way under ${HURT_PCT}% HP: back to town to heal first` );
+	const level = rt.client.gameplay?.progression?.level ?? 0, striking = strikingNow( rt, here, Date.now() );
+	const away = !plan.stay && !plan.targets.length &&
+		rt.client.tracked().some( e => striking.has( e.gid ) && (!!e.rank || (e.level ?? 0) >= level + HURT_ABOVE) );
+	noteFled( rt, here );
+	rt.client.note(
+		"hunt",
+		`Attacked on the way under ${HURT_PCT}% HP: back to town to heal first${
+			away ? ", then another area: strong monsters hold this way" : ""
+		}`
+	);
+	if ( away ) {
+		noteTrouble( rt, here, "pack" );
+		rt.watch.wanted = true;
+		rt.watch.reason = "monsters on the way";
+	}
 	return rt.runTask(
 		"back to town: too hurt to fight on the way",
 		async () => {
@@ -766,10 +786,12 @@ function tooHurtToFight( rt: Runtime, plan: HuntPlan ): boolean {
 				const now = rt.client.localVitals();
 				return rt.taskAborted || !!now?.maxHp && (now.hp ?? 0) * 100 >= now.maxHp * HEALED_PCT;
 			}, HEAL_WAIT_MS );
-			return "in town and healed";
+			// Its search starts the hunt once this errand ends.
+			if ( away ) void rt.moveOn( plan, true, true );
+			return away ? "in town and healed; another area next" : "in town and healed";
 		},
-		true,
-		plan
+		!away,
+		away ? undefined : plan
 	);
 }
 
@@ -919,7 +941,7 @@ nothing is left to fight (patrolTick).
 export function startDefence( this: Runtime, plan: HuntPlan ) {
 	const here = this.client.localPosition()?.point;
 	if ( !here || this.client.isDead() ) return;
-	if ( packOnTheWay( this, plan, here ) || tooHurtToFight( this, plan ) ) return;
+	if ( packOnTheWay( this, plan, here ) || tooHurtToFight( this, plan, here ) ) return;
 	this.client.note( "hunt", "Attacked on the way: fighting back, then walking on" );
 	this.startHunt(
 		{

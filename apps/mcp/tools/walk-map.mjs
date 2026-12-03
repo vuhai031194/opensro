@@ -9,8 +9,8 @@ Run it again when the shard's spawn atlas or the world's navigation data
 changes; the result is apps/mcp/walk-map.json, which tools/build.mjs puts
 beside the bundle (src/walk-map.ts reads it). The atlas is the file the shard
 publishes with a world session (session.huntingGuide.url). It takes the
-machine's processors for a while: jobs is the number of route helpers asked
-at once (8). A stopped run goes on where it was.
+machine's idle processors for some hours, the short walks first: jobs is the
+number of route helpers asked at once (8). A stopped run goes on where it was.
 
 ===========================================================================
 */
@@ -45,6 +45,9 @@ await build( {
 	},
 	logLevel: "warning"
 } );
+// Hours of every processor: anything else on the machine (a game server) goes
+// first. The helpers take it over from here.
+os.setPriority( os.constants.priority.PRIORITY_LOW );
 const exe = process.platform === "win32" ? "sro-navquery.exe" : "sro-navquery";
 const ran = spawnSync( process.execPath, [
 	bundle,

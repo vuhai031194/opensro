@@ -9,6 +9,7 @@ runtime's state stays in one place.
 
 ===========================================================================
 */
+import { WALK_ON_PCT, walkOnHeld } from "./runtime-control";
 import { savedBuild } from "./growth";
 import { experienceToLevel } from "./names";
 import { type IntFarm, intWindow, judgeKills, lowPay, newIntFarm } from "./int-farm";
@@ -72,9 +73,6 @@ const WIDEN_MAX_RADIUS = 100;
 // SPOT_BETTER times this hunt's kills a minute.
 const SPOT_SAMPLE_MS = 60000;
 const SPOT_FAR_ENOUGH = 150;
-// A fight on the way walks on only with this much HP (patrolTick).
-const WALK_ON_PCT = 70;
-const walkOnHeld = new WeakSet<HuntState>();
 // An unpinned stuck patrol shifts nearby once; stuck again within
 // SHIFT_AGAIN_MS this many radii from there, it leaves (leaveStuckArea).
 const SHIFT_AGAIN_MS = 15 * 60000;

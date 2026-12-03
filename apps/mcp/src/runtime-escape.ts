@@ -355,6 +355,14 @@ export function noteTrouble(
 	}
 }
 
+// A place left hurt on the way to a hunt: no reverse return goes back there,
+// and no field by it is chosen, for now.
+export function noteFled( rt: Runtime, at: { x: number; y: number; } ) {
+	const now = Date.now();
+	rt.dangers = [ ...recentDangers( rt.dangers, now ), { x: Math.round( at.x ), y: Math.round( at.y ), at: now } ]
+		.slice( -DANGERS_KEPT );
+}
+
 /*
 ================
 deadlySpecies

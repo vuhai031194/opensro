@@ -141,6 +141,8 @@ const SPEED_POTION =
 	/(_POTION_SPEED_[0-9]+$|^ITEM_MALL_MOVE_SPEED_UP_|^ITEM_ETC_E0(51123_SPEED_UP|90930_SPEED_UP_SUPER)_SCROLL$)/;
 // The gacha's speed scroll: +50% for an hour.
 const EVENT_SPEED_SCROLL = /^ITEM_ETC_E0(51123_SPEED_UP|90930_SPEED_UP_SUPER)_SCROLL$/;
+// Those that add +100%; the others add 20 to 75% (skilldata hste).
+const FULL_SPEED = /(_POTION_SPEED_11|_MOVE_SPEED_UP_100|_SPEED_UP_SUPER_SCROLL)$/;
 const SPEED_WALK_MIN = 400;
 const SPEED_POTION_MS = 30 * 60000;
 // The mall's speed scrolls (+100% first), on sale with SRO_MALL_EXTRA_GOODS.
@@ -633,10 +635,13 @@ export async function useSpeedItem( this: Runtime, why: string ) {
 	}
 }
 
-const heldSpeedItem = ( rt: Runtime ) =>
-	(rt.client.gameplay?.inventory ?? []).find( i =>
+// The bag's speed item, one of +100% before the slower ones.
+const heldSpeedItem = ( rt: Runtime ) => {
+	const held = (rt.client.gameplay?.inventory ?? []).filter( i =>
 		i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && SPEED_POTION.test( i.codename ?? "" )
 	);
+	return held.find( i => FULL_SPEED.test( i.codename ?? "" ) ) ?? held[0];
+};
 
 // A speed item is in the bag, or the mall may still be asked for one.
 const speedItemToHave = ( rt: Runtime, now: number ) =>
@@ -645,13 +650,16 @@ const speedItemToHave = ( rt: Runtime, now: number ) =>
 export async function speedItemNow( this: Runtime, why: string ) {
 	const c = this.client, now = Date.now();
 	const held = () => heldSpeedItem( this );
-	// None held: a speed scroll from the mall, when it sells them
+	// None of +100% held: a speed scroll from the mall, when it sells them
 	// (SRO_MALL_EXTRA_GOODS, owner 2026-11-27); a mall without them
-	// is not asked again for SPEED_SCROLL_RETRY_MS.
-	if ( !held() && this.mallUsable() && now >= this.speedScrollRefusedUntil ) {
+	// is not asked again for SPEED_SCROLL_RETRY_MS. Slower ones held (the
+	// Magic POP's +50%) wait until no faster one is to be had (owner,
+	// 2026-12-03: the mall's 100%).
+	const full = () => FULL_SPEED.test( held()?.codename ?? "" );
+	if ( !full() && this.mallUsable() && now >= this.speedScrollRefusedUntil ) {
 		try {
-			c.note( "task", await buyMallItem( c, SPEED_SCROLLS ) );
-			await c.sleepUntil( () => !!held(), SPEED_SCROLL_WAIT_MS );
+			c.note( "task", await buyMallItem( c, held() ? SPEED_SCROLLS.slice( 0, 1 ) : SPEED_SCROLLS ) );
+			await c.sleepUntil( full, SPEED_SCROLL_WAIT_MS );
 		} catch {
 			this.speedScrollRefusedUntil = now + SPEED_SCROLL_RETRY_MS;
 		}

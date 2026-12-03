@@ -69,6 +69,10 @@ const REST_FROM_PCT = 50;
 const REST_START_PCT = 70;
 const REST_HYBRID_LEVEL = 50;
 const REST_TO_PCT = 75;
+// A fight on the way walks on only with this much HP (runtime-field.ts
+// patrolTick); the hunts that wait for it now.
+export const WALK_ON_PCT = 70;
+export const walkOnHeld = new WeakSet<HuntState>();
 const REST_MOST_MS = 60000;
 const restingSince = new WeakMap<Runtime, number>();
 // While resting with at least this many HP potions held, they are drunk up
@@ -81,11 +85,15 @@ const REST_DRINK_HELD = 50;
 restingLine
 
 The HP line potions are drunk to while the character rests between
-targets; 0 when it does not rest or holds few potions.
+targets, or after a fight on the way before it walks on; 0 when it does
+neither or holds few potions. At 51% HP, over the potion rule's 50%, an
+archer waited 100 s for 70% with 4,600 potions in the bag (play, 2026-12-03).
 ================
 */
 export function restingLine( rt: Runtime ): number {
-	return restingSince.has( rt ) && potionCount( rt.client, "hp" ) >= REST_DRINK_HELD ? REST_TO_PCT : 0;
+	const h = rt.hunt;
+	const line = restingSince.has( rt ) ? REST_TO_PCT : h && !h.target && walkOnHeld.has( h ) ? WALK_ON_PCT : 0;
+	return line && potionCount( rt.client, "hp" ) >= REST_DRINK_HELD ? line : 0;
 }
 
 /*

@@ -794,6 +794,12 @@ test("After a fight on the way, the walk on waits for HP to come back", () => {
 	inner.hunt!.idleSince = Date.now() - 10000;
 	inner.patrolTick( inner.hunt!, { x: 6540, y: 1510, dungeon: false }, 0, Date.now() );
 	assert.ok( notes.some( n => /HP at 30%: recovering to 70% before walking on/.test( n.words ) ) );
+	// Play, 2026-12-03: at 51%, over the rule's 50%, it stood 100 s with 4,600 potions in the bag.
+	const bag = client.gameplay.inventory;
+	assert.equal( restingLine( runtime ), 0, "no potions held" );
+	client.gameplay.inventory = [ { slot: 13, codename: "ITEM_ETC_HP_POTION_05", quantity: 200 } ];
+	assert.equal( restingLine( runtime ), 70, "potions are drunk for it" );
+	client.gameplay.inventory = bag;
 	assert.equal( runtime.task, null, "no walk yet" );
 	hp = 800;
 	inner.patrolTick( inner.hunt!, { x: 6540, y: 1510, dungeon: false }, 0, Date.now() );

@@ -77,11 +77,42 @@ export function stopTools( why: string ) {
 	stopped = why;
 }
 
+// Thrown by requireWorld while the same world is entered again.
+export class EnteringAgain extends Error {
+	constructor( readonly client: HeadlessClient ) {
+		super(
+			"The world is being entered again because someone opened a window on this character: call again in 3 seconds. Nothing was lost; no sro_connect."
+		);
+	}
+}
+
+const ENTRY_WAIT_MS = 15000;
+
+/*
+================
+answerOnceBack
+
+A tool met the moment the world is entered again (pace.ts EntryHold) waits
+for it and runs then. Told to call again, the model missed the line and the
+character stood four minutes with no hunt (play, 2026-12-03).
+================
+*/
+async function answerOnceBack<T>( run: () => Promise<T> | T ): Promise<T> {
+	try {
+		return await run();
+	} catch ( error ) {
+		if ( !(error instanceof EnteringAgain) ) throw error;
+		const c = error.client;
+		await c.sleepUntil( () => c.inWorld() && !!c.localGid() && c.travelState().settled, ENTRY_WAIT_MS );
+		return await run();
+	}
+}
+
 export function guard<A>( fn: ( args: A ) => Promise<ToolResult> | ToolResult ) {
 	return async ( args: A ): Promise<ToolResult> => {
 		if ( stopped ) return fail( stopped );
 		try {
-			return await fn( args );
+			return await answerOnceBack( () => fn( args ) );
 		} catch ( error ) {
 			return fail( error instanceof Error ? error.message : String( error ) );
 		}
@@ -100,9 +131,7 @@ export function requireWorld( ctx: Ctx ): { c: HeadlessClient; rt: Runtime; } {
 	if ( !client || !runtime ) throw new Error( "Not connected. Call sro_connect first." );
 	if ( !client.inWorld() ) {
 		if ( client.entryHold?.holds() ) {
-			throw new Error(
-				"The world is being entered again because someone opened a window on this character: call again in 3 seconds. Nothing was lost; no sro_connect."
-			);
+			throw new EnteringAgain( client );
 		}
 		const s = client.session;
 		const why = [

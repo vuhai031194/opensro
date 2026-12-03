@@ -799,6 +799,18 @@ test("A held speed scroll is read whenever the speed lapses, hunting included, t
 	}
 });
 
+test("Of the speed items held one of +100% is used first, a slower one only when the mall has none", async () => {
+	// Play, 2026-12-03: the Magic POP's +50% scrolls were read while the mall sells +100%.
+	const slow = { slot: 20, codename: "ITEM_ETC_E051123_SPEED_UP_SCROLL", refObjId: 3000, quantity: 19 };
+	const full = { slot: 21, codename: "ITEM_MALL_MOVE_SPEED_UP_100", refObjId: 3001, quantity: 1 };
+	for ( const [bag, slot] of [ [ [ slow, full ], 21 ], [ [ slow ], 20 ] ] as const ) {
+		const { client, runtime, commands } = scriptedCharacter();
+		(client.gameplay as unknown as Record<string, unknown>).inventory = bag;
+		await (runtime as unknown as { useSpeedItem( why: string ): Promise<void>; }).useSpeedItem( "(test)" );
+		assert.deepEqual( commands.filter( c => c.kind === "item-use" ), [ { kind: "item-use", slot } ] );
+	}
+});
+
 test("A patrol stuck twice moves the hunt to another area a walk reaches", async () => {
 	// Play, 2026-11-28: the hunt stopped on the second stuck patrol and the character stood idle for hours.
 	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );

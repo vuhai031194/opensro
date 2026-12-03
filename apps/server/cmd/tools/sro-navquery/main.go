@@ -119,6 +119,10 @@ const (
 // regionSpanUnits is an outdoor region's side in region-local units.
 const regionSpanUnits = 1920.0
 
+// sameHeightUnits is how far apart two heights on one surface may be read
+// (a floor's own steps and slopes between two ways to one point).
+const sameHeightUnits = 15.0
+
 // maxLegUnits caps one smoothed leg (region-local units, 10 per map
 // unit): a click the AI sends stays within what a player sees on screen.
 const maxLegUnits = 600.0
@@ -575,6 +579,54 @@ func routePoints(route *monster.NavigationRoute) []pose {
 
 /*
 ================
+stand
+
+Where a walker that followed the route stands at one of its points, and on
+which surface. Known only while every step so far arrived.
+================
+*/
+type stand struct {
+	at    simulation.Spawn
+	owner simulation.NavOwner
+	known bool
+}
+
+/*
+================
+walkStands
+
+The route walked step by step with the player's own rules, from the
+walker's surface.
+================
+*/
+func walkStands(authority *movement.WaterValidator, at simulation.Spawn, owner simulation.NavOwner, points []pose) []stand {
+	stands := make([]stand, len(points))
+	for i, p := range points {
+		goal := surfacePoint(authority, p, at.Y, owner)
+		report := authority.ClipMovementPathFrom(at, owner, goal)
+		if !arrived(report, goal) {
+			break
+		}
+		at, owner = report.Rest, report.RestOwner
+		stands[i] = stand{at: at, owner: owner, known: true}
+	}
+	return stands
+}
+
+/*
+================
+sameStand
+
+Whether a click ended where the route has the walker at that point: on the
+same surface, at the same height. An unknown point says nothing.
+================
+*/
+func sameStand(s stand, rest simulation.Spawn, owner simulation.NavOwner) bool {
+	return !s.known || movement.SameWalkerSurface(s.owner, owner) && math.Abs(s.at.Y-rest.Y) <= sameHeightUnits
+}
+
+/*
+================
 smoothRoute
 
 Greedy string pulling with the player's own rules: from where the walker
@@ -586,6 +638,12 @@ from the walker's retained owner (ClipMovementPathFrom), as the server
 clips a player's click: the caller's surface when it keeps one, else the
 teleport rule's. A point no single click reaches is kept as it
 is, so the result is never worse than the route itself.
+
+A click counts only when it ends on the surface the route itself is on
+there (walkStands). West of Donwhang a way leads back off a rock ledge and
+on under it: the points below lie straight under the ledge, one click along
+the ledge "reached" them, the loop was cut out and the walker stuck at the
+ledge's end (play, 2026-12-03, Death Canyon).
 ================
 */
 func smoothRoute(authority *movement.WaterValidator, from pose, owner *simulation.NavOwner, points []pose) []pose {
@@ -599,6 +657,7 @@ func smoothRoute(authority *movement.WaterValidator, from pose, owner *simulatio
 	if owner != nil {
 		atOwner = *owner
 	}
+	stands := walkStands(authority, at, atOwner, points)
 	for next := 0; next < len(points); {
 		far, farPose, farOwner := -1, spawn(points[next]), atOwner
 		for j := next; j < len(points); j++ {
@@ -607,17 +666,20 @@ func smoothRoute(authority *movement.WaterValidator, from pose, owner *simulatio
 			}
 			goal := surfacePoint(authority, points[j], at.Y, atOwner)
 			report := authority.ClipMovementPathFrom(at, atOwner, goal)
-			if !arrived(report, goal) {
+			if !arrived(report, goal) || !sameStand(stands[j], report.Rest, report.RestOwner) {
 				if j > next {
 					break
 				}
 				continue
 			}
-			far, farPose, farOwner = j, goal, report.RestOwner
+			far, farPose, farOwner = j, report.Rest, report.RestOwner
 		}
 		if far < 0 {
 			// Not one click from here: keep the planner's point and its height.
 			far, farPose = next, surfacePoint(authority, points[next], at.Y, atOwner)
+			if stands[next].known {
+				farPose, farOwner = stands[next].at, stands[next].owner
+			}
 		}
 		legs = append(legs, poseOf(farPose))
 		at, atOwner = farPose, farOwner

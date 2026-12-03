@@ -12,15 +12,57 @@ player to follow. Playbook and plan are saved per character.
 import { z } from "zod";
 import { fail, fmtPoint, guard, ok, requireAlive, requireWorld, type Ctx } from "./context";
 import { describeRule, validateRules, type Rule } from "./rules";
-import { describeGoal, formatDuration, type HuntPlan } from "./runtime";
+import { describeGoal, formatDuration, type HuntPlan, type Runtime } from "./runtime";
 import { inTown } from "./actions";
 import { fightsGiants } from "./builds";
 import { savedBuild } from "./growth";
 import { resumedPlan } from "./runtime-stay";
-import { distance } from "./geo";
+import type { HeadlessClient } from "./client";
+import { distance, type WorldPoint } from "./geo";
 import { zoneName } from "./names";
 import { noticeMark } from "./notices";
 import { deathsAround, sharedTrouble } from "./runtime-escape";
+import { within } from "./areas";
+import { loadAtlas } from "./tools-guide";
+import { traveller } from "./travel";
+import { askStrongOnWay } from "./way-danger";
+
+// Planning the way for the warning may take this long.
+const WAY_MS = 3000;
+
+/*
+================
+wayWarning
+
+A line for the hunt's start when strong monsters stand by the road to its
+field (way-danger.ts); nothing when the road is clear or not known soon.
+================
+*/
+async function wayWarning(
+	ctx: Ctx,
+	c: HeadlessClient,
+	rt: Runtime,
+	here: WorldPoint,
+	plan: HuntPlan,
+	level: number
+): Promise<string> {
+	try {
+		const way = await within( rt.journeys.plan( here, plan.center, traveller( c ) ), WAY_MS );
+		const from = way?.via ? way.via.to.arrival : here;
+		const strong = await askStrongOnWay( ctx.nav, await loadAtlas( c ), from, {
+			level,
+			goal: plan.center,
+			radius: plan.radius
+		} );
+		return strong ?
+			` WARNING: the way there passes ${strong.name} Lv ${strong.level} around ${fmtPoint( strong.at )}, ${
+				strong.level - level
+			} levels over you: a walk among them kills. Choose another field (sro_guide topic=hunt) unless HP and potions are full.` :
+			"";
+	} catch {
+		return "";
+	}
+}
 
 // Ranks a hunt may take on besides ordinary monsters.
 const RANKS = [
@@ -258,7 +300,7 @@ export function registerPlanTools( ctx: Ctx ) {
 						""
 				}; ${ceiling}; ranks: ordinary${ranks.length ? `, ${ranks.join( ", " )}` : ""}${
 					unknown.length ? `. Unknown skills ignored: ${unknown.join( ", " )}` : ""
-				}.`
+				}.${level ? await wayWarning( ctx, c, rt, here.point, plan, level ) : ""}`
 			);
 		} )
 	);

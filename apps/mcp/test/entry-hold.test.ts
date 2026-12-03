@@ -8,6 +8,8 @@ entry-hold.test.ts - commands given while the same world is entered again
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { HeadlessClient } from "../src/client";
+import { type Ctx, guard, ok, requireWorld } from "../src/context";
 import { EntryHold } from "../src/pace";
 
 test("A world entered again holds the commands and sends them in order", () => {
@@ -37,4 +39,33 @@ test("A lost connection holds nothing, and what waited too long is dropped", () 
 	hold.add( () => sent.push( 2 ) );
 	hold.release( 14000 );
 	assert.deepEqual( sent, [] );
+});
+
+test("A tool called while the world is entered again waits for it and answers", async () => {
+	// Play, 2026-12-03: told to call again, the model missed it and the character stood four minutes with no hunt.
+	let inWorld = false, holds = true, ran = 0;
+	const client = {
+		entryHold: { holds: () => holds },
+		inWorld: () => inWorld,
+		localGid: () => 1,
+		travelState: () => ({ revision: 1, settled: true }),
+		eventsSince: () => [],
+		sleepUntil: async ( predicate: () => boolean ) => {
+			inWorld = true;
+			return predicate();
+		}
+	} as unknown as HeadlessClient;
+	const ctx = { session: { client, runtime: {} } } as unknown as Ctx;
+	const tool = guard( async () => {
+		requireWorld( ctx );
+		ran++;
+		return ok( "hunting" );
+	} );
+	const text = async () => JSON.stringify( await tool( {} ) );
+	assert.match( await text(), /hunting/ );
+	assert.equal( ran, 1 );
+	// A lost connection is not waited for.
+	inWorld = holds = false;
+	assert.match( await text(), /Call sro_connect to enter again/ );
+	assert.equal( ran, 1 );
 });

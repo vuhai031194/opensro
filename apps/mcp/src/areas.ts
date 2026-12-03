@@ -150,19 +150,13 @@ export class Walks {
 	private async ask( from: WorldPoint, to: WorldPoint ): Promise<Walk> {
 		const nav = this.nav;
 		if ( !nav?.available() || from.dungeon || to.dungeon ) return undefined;
-		const ground = async ( p: WorldPoint ) => {
-			const wire = fromWorld( p.x, p.y, 0 );
-			const pose = { region: wire.regionId, x: wire.x, y: 0, z: wire.z };
-			const h = await nav.ask( { op: "height", at: pose } );
-			return { ...pose, y: h.ok && h.height !== undefined ? h.height : 0 };
-		};
-		const start = await ground( from ), end = await ground( to );
 		// A long walk, and one the search gave up on, is measured a stride at
 		// a time (nav-stride.ts).
-		const far = distance( from, to ) > FAR_PLAN;
-		if ( far ) return await measureByStrides( nav, start, from, end, to );
-		const route = await nav.ask( { op: "route", smooth: true, from: start, to: end } );
-		if ( route.status === EXHAUSTED ) return await measureByStrides( nav, start, from, end, to );
+		const strides = async () =>
+			await measureByStrides( nav, await onGround( nav, from ), from, await onGround( nav, to ), to );
+		if ( distance( from, to ) > FAR_PLAN ) return await strides();
+		const route = await routeBetween( nav, from, to );
+		if ( route.status === EXHAUSTED ) return await strides();
 		if ( route.ok && route.points?.length ) {
 			let length = 0, at = from;
 			for ( const p of route.points ) {
@@ -178,6 +172,30 @@ export class Walks {
 	}
 }
 
+// A map point on the ground, as the route service takes it.
+async function onGround( nav: NavQuery, p: WorldPoint ) {
+	const wire = fromWorld( p.x, p.y, 0 );
+	const pose = { region: wire.regionId, x: wire.x, y: 0, z: wire.z };
+	const h = await nav.ask( { op: "height", at: pose } );
+	return { ...pose, y: h.ok && h.height !== undefined ? h.height : 0 };
+}
+
+/*
+================
+routeBetween
+
+The route between two outdoor points, its turning points only.
+================
+*/
+export async function routeBetween( nav: NavQuery, from: WorldPoint, to: WorldPoint ) {
+	return await nav.ask( {
+		op: "route",
+		smooth: true,
+		from: await onGround( nav, from ),
+		to: await onGround( nav, to )
+	} );
+}
+
 /*
 ================
 soon
@@ -188,10 +206,14 @@ the way through town it may save.
 ================
 */
 export function soon( walk: Promise<Walk>, wanted: boolean ): Promise<Walk> {
-	if ( !wanted ) return walk;
+	return wanted ? within( walk, SOON_MS ) : walk;
+}
+
+// The answer, or undefined after ms.
+export function within<T>( answer: Promise<T>, ms: number ): Promise<T | undefined> {
 	return Promise.race( [
-		walk,
-		new Promise<Walk>( resolve => setTimeout( () => resolve( undefined ), SOON_MS ).unref() )
+		answer,
+		new Promise<undefined>( resolve => setTimeout( () => resolve( undefined ), ms ).unref() )
 	] );
 }
 

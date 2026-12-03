@@ -534,6 +534,37 @@ test("Struck three times about one spot on the way, the hunt leaves that way for
 	);
 });
 
+test("Hurt on the way by monsters far over its level, it heals in town and hunts another area, never back there", async () => {
+	// Play, 2026-12-03: healed in four seconds, a level-39 archer read the reverse return back among level 46 and died.
+	for ( const [level, pinned] of [ [ 46, false ], [ 46, true ], [ 40, false ] ] as const ) {
+		const { client, runtime, notes } = scriptedCharacter();
+		(client.gameplay as Record<string, unknown>).progression = { level: 39 };
+		client.gameplay.inventory = [
+			{ slot: 20, codename: "ITEM_ETC_SCROLL_RETURN_01", refObjId: 2000, quantity: 5, typeFlags: 0 }
+		];
+		Object.assign( client, {
+			localVitals: () => ({ hp: 700, maxHp: 2000 }),
+			tracked: () => [
+				{ gid: 7, kind: "monster", level, hp: 100, pos: { x: 6545, y: 1510, dungeon: false }, raw: {} }
+			]
+		} );
+		(runtime as unknown as Record<string, unknown>).attackers = () => new Set( [ 7 ] );
+		const inner = runtime as unknown as {
+			startDefence( plan: HuntPlan ): void;
+			dangers: { x: number; y: number; }[];
+			watch: { wanted: boolean; reason: string; };
+		};
+		inner.startDefence( { ...PLAN, center: { x: 7000, y: 1500, dungeon: false }, stay: pinned } );
+		assert.ok( notes.some( n => /Attacked on the way under 40% HP: back to town to heal first/.test( n.words ) ) );
+		assert.deepEqual( inner.dangers.map( d => [ d.x, d.y ] ), [ [ 6540, 1510 ] ], "no reverse return goes there" );
+		const away = level === 46 && !pinned;
+		assert.equal( notes.some( n => /then another area: strong monsters hold this way/.test( n.words ) ), away );
+		assert.equal( inner.watch.reason === "monsters on the way", away );
+		runtime.cancelTask( "test over" );
+		runtime.stop();
+	}
+});
+
 test("Monsters of its own level striking an unhurt character three times on one walk are a field: it hunts there", () => {
 	// sro-62, 2026-12-01: a level-38 glaive was stopped 25 times along one way, never three at one spot.
 	const { client, runtime, notes, state } = scriptedCharacter();
