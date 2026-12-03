@@ -17,8 +17,19 @@ import { lowPay } from "./int-farm";
 import { holdsReturnScroll, inTown, placePoints, recallToTown, walkOrigin } from "./actions";
 import { areaLevel, betterArea, soon, speciesAround } from "./areas";
 import type { HeadlessClient } from "./client";
-import { areaOutgrown, outgrownWalk, stillPays } from "./outgrown";
-import { backTo, easierWindow, judgeFarm, paidMore, premiumOn } from "./runtime-farm";
+import { areaOutgrown, outgrownWalk, PAYS_SHARE, stillPays } from "./outgrown";
+import {
+	backTo,
+	easierWindow,
+	judgeFarm,
+	knownRate,
+	measuredRate,
+	paidMore,
+	premiumOn,
+	RATE_SAMPLES,
+	SAME_AREA,
+	sampleRate
+} from "./runtime-farm";
 import { rideItem, RIDING } from "./mount";
 import { emptyField, patrolPoints } from "./patrol";
 import { noteKept } from "./runtime-stay";
@@ -32,7 +43,7 @@ import { knownBetter, recordSpot, SPOT_MONSTERS_BELOW, spotRate, spotsFor, spotT
 import { deadlySpecies, noteTrouble, seatHunt, shunnedOnTheWay } from "./runtime-escape";
 import { TICK_MS, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
 import type { HuntPlan } from "./runtime";
-import type { HuntState, FarmCounters, AreaSample } from "./runtime-shared";
+import type { HuntState, FarmCounters } from "./runtime-shared";
 import type { Runtime } from "./runtime";
 
 // The server shows a character only the monsters in its neighbouring
@@ -106,11 +117,8 @@ const PAYS_LEVEL_BAND = 3;
 // A field with this many kills a minute is not thin, however it was judged.
 const BUSY_KILLS = 10;
 const LEVELLED_MOVE_GAP_MS = 2 * 60000;
-// A fading area (fadedArea): the rate over this many one-minute samples,
-// under this share of the best; centres this close are one area.
-const RATE_SAMPLES = 5;
+// A fading area (fadedArea): its rate under this share of the best.
 const FADED_SHARE = 0.45;
-const SAME_AREA = 40;
 // A walk from the field this many times the walk from town goes by town.
 const DETOUR_WORTH_RECALL = 1.5;
 const QUEST_CHECK_MS = 60000;
@@ -120,20 +128,6 @@ const QUEST_CHECK_MS = 60000;
 const DEEP_UNDER = 7;
 // A patrol frozen again this near where it froze before is trapped there.
 const TRAPPED_NEAR = 20;
-
-function sampleRate( samples: readonly AreaSample[] ): number {
-	const minutes = samples.reduce( ( sum, s ) => sum + s.minutes, 0 );
-	return minutes > 0 ? samples.reduce( ( sum, s ) => sum + s.exp, 0 ) / minutes : 0;
-}
-
-// The EXP a minute measured at center over RATE_SAMPLES samples; undefined
-// before that many.
-function measuredRate( rt: Runtime, center: WorldPoint ): number | undefined {
-	const r = rt.areaRate;
-	return !r || r.samples.length < RATE_SAMPLES || Math.hypot( r.x - center.x, r.y - center.y ) > SAME_AREA ?
-		undefined :
-		sampleRate( r.samples );
-}
 
 /*
 ================
@@ -417,7 +411,7 @@ spots recorded within PAYS_LEVEL_BAND levels. Unmeasured: no.
 ================
 */
 export function paysStill( this: Runtime, center: WorldPoint, level: number, below: number ): boolean {
-	const rate = measuredRate( this, center );
+	const rate = knownRate( this, center );
 	if ( rate === undefined ) return false;
 	const others = this.spots.filter( p =>
 		Math.abs( p.level - level ) <= PAYS_LEVEL_BAND && Math.hypot( p.x - center.x, p.y - center.y ) > SPOT_FAR_ENOUGH
@@ -466,7 +460,7 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 			lowPay( measuredRate( this, h.plan.center ), experienceToLevel( level ) );
 		const more = thin || low || fast ?
 			undefined :
-			paidMore( this, h.plan.center, level, measuredRate( this, h.plan.center ) );
+			paidMore( this, h.plan.center, level, knownRate( this, h.plan.center ) );
 		const questsHold = async () =>
 			!!this.deps.quests && !fast && autoQuests( this.deps.store, this.deps.character ) &&
 			await this.questDuty.holds( this.deps.quests, h.plan.center );
@@ -483,7 +477,7 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 			hard &&
 			hardPays(
 				this.spots.filter( p => Math.abs( p.level - level ) <= PAYS_LEVEL_BAND ),
-				measuredRate( this, h.plan.center ),
+				knownRate( this, h.plan.center ),
 				level
 			)
 		) return;
@@ -491,7 +485,7 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 			!fast && !thin && !low && !tooHigh && !hard && mean !== undefined &&
 			this.paysStill( h.plan.center, level, level - mean )
 		) {
-			noteKept( this, h, level - mean, measuredRate( this, h.plan.center ) ?? 0 );
+			noteKept( this, h, level - mean, knownRate( this, h.plan.center ) ?? 0 );
 			return;
 		}
 		if ( await questsHold() ) {
@@ -499,6 +493,21 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 			// more (playtest, 2026-11-29).
 			if ( thin ) this.client.note( "hunt", `${thin}: a running quest's monsters keep the hunt here` );
 			return;
+		}
+		// Outgrown: first a field of stronger monsters it knows to pay about as much.
+		const next = thin || low || fast || hard || tooHigh ?
+			undefined :
+			paidMore( this, h.plan.center, level, knownRate( this, h.plan.center ), {
+				least: mean! + 1,
+				share: PAYS_SHARE
+			} );
+		if ( next && this.hunt === h && !this.task && !this.held() ) {
+			return backTo(
+				this,
+				h,
+				next,
+				`Monsters here average level ${Math.round( mean! )}, you are level ${level}`
+			);
 		}
 		const origin = walkOrigin( this.client, this.home );
 		if ( !origin ) return;
@@ -944,7 +953,7 @@ export async function leaveStuckArea( this: Runtime, h: HuntState, why?: string,
 		const mean = costly ? areaLevel( atlas, centre, h.reach ) : undefined;
 		const more = mean === undefined ?
 			undefined :
-			paidMore( this, centre, level, measuredRate( this, centre ), mean - 1 );
+			paidMore( this, centre, level, knownRate( this, centre ), { most: mean - 1 } );
 		if ( more ) return backTo( this, h, more, stuck[0].toUpperCase() + stuck.slice( 1 ) );
 		const query = {
 			level,

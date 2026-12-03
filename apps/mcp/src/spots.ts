@@ -69,7 +69,7 @@ export const SPOT_MIN_MINUTES = 5;
 // A spot not farmed for this long is not offered: monsters thin out and
 // others come, and one listed at 669,000 EXP a minute gave no kill in 2.5
 // minutes (playtest, 2026-11-30).
-const SPOT_FRESH_MS = 2 * 60 * 60000;
+export const SPOT_FRESH_MS = 2 * 60 * 60000;
 // A known spot paying this share more than here is worth the move
 // (knownBetter), this far from here and from places to avoid.
 const KNOWN_BETTER = 1.25;
@@ -209,6 +209,8 @@ export function knownBetter(
 		readonly rate: number;
 		readonly avoid: readonly { readonly x: number; readonly y: number; }[];
 		readonly premium?: boolean;
+		// The share of rate that is worth the move, KNOWN_BETTER by default.
+		readonly share?: number;
 	}
 ): FarmSpot | undefined {
 	const away = ( p: FarmSpot, o: { readonly x: number; readonly y: number; } ) =>
@@ -219,7 +221,7 @@ export function knownBetter(
 		p.exp !== undefined && p.minutes >= SPOT_MIN_MINUTES && !!p.premium === !!q.premium &&
 		p.level >= q.level - KNOWN_LEVELS_BELOW &&
 		p.level <= q.level + SPOT_LEVEL_BAND &&
-		Date.parse( p.seenAt ) >= q.now - SPOT_FRESH_MS && spotRate( p ) >= q.rate * KNOWN_BETTER &&
+		Date.parse( p.seenAt ) >= q.now - SPOT_FRESH_MS && spotRate( p ) >= q.rate * (q.share ?? KNOWN_BETTER) &&
 		away( p, q.here ) && q.avoid.every( o => away( p, o ) )
 	).sort( ( a, b ) => spotRate( b ) - spotRate( a ) )[0];
 }

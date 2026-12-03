@@ -37,6 +37,8 @@ const WEAPON_SOCKET = 6;
 const WORN_SLOTS = 13;
 const MOVE_WITHDRAW = 0x03;
 const ELIXIR = /_ARCHEMY_REINFORCE_RECIPE_/;
+// The rounds of one errand, each about half a minute.
+const ROUNDS = 4;
 
 /*
 ================
@@ -175,7 +177,12 @@ export async function enhanceFromStorage( this: Runtime ): Promise<string[]> {
 			const item = off();
 			if ( item ) {
 				const log = await reinforce( c, item.slot, ref, WANTED_PLUS, ROLLS_PER_PIECE, () => this.taskAborted );
-				notes.push( `${nameForCodename( piece.codename )}: ${log.at( -1 ) ?? "not rolled"}` );
+				const now = (c.gameplay?.inventory ?? []).find( i => i.slot === item.slot && i.refObjId === ref );
+				notes.push(
+					`${nameForCodename( piece.codename )}: +${piece.plus ?? 0} -> ${
+						now ? `+${now.plus ?? 0}` : log.at( -1 ) ?? "gone"
+					}`
+				);
 			}
 		} finally {
 			const item = off();
@@ -207,13 +214,18 @@ export async function enhanceErrand( rt: Runtime ): Promise<string[]> {
 	if ( !rt.autoEnhance || stop() || !fits( [ ...seen, ...bag() ] ) ) return [];
 	const notes: string[] = [];
 	try {
-		await openStorage( c, rt.deps.nav, stop );
-		rt.rememberStorage();
-		notes.push( ...(await rt.enhanceFromStorage()).map( line => `${line.replace( /\.$/, "" )}.` ) );
-		if ( !stop() && bag().some( i => ELIXIR.test( i.codename ?? "" ) ) ) {
+		// A round takes out what the free slots hold; what it leaves goes back in
+		// first, so the next has the room.
+		for ( let round = 0; round <= ROUNDS && !stop(); round++ ) {
 			await openStorage( c, rt.deps.nav, stop );
-			await storeAway( c, savedBuild( rt.deps.store, rt.deps.character ), stop );
+			if ( round && bag().some( i => ELIXIR.test( i.codename ?? "" ) ) ) {
+				await storeAway( c, savedBuild( rt.deps.store, rt.deps.character ), stop );
+			}
 			rt.rememberStorage();
+			if ( round === ROUNDS || !fits( [ ...storedItems( c ), ...bag() ] ) ) break;
+			const told = await rt.enhanceFromStorage();
+			notes.push( ...told.map( line => `${line.replace( /\.$/, "" )}.` ) );
+			if ( !told.length ) break;
 		}
 	} catch ( error ) {
 		notes.push( `No enhancing: ${error instanceof Error ? error.message : String( error )}.` );

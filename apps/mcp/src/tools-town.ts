@@ -173,19 +173,8 @@ export function registerTownTools( ctx: Ctx ) {
 			inputSchema: { npc: z.string().default( "Blacksmith" ) }
 		},
 		guard( ( { npc }: { npc: string; } ) => {
-			const { c, rt } = requireAlive( ctx );
-			const started = rt.runTask( "repair", async () => {
-				const { npc: who } = await goToNpc( c, ctx.nav, { name: npc }, TRIP_TIMEOUT_MS );
-				const cost = await repairAll( c );
-				closeNpc( c );
-				// The errand also sells the junk and buys gear upgrades (runtime.ts townOutfit).
-				return [
-					cost ?
-						`${who.name} repaired everything for ${cost} gold.` :
-						`Nothing was worn down, so ${who.name} had nothing to repair.`,
-					...await rt.townOutfit( npc )
-				].join( " " );
-			} );
+			const { rt } = requireAlive( ctx );
+			const started = rt.runTask( "repair", () => rt.repairErrand( npc ) );
 			return started ?
 				ok( `Going to ${npc} to repair; watch for task-done.` ) :
 				fail( `Busy with ${rt.task?.name}.` );

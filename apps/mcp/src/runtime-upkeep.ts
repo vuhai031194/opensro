@@ -760,19 +760,23 @@ export function weaponBroken( this: Runtime, now: number ) {
 repairErrand
 
 Walk to npc, repair everything worn, then the gear errand there
-(townOutfit). The repair rule and a broken weapon both send it.
+(townOutfit). The repair rule, a broken weapon and sro_repair send it.
 ================
 */
 export async function repairErrand( this: Runtime, npcName: string ): Promise<string> {
 	const c = this.client;
 	const { npc } = await goToNpc( c, this.deps.nav, { name: npcName }, TRIP_TIMEOUT_MS );
-	const cost = await repairAll( c );
-	closeNpc( c );
-	const outfit = await this.townOutfit( npcName );
-	return [
-		cost ?
+	// A repair that failed does not end the errand: two trips in a row sold and
+	// enhanced nothing for it (play, 2026-12-04).
+	let repaired: string;
+	try {
+		const cost = await repairAll( c );
+		repaired = cost ?
 			`${npc.name} repaired everything for ${cost} gold.` :
-			`Nothing was worn down, so ${npc.name} had nothing to repair.`,
-		...outfit
-	].join( " " );
+			`Nothing was worn down, so ${npc.name} had nothing to repair.`;
+	} catch ( error ) {
+		repaired = error instanceof Error ? error.message : String( error );
+	}
+	closeNpc( c );
+	return [ repaired, ...await this.townOutfit( npcName ) ].join( " " );
 }

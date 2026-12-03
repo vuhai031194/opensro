@@ -52,7 +52,7 @@ const RIDE_REACH = 3;
 
 // An outgrown field is kept while it still pays PAYS_SHARE of the best rate
 // known and its monsters are under FAR_OUTGROWN levels below.
-const PAYS_SHARE = 0.9;
+export const PAYS_SHARE = 0.9;
 const FAR_OUTGROWN = 6;
 
 /*

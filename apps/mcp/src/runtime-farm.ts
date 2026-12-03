@@ -17,8 +17,18 @@ import { EASY_WINDOW, type HardFarm, judgeHard, newHardFarm } from "./hard-farm"
 import { type IntFarm, intWindow, judgeKills, newIntFarm } from "./int-farm";
 import { rideItem, RIDING } from "./mount";
 import { fastWindow } from "./outgrown";
-import { type FarmSpot, knownBetter, SPOT_UNDER_MOST, spotMonsterLevel, spotText } from "./spots";
-import { type HuntState, workingPlan } from "./runtime-shared";
+import {
+	type FarmSpot,
+	knownBetter,
+	SPOT_FRESH_MS,
+	SPOT_MIN_MINUTES,
+	SPOT_UNDER_MOST,
+	spotMonsterLevel,
+	spotRate,
+	spotText
+} from "./spots";
+import { type AreaSample, type HuntState, workingPlan } from "./runtime-shared";
+import type { WorldPoint } from "./geo";
 import type { Runtime } from "./runtime";
 
 // After a death or a scare the next areas are no stronger for this long.
@@ -32,6 +42,11 @@ const BACK_RIDE = 2500;
 // least, and go down this many levels more.
 const EASIER_BY = 2;
 const EASIER_SPAN = 4;
+
+// A field's rate is read over this many one-minute samples; centres this close
+// are one field.
+export const RATE_SAMPLES = 5;
+export const SAME_AREA = 40;
 
 const intFarms = new WeakMap<Runtime, IntFarm>();
 const hardFarms = new WeakMap<Runtime, HardFarm>();
@@ -96,7 +111,7 @@ paidMore
 
 A field this character measured lately that paid a quarter more than rate, the
 one measured where it hunts now: near enough to go back to, its monsters still
-worth their EXP (below most), away from what it keeps clear of. A level-69 bow
+worth their EXP (from least to most), away from what it keeps clear of. A level-69 bow
 hunted a field of 1.5 million EXP a minute with its own of 2.3 an hour old 1,230
 units off (play, 2026-12-03).
 ================
@@ -106,7 +121,7 @@ export function paidMore(
 	here: { readonly x: number; readonly y: number; },
 	level: number,
 	rate: number | undefined,
-	most = Infinity
+	want: { readonly most?: number; readonly least?: number; readonly share?: number; } = {}
 ): FarmSpot | undefined {
 	if ( rate === undefined ) return undefined;
 	const reach = RIDING && (!!rideItem( rt.client ) || rt.mallUsable()) ? BACK_RIDE : BACK_WALK;
@@ -114,7 +129,9 @@ export function paidMore(
 	return knownBetter(
 		rt.spots.filter( p => {
 			const monsters = spotMonsterLevel( p );
-			return monsters !== undefined && level - monsters < SPOT_UNDER_MOST && monsters <= most &&
+			return monsters !== undefined && level - monsters < SPOT_UNDER_MOST &&
+				monsters <= (want.most ?? Infinity) &&
+				monsters >= (want.least ?? 0) &&
 				Math.hypot( p.x - here.x, p.y - here.y ) <= reach;
 		} ),
 		{
@@ -123,9 +140,20 @@ export function paidMore(
 			here,
 			rate,
 			avoid: [ ...caution.avoid, ...caution.fled ],
-			premium: premiumOn( rt )
+			premium: premiumOn( rt ),
+			share: want.share
 		}
 	);
+}
+
+// The EXP a minute this character measured at center lately, with a premium
+// ticket as now.
+export function rememberedRate( rt: Runtime, center: { readonly x: number; readonly y: number; } ): number | undefined {
+	const spot = rt.spots.find( p =>
+		Math.hypot( p.x - center.x, p.y - center.y ) <= SAME_AREA && p.exp !== undefined &&
+		p.minutes >= SPOT_MIN_MINUTES && Date.now() - Date.parse( p.seenAt ) < SPOT_FRESH_MS
+	);
+	return spot && !!spot.premium === premiumOn( rt ) ? spotRate( spot ) : undefined;
 }
 
 /*
@@ -158,4 +186,25 @@ export function backTo( rt: Runtime, h: HuntState, spot: FarmSpot, why: string )
 		center: { x: spot.x, y: spot.y, dungeon: false },
 		radius: spot.radius
 	} );
+}
+
+export function sampleRate( samples: readonly AreaSample[] ): number {
+	const minutes = samples.reduce( ( sum, s ) => sum + s.minutes, 0 );
+	return minutes > 0 ? samples.reduce( ( sum, s ) => sum + s.exp, 0 ) / minutes : 0;
+}
+
+// The EXP a minute measured at center over RATE_SAMPLES samples; undefined
+// before that many.
+export function measuredRate( rt: Runtime, center: WorldPoint ): number | undefined {
+	const r = rt.areaRate;
+	return !r || r.samples.length < RATE_SAMPLES || Math.hypot( r.x - center.x, r.y - center.y ) > SAME_AREA ?
+		undefined :
+		sampleRate( r.samples );
+}
+
+// The rate fields are compared by: before this hunt has measured its own, what
+// the character measured there lately. Back on its best field half a minute, a
+// level-71 bow left it for one of two nests (play, 2026-12-04).
+export function knownRate( rt: Runtime, center: WorldPoint ): number | undefined {
+	return measuredRate( rt, center ) ?? rememberedRate( rt, center );
 }

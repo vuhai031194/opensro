@@ -42,6 +42,9 @@ const NPC_SERVICES: readonly [number, string][] = [
 const SERVICE_REPAIR = 0x8;
 // Worn gear at this share of its durability or more counts as repaired.
 const REPAIRED_SHARE = 0.85;
+// Asked twice and not a coin taken, only less than this is a repair that failed:
+// a set just repaired read as 82% and failed the errand (play, 2026-12-04).
+const UNREPAIRED_SHARE = 0.75;
 const REPAIR_ATTEMPTS = 2;
 const NPC_REACH = 3;
 // A walk toward an NPC out of sight ends once it is in sight this near.
@@ -920,7 +923,7 @@ export async function repairAll( c: HeadlessClient ): Promise<number> {
 	const lowest = lowestNow();
 	// Nearly full and nothing to pay: the client reads a higher maximum than
 	// the server repairs to, and the repair had worked (play, 2026-11-28/29).
-	if ( cost <= 0 && left.length && lowest < REPAIRED_SHARE ) {
+	if ( cost <= 0 && left.length && lowest < UNREPAIRED_SHARE ) {
 		throw new Error(
 			`The smith did not repair: gold unchanged, ${left.length} worn item${
 				left.length > 1 ? "s" : ""

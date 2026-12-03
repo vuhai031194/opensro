@@ -15,7 +15,7 @@ import type { AtlasEntry } from "../src/guide";
 import { EASY_WINDOW, hardPays, judgeHard, newHardFarm, tooHard } from "../src/hard-farm";
 import type { KillHits } from "../src/int-farm";
 import { areaOutgrown } from "../src/outgrown";
-import { easierWindow, paidMore } from "../src/runtime-farm";
+import { easierWindow, paidMore, rememberedRate } from "../src/runtime-farm";
 import type { FarmSpot } from "../src/spots";
 import { scriptedCharacter } from "./reflex-fixture";
 
@@ -133,7 +133,24 @@ test("A field of its own that paid a quarter more is found again, with monsters 
 	assert.equal( paidMore( runtime, here, 69, 2_000_000 ), undefined, "not a quarter more" );
 	assert.equal( paidMore( runtime, here, 69, undefined ), undefined, "here not measured yet" );
 	assert.equal( paidMore( runtime, here, 72, 1_550_000 ), undefined, "its monsters six levels under by now" );
-	assert.equal( paidMore( runtime, here, 69, 1_550_000, 65 ), undefined, "asked for weaker monsters" );
+	assert.equal( paidMore( runtime, here, 69, 1_550_000, { most: 65 } ), undefined, "asked for weaker monsters" );
 	runtime.stuckCentres.push( { x: 800, y: 0, dungeon: false } );
 	assert.equal( paidMore( runtime, here, 69, 1_550_000 ), undefined, "a place it could not stay at" );
+});
+
+test("An outgrown field goes to a known one of stronger monsters, and its own rate is remembered", () => {
+	// Play, 2026-12-04: back on its best field half a minute, a bow left it unmeasured for one of two nests.
+	const { runtime } = scriptedCharacter();
+	const seenAt = new Date().toISOString();
+	const here = { x: 0, y: 0 };
+	const own = { ...spot( 66, 2_050_000 ), seenAt }, next = { ...spot( 71, 1_960_000 ), x: 800, seenAt };
+	runtime.spots = [ own, next ];
+	const rate = rememberedRate( runtime, here );
+	assert.equal( rate, 2_050_000 );
+	assert.equal( rememberedRate( runtime, { x: 300, y: 0 } ), undefined );
+	assert.equal( paidMore( runtime, here, 71, rate ), undefined, "not worth leaving for" );
+	assert.equal( paidMore( runtime, here, 72, rate, { least: 67, share: 0.9 } ), next, "left anyway: there first" );
+	assert.equal( paidMore( runtime, here, 72, rate, { least: 72, share: 0.9 } ), undefined );
+	runtime.spots = [ { ...own, premium: true } ];
+	assert.equal( rememberedRate( runtime, here ), undefined, "doubled by a premium ticket that has ended" );
 });
