@@ -18,7 +18,7 @@ import path from "node:path";
 import { isMainScript } from "../shared/fsUtils.mjs";
 import { writeJsonIfChangedSync } from "../shared/jsonOut.mjs";
 import { listTextDataShardNamesSync, readTextDataRowsSync } from "../shared/textDataIo.mjs";
-import { PORT_ITEM_TEMPLATE, portItemColumns } from "../shared/portItemRows.mjs";
+import { portRowsFollowing } from "../shared/portItemRows.mjs";
 import { publicRoot, retailTextdataRoot } from "../world/paths.mjs";
 import { compareText } from "../shared/textOrder.mjs";
 import { loadQinShiTombCharacterRows, qinshiTombCombatEnabled } from "../shared/qinshiTomb.mjs";
@@ -153,7 +153,7 @@ export function buildMissionPresentationAsset( options = {} ) {
 		// The port-only rows (portItemRows.mjs) follow their template, as the
 		// server bundle projects them.
 		const rows = readTextDataRowsSync( path.join( textdataRoot, shardName ) ).flatMap( columns =>
-			columns[2]?.trim() === PORT_ITEM_TEMPLATE ? [ columns, ...portItemColumns( columns ) ] : [ columns ]
+			[ columns, ...portRowsFollowing( columns ) ]
 		);
 		for ( const columns of rows ) {
 			const refObjId = Number.parseInt( columns[1]?.trim() ?? "", 10 );

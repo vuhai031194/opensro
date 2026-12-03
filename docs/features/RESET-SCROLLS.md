@@ -114,3 +114,14 @@ Port choices and inferences, not native evidence:
 
 - The tier stat recall scrolls are unchanged: still only sold with the `statrecall` preset, and still held
   to their windows there.
+
+## On the VSRO base (vsro-local, 2026-12-02)
+
+There is no v1.696 client on this branch, so the variant import above does not run. The two scrolls are
+port rows instead (`scripts/build/shared/portItemRows.mjs`, `RESET_SCROLLS`): clones of the native stat
+recall scroll `ITEM_MALL_STATS_POINT_RECALL` (3/3/13/13, Param1 2) with the level window removed, ids 41950
+(stat, same icon) and 41951 (skill, Param1 5, the skill restoration potion's icon). The rows are always in
+the data, as the pet gear is; the switches only decide the listing and the use, so switching one needs a
+GameWorld restart and no asset rebuild. The first build after this change must be done at a restart, since
+the running GameWorld holds the game-data folder. Do not turn on the variant import on the same tree: it
+would stage the same codenames a second time.

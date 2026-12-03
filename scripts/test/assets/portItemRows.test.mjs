@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { completeItemReferenceProjection } from "../../build/shared/itemTextCompletions.mjs";
-import { PORT_ITEM_TEMPLATE, PORT_ITEMS, PORT_PET_DROP_MODEL } from "../../build/shared/portItemRows.mjs";
+import { PORT_ITEM_TEMPLATE, PORT_ITEMS, PORT_PET_DROP_MODEL, RESET_SCROLL_TEMPLATE, RESET_SCROLLS } from "../../build/shared/portItemRows.mjs";
 
 // A template row long enough to carry the icon and stack columns.
 function templateRow() {
@@ -62,4 +62,30 @@ test("all 120 pet items keep unique IDs and share the slot icons across seal tie
 			`item\\pet\\${item.slot.toLowerCase()}_${String( item.degree ).padStart( 2, "0" )}.ddj`
 		);
 	}
+});
+
+test("the reset scrolls follow the native stat recall scroll without its level window", () => {
+	const template = Array.from( { length: 120 }, () => "0" );
+	template[0] = "1";
+	template[1] = "9253";
+	template[2] = RESET_SCROLL_TEMPLATE;
+	template[32] = "1";
+	template[33] = "1";
+	template[34] = "1";
+	template[35] = "40";
+	template[54] = "item\etc\mall_stats_point_recall.ddj";
+	template[118] = "2";
+	const source = Buffer.from( template.join( "\t" ) + "\r\n", "utf8" );
+	const result = completeItemReferenceProjection( source );
+	const records = result.toString( "utf8" ).split( "\r\n" );
+	assert.equal( records.length, 2 + RESET_SCROLLS.length );
+	RESET_SCROLLS.forEach( ( scroll, i ) => {
+		const columns = records[1 + i].split( "\t" );
+		assert.equal( columns[1], String( scroll.id ) );
+		assert.equal( columns[2], scroll.codename );
+		assert.deepEqual( columns.slice( 32, 40 ), [ "-1", "0", "-1", "0", "-1", "0", "-1", "0" ] );
+		assert.equal( columns[118], scroll.param1 );
+		assert.equal( columns[54], scroll.icon ?? template[54] );
+	} );
+	assert.deepEqual( completeItemReferenceProjection( result ), result );
 });
