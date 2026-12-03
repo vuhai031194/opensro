@@ -320,11 +320,11 @@ func buildCharacterRef(fields []string, names map[string]string) *CharacterRef {
 	}
 	var satietyMinutes uint32
 	if tidWord&0x7fe == 0x1c6 && tidWord>>11 == 3 {
-		const satietyMinutesColumn = 113
-		if len(fields) <= satietyMinutesColumn {
+		column := satietyMinutesColumn(fields)
+		if len(fields) <= column {
 			return nil
 		}
-		minutes, valid := textdataInt(fields[satietyMinutesColumn])
+		minutes, valid := textdataInt(fields[column])
 		if !valid || minutes <= 0 || minutes > int64(^uint32(0))/60 {
 			return nil
 		}

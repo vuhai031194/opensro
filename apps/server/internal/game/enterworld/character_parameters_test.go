@@ -54,3 +54,30 @@ func TestCharacterReferencePreservesCosBandAndKeeperColumns(t *testing.T) {
 		}
 	}
 }
+
+/*
+================
+TestAttackPetRowOfAVSROBaseIsRead
+
+The hunger column of a 110-column VSRO row; without the base flag the native
+layout stands and the short row is refused.
+================
+*/
+func TestAttackPetRowOfAVSROBaseIsRead(t *testing.T) {
+	fields := make([]string, 110)
+	for index := range fields {
+		fields[index] = "0"
+	}
+	fields[0], fields[1], fields[2], fields[8] = "1", "6106", "COS_P_WOLF_001", "1"
+	fields[9], fields[10], fields[11], fields[12] = "1", "2", "3", "3"
+	fields[46], fields[47], fields[48] = "50", "75", "100"
+	fields[57], fields[59], fields[103] = "1", "360", "5"
+	t.Setenv("SRO_VSRO_BASE", "1")
+	if ref := buildCharacterRef(fields, nil); ref == nil || ref.SatietyMinutes != 5 || ref.TidWord>>11 != 3 {
+		t.Fatalf("VSRO attack pet: %+v", ref)
+	}
+	t.Setenv("SRO_VSRO_BASE", "")
+	if ref := buildCharacterRef(fields, nil); ref != nil {
+		t.Fatalf("a short native row was read: %+v", ref)
+	}
+}
