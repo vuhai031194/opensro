@@ -54,12 +54,17 @@ const PILLS_HELD = 150;
 const GRADES_HELD = 20;
 export const ARROWS_KEEP = 5000;
 export const ELIXIRS_KEEP = 30;
+// The Magic POP's grains restore 25% at once, two stacks of a kind for a
+// close call: 29 stacks filled a bag whose trip sold three items (play,
+// 2026-12-03).
+export const GRAINS_KEEP = 100;
 
 const POTION = /^ITEM_ETC_(HP|MP|ALL)_POTION_0([1-5])(_BASIC)?$/;
 const PILL = /^ITEM_ETC_CURE_ALL_0([1-5])$/;
 const GRADE = /^ITEM_ETC_CURE_RANDOM_0([1-4])$/;
 const ARROWS = /^ITEM_ETC_AMMO_/;
 const ELIXIR = /^ITEM_ETC_ARCHEMY_(UPPER_)?REINFORCE_RECIPE_/;
+const GRAIN = /^ITEM_ETC_(HP|MP|ALL)_SPOTION_/;
 
 export interface Surplus {
 	readonly item: InventoryItem;
@@ -143,14 +148,18 @@ export function surplusSupplies( c: HeadlessClient ): Surplus[] {
 	out.push(
 		...beyond( bag.filter( i => ARROWS.test( i.codename ?? "" ) && !!ammo?.test( i.codename! ) ), ARROWS_KEEP )
 	);
-	// Elixirs beyond ELIXIRS_KEEP of each kind (owner, 2026-11-30: keep 30 a
+	// Grains beyond GRAINS_KEEP and elixirs beyond ELIXIRS_KEEP of each kind (owner, 2026-11-30: keep 30 a
 	// kind, sell the rest; the worn gear's +5 draws on them first,
 	// runtime-enhance.ts).
 	const kinds = new Map<string, InventoryItem[]>();
 	for ( const i of bag ) {
-		if ( ELIXIR.test( i.codename ?? "" ) ) kinds.set( i.codename!, [ ...(kinds.get( i.codename! ) ?? []), i ] );
+		if ( ELIXIR.test( i.codename ?? "" ) || GRAIN.test( i.codename ?? "" ) ) {
+			kinds.set( i.codename!, [ ...(kinds.get( i.codename! ) ?? []), i ] );
+		}
 	}
-	for ( const stacks of kinds.values() ) out.push( ...beyond( stacks, ELIXIRS_KEEP ) );
+	for ( const [codename, stacks] of kinds ) {
+		out.push( ...beyond( stacks, GRAIN.test( codename ) ? GRAINS_KEEP : ELIXIRS_KEEP ) );
+	}
 	return out;
 }
 

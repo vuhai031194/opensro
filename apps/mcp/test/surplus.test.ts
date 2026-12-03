@@ -98,6 +98,17 @@ test("elixirs beyond thirty of each kind are surplus, from the later stacks", ()
 	assert.deepEqual( surplusSupplies( client( bag ) ).map( x => [ x.item.slot, x.quantity ] ), [ [ 15, 15 ] ] );
 });
 
+test("two stacks of each grain are kept, the rest is sold", () => {
+	const bag = [
+		...[ 13, 14, 15, 16 ].map( slot => row( slot, "ITEM_ETC_HP_SPOTION_01", 50 ) ),
+		row( 17, "ITEM_ETC_MP_SPOTION_01", 50 )
+	];
+	assert.deepEqual( surplusSupplies( client( bag ) ).map( x => [ x.item.slot, x.quantity ] ), [ [ 16, 50 ], [
+		15,
+		50
+	] ] );
+});
+
 test("seal gear under the worn degree is sold, gear for later is stored", () => {
 	const codenames = [
 		"ITEM_CH_BOW_04_C_RARE",

@@ -87,8 +87,8 @@ interface PetState {
 	buyAt: number;
 	careAt: number;
 	order: { target: number; at: number; times: number; };
-	// The pet's gid while it lives, to tell its death.
-	alive: number;
+	// The slot of the summon item whose pet is out, to tell its death; -1 with none.
+	outSlot: number;
 	// The pause for a summon: when it began, 0 with none, and when the next may.
 	pausedAt: number;
 	pauseAt: number;
@@ -105,7 +105,7 @@ function stateOf( rt: Runtime ): PetState {
 			buyAt: 0,
 			careAt: 0,
 			order: { target: 0, at: 0, times: 0 },
-			alive: 0,
+			outSlot: -1,
 			pausedAt: 0,
 			pauseAt: 0
 		};
@@ -318,17 +318,23 @@ death is told: the pet was gone for minutes and no one knew (play, 2026-12-03).
 */
 export function careForAttackPet( rt: Runtime, now: number ) {
 	const c = rt.client, pet = attackPet( c ), s = stateOf( rt );
-	if ( pet ) s.alive = pet.gid;
-	else if ( s.alive && attackSummoners( c ).some( i => i.summon?.state === SUMMON_STATE.dead ) ) {
-		s.alive = 0;
-		c.note(
-			"hunt",
-			`The attack pet died: ${
-				count( c, REVIVAL ) ?
-					"revived in the next quiet moment" :
-					"the next town errand buys a Grass of Life at the Stable-Keeper"
-			}`
-		);
+	const items = attackSummoners( c );
+	if ( pet ) s.outSlot = items.find( i => i.summon?.state === SUMMON_STATE.out )?.slot ?? s.outSlot;
+	else if ( s.outSlot >= 0 ) {
+		// Put away, it is no death, whatever other pet lies dead in the bag.
+		const state = items.find( i => i.slot === s.outSlot )?.summon?.state;
+		// The item still reads as out a moment after the pet is gone.
+		if ( state !== SUMMON_STATE.out ) s.outSlot = -1;
+		if ( state === SUMMON_STATE.dead ) {
+			c.note(
+				"hunt",
+				`The attack pet died: ${
+					count( c, REVIVAL ) ?
+						"revived in the next quiet moment" :
+						"the next town errand buys a Grass of Life at the Stable-Keeper"
+				}`
+			);
+		}
 	}
 	if ( !pet || now - s.careAt < CARE_GAP_MS || c.gameplay?.inventoryPending ) return;
 	const most = petMaxHp( pet.refObjId );

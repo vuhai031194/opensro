@@ -85,6 +85,15 @@ test("Its death is told once, with what brings it back", () => {
 	] );
 });
 
+test("Put away beside a dead one, it is not told dead", () => {
+	const dead = { ...flute( 4 ), slot: 61 };
+	const { runtime, notes, g } = withPet( PET, [ flute( 2 ), dead ] );
+	careForAttackPet( runtime, 10000 );
+	Object.assign( g, { cosRecords: [], inventory: [ flute( 3 ), dead ] } );
+	careForAttackPet( runtime, 11000 );
+	assert.deepEqual( notes, [] );
+});
+
 test("What it fights or is struck by is its own fight, not the character's attacker", () => {
 	const { client, runtime, g } = withPet( { ...PET, assistTarget: 7 }, [] );
 	g.casts = [ { caster: 9, target: 50, results: [] }, { caster: 11, target: 1, results: [] } ];

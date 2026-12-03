@@ -9,6 +9,11 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.7 - 2026-12-03
+
+- Túi không còn đầy vì bình Đan nhỏ quay từ Magic POP: AI giữ 100 bình mỗi loại để cấp cứu, còn lại bán khi về thành.
+- Cất thú chiến đấu đi thì AI không còn báo nhầm là thú đã chết.
+
 ## 0.7.6 - 2026-12-03
 
 - AI có thú chiến đấu đi cùng (sói, hồ ly, gấu, quạ...): từ cấp 5, còn từ 1.000 silk thì tự mua một con (99 silk) và gọi ra.
