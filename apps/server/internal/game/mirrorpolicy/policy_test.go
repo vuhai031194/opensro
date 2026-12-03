@@ -8,6 +8,8 @@ policy_test.go - panels pass, the body waits, private stays private
 package mirrorpolicy
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"opensro.online/server/internal/game/enterworld"
@@ -87,5 +89,36 @@ func TestOnlyAKeyBarredFromSilkIsRefusedTheMall(t *testing.T) {
 	move := transport.Frame{Opcode: wire.OpItemMoveRequest, Payload: []byte{0}}
 	if refusal := (Policy{}).Refusal(barred, move); refusal != nil {
 		t.Fatal("a barred key must still move items")
+	}
+}
+
+/*
+================
+TestFollowersSeeTheGoodsAndNotTheSilk
+================
+*/
+func TestFollowersSeeTheGoodsAndNotTheSilk(t *testing.T) {
+	shop := transport.Frame{Opcode: opShopInventory, Payload: []byte(`{"items":[]}`)}
+	if shown, ok := (Policy{}).Delivery(shop); !ok || shown.Opcode != opShopInventory {
+		t.Fatalf("a shop's goods: %v %v", shown, ok)
+	}
+	mall := transport.Frame{Opcode: opMallCatalog,
+		Payload: []byte(`{"version":1,"silk":4321,"offers":[{"silk":20}],"items":[{"slot":13,"refObjId":3630,"body":[1,2]}]}`)}
+	shown, ok := (Policy{}).Delivery(mall)
+	if !ok || shown.Opcode != opShopInventory || strings.Contains(string(shown.Payload), "silk") {
+		t.Fatalf("a mall delivery: %v %s", ok, shown.Payload)
+	}
+	var goods shopDelivery
+	if err := json.Unmarshal(shown.Payload, &goods); err != nil || len(goods.Items) != 1 ||
+		!strings.Contains(string(goods.Items[0]), "3630") {
+		t.Fatalf("goods %s: %v", shown.Payload, err)
+	}
+	for _, hidden := range []transport.Frame{
+		{Opcode: opMallCatalog, Payload: []byte(`{"version":1,"silk":4321,"offers":[]}`)},
+		{Opcode: 17, Payload: []byte(`{"silk":4321}`)},
+	} {
+		if _, ok := (Policy{}).Delivery(hidden); ok {
+			t.Errorf("frame %d was shown", hidden.Opcode)
+		}
 	}
 }

@@ -16,11 +16,17 @@ acknowledgements never pass: they belong to the playing client.
 A viewer sees public chat only, unless the owner shares the private kind.
 A control key the owner has barred from silk cannot buy in the Item Mall.
 
+Everyone sharing the character sees what it buys arrive in the bag. The
+Item Mall's delivery also carries the account's silk, so followers get its
+goods alone, as a shop's.
+
 ===========================================================================
 */
 package mirrorpolicy
 
 import (
+	"encoding/json"
+
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/item/wire"
 	"opensro.online/server/internal/game/progression"
@@ -42,6 +48,23 @@ const (
 	opCosCancel             uint16 = 0x756C
 	lastTransportControlOpc uint16 = 0x00FF
 )
+
+// The goods of a purchase, sent before its receipt (game/action commerce.go
+// opShopInventory, itemmall.go opMallCatalog).
+const (
+	opShopInventory uint16 = 12
+	opMallCatalog   uint16 = 15
+)
+
+// shopDelivery is opShopInventory's payload for a purchase at no shop.
+type shopDelivery struct {
+	Version  int               `json:"version"`
+	Npc      uint32            `json:"npc"`
+	Tab      uint8             `json:"tab"`
+	Slot     uint8             `json:"slot"`
+	Quantity uint16            `json:"quantity"`
+	Items    []json.RawMessage `json:"items"`
+}
 
 // Policy implements transport.MirrorPolicy.
 type Policy struct{}
@@ -88,6 +111,28 @@ func (Policy) Private(f transport.Frame) bool {
 		}
 	}
 	return false
+}
+
+/*
+================
+Delivery
+================
+*/
+func (Policy) Delivery(f transport.Frame) (transport.Frame, bool) {
+	switch f.Opcode {
+	case opShopInventory:
+		return f, true
+	case opMallCatalog:
+		var bought struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if json.Unmarshal(f.Payload, &bought) != nil || len(bought.Items) == 0 {
+			return transport.Frame{}, false
+		}
+		payload, err := json.Marshal(shopDelivery{Version: 1, Items: bought.Items})
+		return transport.Frame{Opcode: opShopInventory, Payload: payload}, err == nil
+	}
+	return transport.Frame{}, false
 }
 
 /*

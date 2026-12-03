@@ -33,6 +33,7 @@ import {
 } from "@/engine/foundation/gameplay/container-transfer";
 import { INVENTORY_TRANSACTION_TIMEOUT, type Degradation } from "@/engine/contracts/network";
 import { createMall } from "./mall/mall";
+import { mallProjection } from "@/engine/foundation/gameplay/item-mall-catalog";
 import { createArenaChest, ARENA_CHEST_OPCODE } from "@/engine/foundation/gameplay/arena-chest";
 import { createMarket, MARKET_NOTICE_ARGB, marketEventText } from "@/engine/foundation/gameplay/market";
 import type { MarketRequest } from "@/engine/contracts/market";
@@ -153,6 +154,9 @@ export function createInventory(
 	let marketPrinted = 0;
 	const companionRentals = createCompanionRentals();
 	let mallDelivery: { prepared: ReturnType<typeof decodeShopItems>; slots: number[]; } | null = null;
+	// Port-only (SRO_CHARACTER_KEYS): the character is shared, so answers to
+	// another client's purchases arrive here too (sharing).
+	let sharing = false;
 	let avatars = new Map<number, InventoryItem>();
 	let slots = new Map<number, InventoryItem>(),
 		pending: {
@@ -613,6 +617,18 @@ transfer
 		else next.delete( source );
 	}
 	return {
+		/*
+================
+sharing
+
+Port-only, not native: whether other clients share the character. Their
+purchases then deliver here unasked: the goods are taken and the receipts
+pass, where alone an answer to no request is an error.
+================
+		*/
+		sharing( value: boolean ) {
+			sharing = value;
+		},
 		/*
 ================
 noticeItem
@@ -2052,6 +2068,12 @@ receive
 				return true;
 			}
 			if ( op === 15 ) {
+				if ( sharing && !mall.pending() ) {
+					// Another client's purchase for this character: its goods.
+					const { items } = mallProjection( p );
+					if ( Array.isArray( items ) && items.length ) applyShopItems( items );
+					return true;
+				}
 				const items = mall.projection( p );
 				if ( items !== undefined ) {
 					const prepared = decodeShopItems( items );
@@ -2064,6 +2086,8 @@ receive
 				return true;
 			}
 			if ( op === 0xb06d && p[0] === 1 && p[1] === 0x18 ) {
+				// Another client's purchase: its goods came as they were delivered.
+				if ( !mallDelivery && sharing ) return true;
 				if ( !mallDelivery ) throw Error( "Mall receipt lacks delivery" );
 				mall.acknowledge( p, mallDelivery.slots );
 				const { next, nextRefs, nextNames } = mallDelivery.prepared;
@@ -2354,7 +2378,11 @@ receive
 				if (
 					!pending || pending.movementType !== 8 || pending.snapshot || r.npc !== pending.npc ||
 					r.tab !== pending.tab || r.slot !== pending.source || r.quantity !== pending.quantity
-				) throw Error( "Unexpected shop inventory" );
+				) {
+					if ( !sharing ) throw Error( "Unexpected shop inventory" );
+					applyShopItems( r.items );
+					return true;
+				}
 				applyShopItems( r.items );
 				pending = { ...pending, snapshot: true };
 				return true;
@@ -2454,7 +2482,10 @@ receive
 				if (
 					!pending || pending.movementType !== 8 || pending.tab !== p[2] || pending.source !== p[3] ||
 					pending.quantity !== quantity || !pending.snapshot
-				) throw Error( "Purchase lacks matching inventory snapshot" );
+				) {
+					if ( sharing ) return true;
+					throw Error( "Purchase lacks matching inventory snapshot" );
+				}
 				pending = null;
 				return true;
 			}

@@ -37,7 +37,7 @@ import type { HostMessage, WorkerMessage } from "@/engine/contracts/simulation";
 import type { ExperimentalGameplay } from "@/engine/foundation/ui/experimental-options";
 import { codenameForRef, nameForRef, searchKey } from "./names";
 import { toWorld, type WirePose, type WorldPoint } from "./geo";
-import { Pacer } from "./pace";
+import { EntryHold, Pacer } from "./pace";
 import type { Journeys } from "./travel";
 import { monsterRank } from "./client-shared";
 import {
@@ -195,6 +195,8 @@ export class HeadlessClient {
 	journeys: Journeys | null = null;
 	// Commands leave within the server's inbound budget (pace.ts).
 	readonly pacer = new Pacer( COMMANDS_PER_SECOND, COMMAND_BURST );
+	// Commands given while the same world is entered again wait for it.
+	readonly entryHold = new EntryHold();
 	travelRevision = -1;
 	readyRevision = -1;
 	// A travel event came since world-ready was last sent (maybeWorldReady).
@@ -341,6 +343,7 @@ export class HeadlessClient {
 				break;
 		}
 		this.maybeWorldReady();
+		if ( this.inWorld() && this.localGid() && this.travelState().settled ) this.entryHold.release();
 		this.noteRevival();
 		this.wake();
 	}
@@ -376,6 +379,7 @@ export class HeadlessClient {
 		this.session = state;
 		if ( state.phase !== "world" ) this.pacer.clear();
 		if ( state.phase !== this.lastPhase ) {
+			this.entryHold.phase( this.lastPhase, state.phase );
 			if ( [ "disconnected", "reconnecting", "failed" ].includes( state.phase ) ) {
 				this.note( "connection", `Connection ${state.phase}${state.error ? `: ${state.error}` : ""}` );
 			}
@@ -720,12 +724,15 @@ export class HeadlessClient {
 				"The owner has taken the controls in their game window; the AI waits until they hand them back."
 			);
 		}
-		if ( this.session?.phase !== "world" ) throw new Error( "Not in the world. Call sro_connect first." );
+		const held = this.session?.phase === "entering-world" && this.entryHold.holds();
+		if ( !held && !this.inWorld() ) throw new Error( "Not in the world. Call sro_connect first." );
 		const inputSeq = ++this.inputSeq;
-		this.pacer.run( () => {
-			if ( this.session?.phase !== "world" ) return;
-			this.sessionCommand( { kind: "gameplay", command, inputSeq } );
-		} );
+		const send = () =>
+			this.pacer.run( () => {
+				if ( this.inWorld() ) this.sessionCommand( { kind: "gameplay", command, inputSeq } );
+			} );
+		if ( held ) this.entryHold.add( send );
+		else send();
 		return inputSeq;
 	}
 

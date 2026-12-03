@@ -90,6 +90,8 @@ const (
 	// One follower may ask for the state again no more often than this: an
 	// entry costs the playing client, so a follower cannot keep it loading.
 	mirrorRefreshSpacing = 30 * time.Second
+	// A viewer acts on nothing it sees, so a stale panel can wait longer.
+	viewerRefreshSpacing = 2 * time.Minute
 )
 
 // Entry refusals of a follower, in the EnterWorld result's error code.
@@ -129,6 +131,9 @@ type MirrorPolicy interface {
 	Forward(f Frame, mayMove bool) bool
 	// Private reports a frame a viewer sees only when the owner shares it.
 	Private(f Frame) bool
+	// Delivery is what followers are shown of a game control frame that
+	// brings the character goods; false for one that does not.
+	Delivery(f Frame) (Frame, bool)
 	// Refusal is the answer to a request the sender's grant does not
 	// allow; empty allows it.
 	Refusal(g Grant, f Frame) []Frame
@@ -427,14 +432,21 @@ waiting follower starts at a successful entry answer.
 ================
 */
 func (s *Session) mirrorWritten(f Frame, ordered bool) {
-	if s.mirror.count.Load() == 0 || !mirrored(f) {
+	if s.mirror.count.Load() == 0 {
 		return
+	}
+	policy := s.hub.cfg.Mirror
+	if !mirrored(f) {
+		shown, ok := policy.Delivery(f)
+		if !ok {
+			return
+		}
+		f = shown
 	}
 	s.mirror.mu.Lock()
 	links := append([]*mirrorLink(nil), s.mirror.followers...)
 	s.mirror.mu.Unlock()
 	_, bound, ok := s.CharacterBinding()
-	policy := s.hub.cfg.Mirror
 	for _, link := range links {
 		if link.ended.Load() {
 			continue
@@ -564,8 +576,11 @@ func (h *Hub) handleMirrorFrame(s *Session, f Frame) bool {
 	switch f.Opcode {
 	case OpMirrorRefresh:
 		now := s.now().UnixMilli()
-		last := link.refreshedMs.Load()
-		if last != 0 && now-last < mirrorRefreshSpacing.Milliseconds() || !link.refreshedMs.CompareAndSwap(last, now) {
+		last, spacing := link.refreshedMs.Load(), mirrorRefreshSpacing
+		if !link.operate {
+			spacing = viewerRefreshSpacing
+		}
+		if last != 0 && now-last < spacing.Milliseconds() || !link.refreshedMs.CompareAndSwap(last, now) {
 			return true
 		}
 		noteRefresh(s)

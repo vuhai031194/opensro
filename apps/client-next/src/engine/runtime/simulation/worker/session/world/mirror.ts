@@ -7,8 +7,11 @@ Port-only, not native (SRO_CHARACTER_KEYS; server transport/mirror.go).
 The server names the part: a playing session a co-operator helps
 ("shared"), a co-operator, or a viewer. A sharing client is shown answers
 to requests it never sent; it skips one it cannot apply and asks for the
-state again, no more often than REFRESH_SPACING_MS. The playing client is
-asked to enter again when a new follower needs a starting snapshot.
+state again, no more often than REFRESH_SPACING_MS; a viewer, who acts on
+nothing it sees, no more often than VIEWER_REFRESH_SPACING_MS: each answer
+makes the playing client enter again, and the viewer load. The playing
+client is asked to enter again when a new follower needs a starting
+snapshot.
 
 ===========================================================================
 */
@@ -28,6 +31,8 @@ import {
 
 const ROLES: readonly MirrorRole[] = [ "alone", "shared", "cooperator", "viewer" ];
 const REFRESH_SPACING_MS = 5000;
+// The server's own (transport/mirror.go viewerRefreshSpacing).
+const VIEWER_REFRESH_SPACING_MS = 120000;
 const MAX_STATUS_LENGTH = 200;
 const MAX_STATUS_BYTES = 512;
 
@@ -103,7 +108,7 @@ export function createMirror( send: ( frame: WireFrame ) => void ) {
 		================
 		*/
 		missed( now: number ) {
-			if ( now - refreshedAt < REFRESH_SPACING_MS ) return;
+			if ( now - refreshedAt < (role === "viewer" ? VIEWER_REFRESH_SPACING_MS : REFRESH_SPACING_MS) ) return;
 			refreshedAt = now;
 			send( { opcode: MIRROR_REFRESH_OPCODE, payload: new Uint8Array() } );
 		},

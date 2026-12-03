@@ -23,6 +23,10 @@ const (
 	mirrorSpendRefusal   uint16 = 0xB300
 	mirrorWorldFrame     uint16 = 0x30D7
 	mirrorPrivateFrame   uint16 = 0x3667
+	// Control frames of the game: goods, shown as another frame, and none.
+	mirrorGoodsFrame  uint16 = 15
+	mirrorGoodsShown  uint16 = 12
+	mirrorWalletFrame uint16 = 17
 )
 
 type testMirrorPolicy struct{}
@@ -32,6 +36,10 @@ func (testMirrorPolicy) Forward(f Frame, mayMove bool) bool {
 }
 
 func (testMirrorPolicy) Private(f Frame) bool { return f.Opcode == mirrorPrivateFrame }
+
+func (testMirrorPolicy) Delivery(f Frame) (Frame, bool) {
+	return Frame{Opcode: mirrorGoodsShown, Payload: f.Payload}, f.Opcode == mirrorGoodsFrame
+}
 
 func (testMirrorPolicy) Refusal(g Grant, f Frame) []Frame {
 	if g.NoSilk && f.Opcode == mirrorSpendRequest {
@@ -208,6 +216,8 @@ func TestViewerSeesFromAnEntryAndActsNowhere(t *testing.T) {
 	for _, frame := range []Frame{
 		{Opcode: OpEnterWorldResult, Payload: []byte{1, 0}},
 		{Opcode: mirrorPrivateFrame, Payload: []byte{2}},
+		{Opcode: mirrorGoodsFrame, Payload: []byte{2}},
+		{Opcode: mirrorWalletFrame, Payload: []byte{2}},
 		{Opcode: mirrorWorldFrame, Payload: []byte{2}},
 	} {
 		if err := playing.Send(frame.Opcode, frame.Payload); err != nil {
@@ -218,6 +228,10 @@ func TestViewerSeesFromAnEntryAndActsNowhere(t *testing.T) {
 	shown := opcodes(viewerConn)
 	if !slices.Contains(shown, OpEnterWorldResult) || slices.Contains(shown, mirrorPrivateFrame) {
 		t.Fatalf("viewer saw %04X: want the entry and no private frame", shown)
+	}
+	if !slices.Contains(shown, mirrorGoodsShown) || slices.Contains(shown, mirrorGoodsFrame) ||
+		slices.Contains(shown, mirrorWalletFrame) {
+		t.Fatalf("viewer saw %04X: want the goods as the policy shows them and no wallet", shown)
 	}
 	fixture.hub.dispatch(viewer, Frame{Opcode: mirrorPanelRequest})
 	fixture.hub.dispatch(viewer, Frame{Opcode: OpMirrorPause, Payload: []byte{1}})

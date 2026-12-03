@@ -99,6 +99,11 @@ export function requireWorld( ctx: Ctx ): { c: HeadlessClient; rt: Runtime; } {
 	const { client, runtime } = ctx.session;
 	if ( !client || !runtime ) throw new Error( "Not connected. Call sro_connect first." );
 	if ( !client.inWorld() ) {
+		if ( client.entryHold?.holds() ) {
+			throw new Error(
+				"The world is being entered again because someone opened a window on this character: call again in 3 seconds. Nothing was lost; no sro_connect."
+			);
+		}
 		const s = client.session;
 		const why = [
 			s?.phase,

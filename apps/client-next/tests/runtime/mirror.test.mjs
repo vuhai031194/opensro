@@ -72,6 +72,15 @@ test("a missed answer asks for the state again, not for every one", () => {
 	assert.deepEqual( sent, [ [ REFRESH ], [ REFRESH ] ] );
 });
 
+test("a viewer asks far less often: each answer makes the player enter again", () => {
+	const { mirror, sent } = harness();
+	mirror.receive( { opcode: ROLE, payload: Uint8Array.of( 3 ) } );
+	mirror.missed( 1000 );
+	mirror.missed( 60000 );
+	mirror.missed( 121000 );
+	assert.deepEqual( sent, [ [ REFRESH ], [ REFRESH ] ] );
+});
+
 test("the playing session's newest move id is passed on", () => {
 	const { mirror } = harness();
 	assert.deepEqual( mirror.receive( { opcode: 0x26, payload: Uint8Array.of( 0x10, 0x27, 0, 0 ) } ), {
