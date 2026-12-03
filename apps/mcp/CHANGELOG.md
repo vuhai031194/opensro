@@ -9,7 +9,7 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
-## 0.7.9 - 2026-12-03
+## 0.7.9 - 2026-12-04
 
 - Trong lúc tính bãi kế tiếp, AI săn luôn tại chỗ, không đứng yên giữa bãi quái.
 - Quái yếu hơn nhiều cấp không còn bị coi là chặn đường; AI đánh rồi đi tiếp.
