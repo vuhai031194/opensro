@@ -112,6 +112,14 @@ test("The stable is visited for a Grass of Life and for food, as far as a third 
 	] );
 	const stocked = withPet( PET, [ flute( 2 ), bag( 31, "ITEM_COS_P_REVIVAL" ) ] );
 	assert.deepEqual( stableNeeds( stocked.client as never ), [] );
+	// Dying often, with the gold for it: up to ten, from half of that down.
+	const grass = { ...bag( 31, "ITEM_COS_P_REVIVAL" ), quantity: 4 };
+	const often = withPet( PET, [ flute( 2 ), grass, bag( 32, "ITEM_COS_P_HGP_POTION_01", 4 ) ] );
+	Object.assign( often.g, { progression: { level: 68, gold: 4000000n } } );
+	assert.deepEqual( stableNeeds( often.client as never, 2 ), [] );
+	assert.deepEqual( stableNeeds( often.client as never, 3 )[0], { name: "item_cos_p_revival", quantity: 6 } );
+	grass.quantity = 5;
+	assert.deepEqual( stableNeeds( often.client as never, 3 ), [] );
 });
 
 test("The switch is used once, in a quiet moment, and never when the player put the pet away", async () => {

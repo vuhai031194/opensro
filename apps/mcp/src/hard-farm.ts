@@ -19,8 +19,10 @@ import type { FarmWindow } from "./farm";
 import type { KillHits } from "./int-farm";
 import { type FarmSpot, spotMonsterLevel, spotRate } from "./spots";
 
-// The kills judged at once, and the mean casts that make a field too hard.
-const SAMPLE = 12;
+// The kills judged at once, and the mean casts that make a field too hard. One
+// field gave 2.0 to 4.8 over a dozen kills, by Berserk and by how many stood
+// around (play, 2026-12-03): a few minutes of kills say more.
+const SAMPLE = 36;
 const HARD_CASTS = 4;
 // A kill counts when its monster is this near the level or above.
 const NEAR_LEVEL = 2;

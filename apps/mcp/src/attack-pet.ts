@@ -82,6 +82,12 @@ const KEEP = { revival: 2, food: 4, hp: 20 } as const;
 // minutes, the next errand far off (play, 2026-12-03).
 const RICH = 1000000;
 const REVIVAL_RICH = 5;
+// A pet that died DIES_OFTEN times within the hour: more still, and bought again
+// before the last is used. It died six times in half an hour and then lay dead
+// 13 minutes, the Grass of Life gone (play, 2026-12-03).
+const REVIVAL_OFTEN = 10;
+const DIES_OFTEN = 3;
+const DEATHS_MS = 60 * 60000;
 const GOLD_SHARE = 0.3;
 const PRICES = { revival: 25000, food: 1000, hp: 400 } as const;
 
@@ -93,6 +99,8 @@ interface PetState {
 	order: { target: number; at: number; times: number; };
 	// The slot of the summon item whose pet is out, to tell its death; -1 with none.
 	outSlot: number;
+	// When it died, the last DEATHS_MS.
+	deaths: number[];
 	// The pause for a summon: when it began, 0 with none, and when the next may.
 	pausedAt: number;
 	pauseAt: number;
@@ -110,6 +118,7 @@ function stateOf( rt: Runtime ): PetState {
 			careAt: 0,
 			order: { target: 0, at: 0, times: 0 },
 			outSlot: -1,
+			deaths: [],
 			pausedAt: 0,
 			pauseAt: 0
 		};
@@ -330,6 +339,7 @@ export function careForAttackPet( rt: Runtime, now: number ) {
 		// The item still reads as out a moment after the pet is gone.
 		if ( state !== SUMMON_STATE.out ) s.outSlot = -1;
 		if ( state === SUMMON_STATE.dead ) {
+			s.deaths = [ ...s.deaths.filter( t => now - t < DEATHS_MS ), now ];
 			c.note(
 				"hunt",
 				`The attack pet died: ${
@@ -374,18 +384,19 @@ export function petFights( c: HeadlessClient ): ReadonlySet<number> {
 stableNeeds
 
 What a visit to the Stable-Keeper would buy now: nothing while the pet lives,
-eats and the bag holds a Grass of Life, else everything up to KEEP the gold
+eats and the bag holds a Grass of Life (half the stock of them, for one that
+died deaths >= DIES_OFTEN times lately), else everything up to KEEP the gold
 share pays.
 ================
 */
-export function stableNeeds( c: HeadlessClient ): { name: string; quantity: number; }[] {
+export function stableNeeds( c: HeadlessClient, deaths = 0 ): { name: string; quantity: number; }[] {
 	const summoners = attackSummoners( c ), pet = attackPet( c );
 	if ( !summoners.length ) return [];
 	const has = { revival: count( c, REVIVAL ), food: count( c, FOOD ), hp: count( c, PET_HP ) };
 	const hungry = (pet?.satiety ?? HUNGRY) < HUNGRY && !has.food;
-	if ( has.revival && !hungry ) return [];
-	const gold = Number( c.gameplay?.progression?.gold ?? 0 ),
-		keep = { ...KEEP, ...(gold >= RICH ? { revival: REVIVAL_RICH } : {}) };
+	const gold = Number( c.gameplay?.progression?.gold ?? 0 ), often = gold >= RICH && deaths >= DIES_OFTEN;
+	const keep = { ...KEEP, ...(gold >= RICH ? { revival: often ? REVIVAL_OFTEN : REVIVAL_RICH } : {}) };
+	if ( has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry ) return [];
 	let purse = gold * GOLD_SHARE;
 	const needs: { name: string; quantity: number; }[] = [];
 	for (
@@ -412,7 +423,8 @@ the errand: a refusal is a note.
 ================
 */
 export async function stableVisit( rt: Runtime, timeoutMs: number ): Promise<string[]> {
-	const c = rt.client, needs = stableNeeds( c ), notes: string[] = [];
+	const now = Date.now(), deaths = stateOf( rt ).deaths.filter( t => now - t < DEATHS_MS ).length;
+	const c = rt.client, needs = stableNeeds( c, deaths ), notes: string[] = [];
 	if ( !needs.length || !petWanted( rt ) ) return notes;
 	try {
 		await goToNpc( c, rt.deps.nav, { name: STABLE }, timeoutMs, () => rt.taskAborted );

@@ -50,24 +50,24 @@ function nest( refObjId: number, level: number, x: number ): AtlasEntry {
 
 test("Four casts a kill near the level: easier fields, until a new weapon or five levels", () => {
 	const farm = newHardFarm();
-	assert.equal( judgeHard( farm, kills( 11, 69, 4 ), 11, 68, BOW ), undefined, "too few to judge" );
-	assert.match( judgeHard( farm, kills( 12, 69, 4 ), 12, 68, BOW )!, /take 4\.0 casts each/ );
+	assert.equal( judgeHard( farm, kills( 35, 69, 4 ), 35, 68, BOW ), undefined, "too few to judge" );
+	assert.match( judgeHard( farm, kills( 36, 69, 4 ), 36, 68, BOW )!, /take 4\.0 casts each/ );
 	assert.equal( farm.easy, true );
 	// The easier field's quick kills do not send it up again.
-	assert.equal( judgeHard( farm, kills( 40, 66, 2 ), 52, 70, BOW ), undefined );
+	assert.equal( judgeHard( farm, kills( 40, 66, 2 ), 76, 70, BOW ), undefined );
 	assert.equal( farm.easy, true );
-	assert.match( judgeHard( farm, kills( 40, 66, 2 ), 52, 70, BETTER_BOW )!, /^A new weapon/ );
+	assert.match( judgeHard( farm, kills( 40, 66, 2 ), 76, 70, BETTER_BOW )!, /^A new weapon/ );
 	assert.equal( farm.easy, false );
 	// The kills before it are not judged again.
-	assert.equal( judgeHard( farm, kills( 40, 70, 6 ), 52, 70, BETTER_BOW ), undefined );
-	assert.match( judgeHard( farm, kills( 12, 70, 6 ), 64, 70, BETTER_BOW )!, /6\.0 casts/ );
-	assert.match( judgeHard( farm, [], 64, 75, BETTER_BOW )!, /^5 levels up/ );
+	assert.equal( judgeHard( farm, kills( 40, 70, 6 ), 76, 70, BETTER_BOW ), undefined );
+	assert.match( judgeHard( farm, kills( 36, 70, 6 ), 112, 70, BETTER_BOW )!, /6\.0 casts/ );
+	assert.match( judgeHard( farm, [], 112, 75, BETTER_BOW )!, /^5 levels up/ );
 });
 
 test("Three casts a kill, or monsters far under the level, change nothing", () => {
 	const farm = newHardFarm();
-	assert.equal( judgeHard( farm, kills( 12, 68, 3 ), 12, 68, BOW ), undefined );
-	assert.equal( judgeHard( farm, kills( 20, 60, 5 ), 32, 68, BOW ), undefined );
+	assert.equal( judgeHard( farm, kills( 36, 68, 3 ), 36, 68, BOW ), undefined );
+	assert.equal( judgeHard( farm, kills( 40, 60, 5 ), 76, 68, BOW ), undefined );
 	assert.equal( farm.easy, false );
 });
 

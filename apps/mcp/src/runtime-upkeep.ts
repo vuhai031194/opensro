@@ -32,6 +32,7 @@ import {
 	junkNow,
 	petSupplies,
 	keptGear,
+	saleText,
 	sellJunk,
 	takeFromPet,
 	storeAway,
@@ -263,7 +264,7 @@ export async function townOutfit( this: Runtime, at: string | undefined ): Promi
 	};
 	const sellHere = async () => {
 		const sold = await sellJunk( c, build, true );
-		if ( sold.count ) notes.push( `Sold ${sold.count} items for ${sold.gold} gold.` );
+		if ( sold.count ) notes.push( `${saleText( sold )}.` );
 		if ( sold.refused ) notes.push( `Not sold: ${sold.refused}.` );
 		const left = junkNow( c, build, true );
 		if ( left.length ) {
@@ -460,7 +461,7 @@ export async function bagTrip( this: Runtime, plan: HuntPlan ): Promise<string> 
 		done.push( note );
 	}
 	const sold = await sellJunk( c, build, true );
-	done.push( sold.count ? `Sold ${sold.count} items for ${sold.gold} gold` : "Sold nothing" );
+	done.push( sold.count ? saleText( sold ) : "Sold nothing" );
 	if ( sold.refused ) done.push( `not sold: ${sold.refused}` );
 	const kept = keptGear( c, build );
 	if ( kept.length ) done.push( `kept ${kept.slice( 0, KEPT_TOLD ).join( ", " )}` );

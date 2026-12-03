@@ -191,7 +191,7 @@ test("A town sale takes the pet's junk too, each piece through the bag", async (
 		row( 1, "ITEM_ETC_HP_POTION_01", 30 )
 	] );
 	gameplay.shop = {};
-	assert.deepEqual( await sellJunk( client, undefined, true ), { count: 2, gold: 20 } );
+	assert.deepEqual( await sellJunk( client, undefined, true ), { count: 2, gold: 20, scraps: 20 } );
 	assert.deepEqual( commands.map( c => c.kind ), [ "shop-sell", "cos-transfer", "shop-sell" ] );
 	assert.deepEqual( pet.inventory.map( i => i.codename ), [ "ITEM_ETC_HP_POTION_01" ] );
 	assert.deepEqual( gameplay.inventory, [] );
@@ -252,7 +252,7 @@ test("A sale the shop does not answer is tried again with the shop reopened", as
 		},
 		sleepUntil: async ( p: () => boolean ) => p()
 	} as unknown as HeadlessClient;
-	assert.deepEqual( await sellJunk( client, undefined, false ), { count: 1, gold: 10 } );
+	assert.deepEqual( await sellJunk( client, undefined, false ), { count: 1, gold: 10, scraps: 10 } );
 	assert.equal( opened, 1 );
 });
 
@@ -310,7 +310,7 @@ test("A refused sale that left no merchant selected selects it again", async () 
 		},
 		sleepUntil: async ( p: () => boolean ) => p()
 	} as unknown as HeadlessClient;
-	assert.deepEqual( await sellJunk( client, undefined, false ), { count: 1, gold: 10 } );
+	assert.deepEqual( await sellJunk( client, undefined, false ), { count: 1, gold: 10, scraps: 10 } );
 	assert.equal( selected, 1 );
 });
 

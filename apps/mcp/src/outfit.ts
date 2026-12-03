@@ -848,6 +848,20 @@ export async function unloadPet(
 	return notes;
 }
 
+const SCRAP = /^ITEM_ETC_ARCHEMY_MATERIAL_/;
+
+export interface Sale {
+	readonly count: number;
+	readonly gold: number;
+	// The part of gold the monsters' scraps made.
+	readonly scraps?: number;
+	readonly refused?: string;
+}
+
+export function saleText( sale: Sale ): string {
+	return `Sold ${sale.count} items for ${sale.gold} gold${sale.scraps ? ` (scraps ${sale.scraps})` : ""}`;
+}
+
 /*
 ================
 sellJunk
@@ -855,15 +869,16 @@ sellJunk
 At the open shop: sell junkNow's bag items, then, with pets, each of the
 pick-up pets' items after moving it into the bag - the shop takes nothing
 straight from a pet ("You cannot trade items in the pet inventory directly
-with stores", live 2026-11-27). The count and the gold earned.
+with stores", live 2026-11-27). The count and the gold earned, the monsters'
+scraps' share of it apart.
 ================
 */
 export async function sellJunk(
 	c: HeadlessClient,
 	build: SavedBuild | undefined,
 	pets: boolean
-): Promise<{ count: number; gold: number; refused?: string; }> {
-	let count = 0, gold = 0, failures = 0;
+): Promise<Sale> {
+	let count = 0, gold = 0, scraps = 0, failures = 0;
 	let refused: string | undefined;
 	const why = ( item: InventoryItem, error: unknown ) =>
 		`${itemLabel( item )}: ${error instanceof Error ? error.message : String( error )}`;
@@ -897,11 +912,15 @@ export async function sellJunk(
 			return await sell( c, slot, quantity );
 		}
 	};
+	const took = ( item: InventoryItem, earned: number ) => {
+		count++;
+		gold += earned;
+		if ( SCRAP.test( item.codename ?? "" ) ) scraps += earned;
+	};
 	for ( const junk of junkNow( c, build, false ) ) {
 		if ( !await shopOpen() ) break;
 		try {
-			gold += (await sellOne( junk.item.slot, junk.quantity ?? junk.item.quantity )).earned;
-			count++;
+			took( junk.item, (await sellOne( junk.item.slot, junk.quantity ?? junk.item.quantity )).earned );
 			failures = 0;
 		} catch ( error ) {
 			// One refused piece does not hold the rest back; a shop that
@@ -925,11 +944,10 @@ export async function sellJunk(
 			continue;
 		}
 		try {
-			gold += (await sellOne( slot, next.item.quantity )).earned;
-			count++;
+			took( next.item, (await sellOne( slot, next.item.quantity )).earned );
 		} catch ( error ) {
 			refused ??= why( next.item, error );
 		}
 	}
-	return { count, gold, ...(refused ? { refused } : {}) };
+	return { count, gold, ...(scraps ? { scraps } : {}), ...(refused ? { refused } : {}) };
 }
