@@ -19,7 +19,7 @@ import type { HeadlessClient } from "./client";
 import { farmWindow, type FarmWindow } from "./farm";
 import { areaOutgrown, fastWindow, outgrownWalk, stillPays } from "./outgrown";
 import { rideItem, RIDING } from "./mount";
-import { patrolPoints } from "./patrol";
+import { emptyField, patrolPoints } from "./patrol";
 import { noteKept } from "./runtime-stay";
 import { traveller, viaText } from "./travel";
 import { fmtPoint } from "./context";
@@ -708,7 +708,7 @@ export function patrolTick( this: Runtime, h: HuntState, here: WorldPoint, heigh
 	}
 	if ( now - h.idleSince < PATROL_IDLE_MS ) return;
 	// Before the moving check: a mover that never arrives is frozen too.
-	if ( !h.returnTo && this.patrolFrozen( h, here, now ) ) return;
+	if ( !h.returnTo && (this.patrolFrozen( h, here, now ) || emptyField( this, h, now )) ) return;
 	if ( this.client.gameplay?.moving ) return;
 	// Nothing left around after a fight on the way: walk on to the hunt, once
 	// HP is back over WALK_ON_PCT. Clear of a pack at 9%, an archer walked

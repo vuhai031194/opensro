@@ -459,12 +459,13 @@ The highest level any mastery may reach at a character level: up to
 HELD_GAP_FROM_LEVEL - 1 the masteries keep up with the level; from then on
 they trail it by the held gap. The server pays a gap of g (level minus the
 highest mastery) EXP x (1 - 0.1g) and skill EXP x (1 + 0.1g)
-(action/reward.go). The owner's schedule (2026-11-29): EARLY_GAP below
-level LATE_GAP_FROM, LATE_GAP from there. Gap 5 is the narrowest whose kill
-SP buys all three masteries and every skill up to level 64, with 40% fewer
-kills than gap 7; only the SP of gap 7 after that buys masteries of 90 by
-level 90. A raise already allowed stays allowed. A build with a gap of its
-own (fixed) holds that one throughout.
+(action/reward.go). The owner's schedule: EARLY_GAP below level
+LATE_GAP_FROM, LATE_GAP from there. Gap 5 (2026-11-29) was the narrowest
+whose kill SP buys every mastery and skill up to 64, at twice the kills of
+no gap, and left thousands of SP unspent; gap 1 (2026-12-03) takes 1.1 times
+the kills, and 6-9% of the SP the build would spend waits: a tier or two of
+some lines come a few levels late. A raise already allowed stays allowed. A
+build with a gap of its own (fixed) holds that one throughout.
 ================
 */
 export function masteryCap( level: number, fixed?: number ): number {
@@ -758,7 +759,7 @@ const CHINESE_MASTERIES: ReadonlySet<number> = new Set( [
 const DASH_LIGHTNING_LEVEL = 32;
 const SHARD_LEVEL_CAP = 90;
 // The owner's gap schedule (masteryCap).
-export const EARLY_GAP = 5;
+export const EARLY_GAP = 1;
 export const LATE_GAP = 7;
 export const LATE_GAP_FROM = 64;
 const HELD_GAP_FROM_LEVEL = 9;
@@ -784,7 +785,8 @@ export interface ForecastQuery {
 	readonly economy: ( level: number ) => LevelEconomy | undefined;
 	// Levels to look ahead.
 	readonly levels: number;
-	// A gap held on purpose: the first mastery stays this many levels behind.
+	// A gap held on purpose, in place of the build's: the first mastery stays
+	// this many levels behind.
 	readonly holdGap?: number;
 	// Skill EXP per level against the plain rate: 2 with a skill-EXP ticket running
 	// the whole level. EXP tickets that raise EXP and skill EXP alike leave it at 1.
@@ -849,8 +851,11 @@ export function forecastBuild( q: ForecastQuery ): Forecast {
 	for ( const row of q.catalogue ) {
 		if ( row.group !== undefined ) byGroupLevel.set( `${row.group}:${row.level}`, row.id );
 	}
-	const buildSet = new Set( q.build.masteries );
-	const first = q.build.masteries[0];
+	// Min'ed with the build's own gap, a narrower one forecast the same as the
+	// build's and read as "enough SP at gap 1" (2026-12-03).
+	const build = q.holdGap === undefined ? q.build : { ...q.build, gap: q.holdGap };
+	const buildSet = new Set( build.masteries );
+	const first = build.masteries[0];
 	let sp = q.skillPoints;
 	const steps: ForecastLevel[] = [];
 	const gapLevels: number[] = [];
@@ -865,14 +870,14 @@ export function forecastBuild( q: ForecastQuery ): Forecast {
 			return previous === undefined || learned.has( previous );
 		} );
 		const total = () => [ ...masteries.values() ].reduce( ( s, l ) => s + l, 0 );
-		// The planner holds the owner's gap itself (masteryCap); a scenario's
-		// held gap can only widen it.
+		// The planner holds the gap itself (masteryCap), a scenario's from the
+		// first levels on.
 		const cap = first === undefined ?
 			level :
-			Math.min( masteryCap( level, q.build.gap ), level - (q.holdGap ?? 0) );
+			Math.min( masteryCap( level, build.gap ), level - (q.holdGap ?? 0) );
 		const spAtLevel = sp;
 		const plan = planBuild(
-			q.build,
+			build,
 			{
 				level,
 				skillPoints: sp,
@@ -903,7 +908,7 @@ export function forecastBuild( q: ForecastQuery ): Forecast {
 		const firstLevel = first === undefined ? level : masteries.get( first ) ?? 0;
 		if ( firstLevel < cap ) gapLevels.push( level );
 		// What the build would still learn now: open non-passive rows it could not pay for.
-		const wanted = buildRowFilter( q.build, learnable, masteries );
+		const wanted = buildRowFilter( build, learnable, masteries );
 		const waitingRows = learnable.filter( row =>
 			!learned.has( row.id ) && !row.passive && wanted( row ) &&
 			row.masteries.every( m => !m.ID || (masteries.get( m.ID ) ?? 0) >= m.Level )

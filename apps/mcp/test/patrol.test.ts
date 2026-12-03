@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { distance, fromWorld } from "../src/geo";
 import type { AtlasEntry } from "../src/guide";
-import { nestPoints, ringPoints } from "../src/patrol";
+import { emptyField, nestPoints, ringPoints } from "../src/patrol";
 
 const CENTRE = { x: -223, y: -77, dungeon: false };
 const species = ( level: number, spots: readonly (readonly [number, number])[] ) =>
@@ -41,4 +41,23 @@ test("Too few nests, or an area under ground, leave the ring", () => {
 	const ring = ringPoints( CENTRE, 100 );
 	assert.equal( ring.length, 6 );
 	assert.ok( ring.every( p => Math.abs( distance( p, CENTRE ) - 70 ) < 0.01 ) );
+});
+
+test("A field with nothing to fight for 45 s is left far, unless it is pinned or gave a kill", () => {
+	const left: string[] = [];
+	const rt = ( kills: number ) =>
+		({
+			client: { kills, note: () => {} },
+			deps: { character: "Tester" },
+			stuckCentres: [],
+			leaveStuckArea: async ( _h: unknown, why: string ) => void left.push( why )
+		}) as never;
+	const hunt = ( plan: object = {} ) =>
+		({ plan: { center: CENTRE, targets: [], ...plan }, idleSince: 1000, killsAtStart: 3 }) as never;
+	assert.equal( emptyField( rt( 3 ), hunt(), 40000 ), false, "not yet" );
+	assert.equal( emptyField( rt( 4 ), hunt(), 60000 ), false, "it gave a kill" );
+	assert.equal( emptyField( rt( 3 ), hunt( { stay: true } ), 60000 ), false );
+	assert.deepEqual( left, [] );
+	assert.equal( emptyField( rt( 3 ), hunt(), 60000 ), true );
+	assert.deepEqual( left, [ "no monster around (-223, -77) in 45 s" ] );
 });

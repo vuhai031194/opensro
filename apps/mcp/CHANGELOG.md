@@ -12,17 +12,17 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 ## 0.7.4 - 2026-12-03
 
 - Lên cấp nhanh thì AI đổi bãi nhanh: quái yếu hơn 2 cấp là tìm bãi mới ngay, nhắm bãi cao hơn vài cấp, tính cả cổng sang vùng khác.
+- Dưới cấp 64, mastery chỉ thấp hơn cấp nhân vật 1 (trước là 5): mỗi con quái cho 90% EXP thay vì 50%, vài chiêu học chậm hơn ít cấp.
 - Chọn bãi mới gần như tức thì: quãng đường từ các thành và bến tới mọi bãi quái đã được tính sẵn trong gói.
 - Chạy nhanh bằng cuộn tốc độ 100% trong Item Mall trước; chiêu chạy của Lôi (20%) chỉ dùng khi không mua được cuộn.
 - Hướng build mới cho cung STR:INT 1:2: Cung + Hỏa + Lôi nâng hết, Băng tới 30. Không còn nâng Lôi 12 chỉ để chạy.
 - Đang lên cấp nhanh thì AI không nhận hay chạy theo nhiệm vụ cấp thấp; nhiệm vụ không còn giữ nhân vật ở quái thấp hơn từ 3 cấp.
-- Nhân vật mới: sau bộ Sun cấp 1, AI quay luôn vũ khí Sun cấp 2, 3 và 4 trước buổi săn đầu, tới cấp là cầm.
+- Nhân vật mới: sau bộ Sun cấp 1, AI quay luôn vũ khí Sun cấp 2, 3, 4 trước buổi săn đầu; kiếm khiên và đao khiên quay thêm khiên cùng cấp.
 - Có người mở màn hình xem không còn làm hỏng việc AI đang làm; mua đồ không làm màn hình xem nạp lại liên tục.
 - Bị đánh nặng trên đường đi săn: AI về thành hồi máu, không quay lại đúng chỗ đó; gặp quái cao hơn nhiều cấp thì đổi bãi luôn.
-- AI không còn kẹt ở Hẻm Tử Thần và những chỗ đường vòng xuống dưới vách đá; hết quái thì đi tuần qua các ổ quái, không đi vào vách.
+- AI không còn kẹt ở Hẻm Tử Thần và những chỗ đường vòng xuống dưới vách đá; hết quái thì đi tuần qua các ổ quái, bãi trống 45 giây thì bỏ.
 - Chọn bãi mà đường đi qua quái cao hơn từ 5 cấp thì AI được cảnh báo trước; chờ hồi máu giữa đường thì uống bình, không đứng không.
 - Sang thành mới (như Đôn Hoàng) rồi đi săn thì AI đặt điểm hồi ở thành đó; vũ khí vừa quay không còn bị cất nhầm vào kho.
-- Nhân vật kiếm khiên hoặc đao khiên: mỗi lần quay Magic POP vũ khí thì quay luôn khiên Sun cùng cấp.
 
 ## 0.7.3 - 2026-12-03
 

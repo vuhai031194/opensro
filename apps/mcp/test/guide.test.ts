@@ -211,7 +211,7 @@ test("The build plan spends stats, then the first mastery, then skills of the bu
 
 test("A full-INT build takes Ghost Walk and leaves its last mastery at 88", () => {
 	const masteries = [ MASTERY.pacheon, MASTERY.fire, MASTERY.cold ];
-	const build = { key: "custom", masteries, stats: "int" as const };
+	const build = { key: "custom", masteries, stats: "int" as const, gap: 7 };
 	const walk: SkillRowView = { ...row( 114, MASTERY.lightning, 32, 400, "buff" ), groundTarget: true };
 	const state = {
 		level: 66,
@@ -275,11 +275,11 @@ test("A skill line opened by the plan's own mastery raise is learned before the 
 });
 
 test("A secondary mastery rises only as far as the row it opens, above the reserve", () => {
-	const build = { key: "bicheon", masteries: [ MASTERY.bicheon, MASTERY.fire ], stats: "str" as const };
+	const build = { key: "bicheon", masteries: [ MASTERY.bicheon, MASTERY.fire ], stats: "str" as const, gap: 5 };
 	const steps = planBuild(
 		build,
 		{
-			// Level 14 holds every mastery at 9 (the owner's gap of 5).
+			// Level 14 holds every mastery at 9 (a gap of 5).
 			level: 14,
 			skillPoints: 50,
 			statPoints: 0,
@@ -339,21 +339,21 @@ test("The build plan never raises a mastery past the character level or the call
 	assert.deepEqual( capped.map( s => s.kind === "mastery" ? s.toLevel : 0 ), [ 4, 5 ] );
 });
 
-test("Masteries trail by 5 below level 64 and by 7 from there (owner's schedule)", () => {
+test("Masteries trail by 1 below level 64 and by 7 from there (owner's schedule)", () => {
 	assert.equal( masteryCap( 8 ), 8 );
 	assert.equal( masteryCap( 9 ), 8 );
-	assert.equal( masteryCap( 13 ), 8 );
-	assert.equal( masteryCap( 20 ), 15 );
-	assert.equal( masteryCap( 63 ), 58 );
-	assert.equal( masteryCap( 64 ), 58, "a raise already allowed stays allowed" );
-	assert.equal( masteryCap( 66 ), 59 );
+	assert.equal( masteryCap( 10 ), 9 );
+	assert.equal( masteryCap( 20 ), 19 );
+	assert.equal( masteryCap( 63 ), 62 );
+	assert.equal( masteryCap( 64 ), 62, "a raise already allowed stays allowed" );
+	assert.equal( masteryCap( 70 ), 63 );
 	assert.equal( masteryCap( 90 ), 83 );
 	assert.equal( masteryCap( 40, 7 ), 33, "a build's own gap holds throughout" );
 	assert.equal( masteryCap( 10, 7 ), 8 );
 });
 
 test("A pile of spare SP raises the other masteries to the cap", () => {
-	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "str" as const };
+	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "str" as const, gap: 5 };
 	const state = {
 		level: 23,
 		skillPoints: 1100,
@@ -371,7 +371,7 @@ test("A pile of spare SP raises the other masteries to the cap", () => {
 test("A mastery the gap holds keeps no SP back, and the plan says what the SP waits for", () => {
 	// The playtest case: level 19, Pacheon 18 (raised before the gap rule), 41 SP. The reserve held 41 SP for
 	// Pacheon 19, which the gap allows only at level 24, so the 41-SP upgrade waited forever.
-	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "str" as const };
+	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "str" as const, gap: 5 };
 	const state = {
 		level: 19,
 		skillPoints: 41,
@@ -492,6 +492,19 @@ test("The forecast replays the plan level by level and shows what waits", () => 
 	} );
 	assert.equal( held.steps[3].firstMastery, held.steps[3].level - 2 );
 	assert.ok( held.steps[3].income > f.steps[3].income );
+	// A narrower gap than the build's own is forecast as it is, not as the build's.
+	const wide = { ...build, gap: 5 },
+		at20 = {
+			level: 20,
+			skillPoints: 500,
+			masteries: [ { id: MASTERY.bicheon, level: 15 } ],
+			learned: [ 1, 2, 3 ],
+			catalogue,
+			economy,
+			levels: 2
+		};
+	assert.equal( forecastBuild( { build: wide, ...at20 } ).steps[0]!.firstMastery, 15 );
+	assert.equal( forecastBuild( { build: wide, ...at20, holdGap: 1 } ).steps[0]!.firstMastery, 19 );
 });
 
 test("Skill line generations are read from codenames", () => {
@@ -533,7 +546,7 @@ test("An older generation's tiers wait once a newer generation of the line is op
 });
 
 test("The dash comes before upgrades, and the SP is saved for it", () => {
-	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "int" as const };
+	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "int" as const, gap: 5 };
 	const ghostWalk: SkillRowView = { ...row( 114, MASTERY.lightning, 32, 5, "buff" ), groundTarget: true };
 	const rows = [ row( 50, MASTERY.pacheon, 18, 20, "attack", 3 ), ghostWalk ];
 	// Lightning 0 -> 32: the first level free, then 31 x 4 = 124 SP; the row 5 more: 129.
@@ -605,7 +618,12 @@ test("Lightning is a mastery of the build or left alone, and a fourth mastery st
 test("A raise only spare SP would pay for is not what the SP waits for", () => {
 	// Play, 2026-11-28: a level-11 build had nothing to buy and the tool said "Saving for: Cold to level 6,
 	// SP 75 of 7", a raise the plan only makes from SPARE_SP of spare SP, so the SP never went there.
-	const build = { key: "custom", masteries: [ MASTERY.pacheon, MASTERY.fire, MASTERY.cold ], stats: "int" as const };
+	const build = {
+		key: "custom",
+		masteries: [ MASTERY.pacheon, MASTERY.fire, MASTERY.cold ],
+		stats: "int" as const,
+		gap: 5
+	};
 	const state = {
 		level: 11,
 		skillPoints: 75,

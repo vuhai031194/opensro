@@ -14,7 +14,7 @@ import { z } from "zod";
 import { placePoints, walkOrigin } from "./actions";
 import { RIDE_MIN_WALK, RIDING } from "./mount";
 import { reachableAreas, walkScore } from "./areas";
-import { WEAPON_MASTERIES } from "./builds";
+import { EARLY_GAP, LATE_GAP, LATE_GAP_FROM, WEAPON_MASTERIES } from "./builds";
 import type { FarmWindow } from "./farm";
 import { Journeys, traveller, viaText } from "./travel";
 import { MODE_GOLD, PICKUP_BAND, pickupOn } from "./pets";
@@ -422,7 +422,7 @@ function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 					masteryName( wait.held.id )
 				} ${wait.held.toLevel} waits for character level ${wait.held.fromLevel}: ${
 					build.gap === undefined ?
-						"every mastery goes up to the higher of 8 and your level less 5 below level 64, and 7 from there." :
+						`every mastery goes up to the higher of 8 and your level less ${EARLY_GAP} below level ${LATE_GAP_FROM}, and ${LATE_GAP} from there.` :
 						`this build holds every mastery at the higher of 8 and your level less ${build.gap}.`
 				}`
 			);
@@ -448,7 +448,7 @@ function resolveMasteryId( c: HeadlessClient, value: number | string ): number |
 // ============================================================================
 
 // The forecast's scenarios: how far a held gap or a skill-EXP ticket moves it.
-const FORECAST_GAPS = [ 1, 2, 3 ];
+const FORECAST_GAPS = [ 0, 1, 3, 5 ];
 const SKILL_TICKET_MULTIPLIER = 2;
 
 /*
@@ -612,7 +612,7 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 					"set: false stops the runtime buying gear at the shops (only when the player asks); alone it changes the saved build"
 				),
 				gap: z.number().int().min( 0 ).max( 9 ).optional().describe(
-					"set: only when the player asks for one fixed mastery gap; leave out for the owner's schedule (5 below level 64, 7 from there)"
+					"set: only when the player asks for one fixed mastery gap; leave out for the owner's schedule (1 below level 64, 7 from there)"
 				)
 			}
 		},

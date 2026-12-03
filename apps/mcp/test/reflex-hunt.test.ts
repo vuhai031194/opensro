@@ -159,8 +159,8 @@ test("Between fights the hunt spends points by the saved build, and not again wh
 		loadPlaybook: () => undefined,
 		loadRecord: ( kind: string ) => kind === "builds" ? build : undefined
 	} );
-	// Level 8: the masteries still keep up with the level (the owner's gap of
-	// 5 starts at level 9, guide.ts masteryCap).
+	// Level 8: the masteries still keep up with the level (the owner's gap
+	// starts at level 9, guide.ts masteryCap).
 	masteryCost[7] ??= 100;
 	const price = masteryCost[7];
 	const progression = {
