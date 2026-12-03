@@ -4,7 +4,7 @@
 runtime-enhance.ts - surplus elixirs go into the worn gear
 
 The owner's rule (2026-11-30): every worn piece goes to +5 and no further.
-On a town trip with the storage open, the stored and carried elixirs that
+On every town trip, and with the storage open for another reason, the stored and carried elixirs that
 fit a worn piece under +5 enhance it, the weapon first, with a stored lucky
 powder of its degree. A failed roll up to +5 only resets the plus to 0
 (server reinforce.go); from +5 up it destroys the item half the time, so
@@ -18,10 +18,11 @@ goes back on.
 import type { InventoryItem } from "@/engine/contracts/gameplay";
 import { BAG_FIRST_SLOT, closeNpc } from "./actions";
 import { codenameForRef, nameForCodename } from "./names";
-import { moveAndWait } from "./outfit";
+import { savedBuild } from "./growth";
+import { moveAndWait, storeAway } from "./outfit";
 import { elixirFamily, findElixir, findPowder, reinforce } from "./reinforce";
 import type { Runtime } from "./runtime";
-import { storage, storageMove } from "./storage";
+import { openStorage, storage, storageMove } from "./storage";
 
 // Up to here a failed roll can only reset the plus: an item is destroyed
 // only when rolled at +5 or more (server reinforce.go).
@@ -35,6 +36,7 @@ const WEAPON_SOCKET = 6;
 // Equipment sockets come before the bag; the ammunition rides in socket 7.
 const WORN_SLOTS = 13;
 const MOVE_WITHDRAW = 0x03;
+const ELIXIR = /_ARCHEMY_REINFORCE_RECIPE_/;
 
 /*
 ================
@@ -56,12 +58,26 @@ function storedItems( c: Runtime["client"] ): InventoryItem[] {
 	return (storage( c )?.items ?? []).map( i => ({ ...i, codename: i.codename ?? codenameForRef( i.refObjId ) }) );
 }
 
-// A free bag slot beside the one kept for the piece that comes off.
-function freeSlot( c: Runtime["client"] ): number | undefined {
-	const held = new Set( (c.gameplay?.inventory ?? []).map( i => i.slot ) );
-	let slot = BAG_FIRST_SLOT;
-	while ( slot < (c.gameplay?.inventorySlotCount ?? 0) && held.has( slot ) ) slot++;
-	return slot < (c.gameplay?.inventorySlotCount ?? 0) - 1 ? slot : undefined;
+/*
+================
+freeSlot
+
+A free bag slot while another stays free for the piece that comes off. With
+the bag's last slot in use the elixirs took every free one, and the bow stayed
+on at +1 with 37 elixirs stored, trip after trip (play, 2026-12-04).
+================
+*/
+export function freeSlot( inventory: readonly { readonly slot: number; }[], size: number ): number | undefined {
+	const held = new Set( inventory.map( i => i.slot ) );
+	const free: number[] = [];
+	for ( let slot = BAG_FIRST_SLOT; slot < size && free.length < 2; slot++ ) {
+		if ( !held.has( slot ) ) free.push( slot );
+	}
+	return free.length > 1 ? free[0] : undefined;
+}
+
+function spareSlot( c: Runtime["client"] ): number | undefined {
+	return freeSlot( c.gameplay?.inventory ?? [], c.gameplay?.inventorySlotCount ?? 0 );
 }
 
 /*
@@ -92,8 +108,7 @@ async function takeElixirs( rt: Runtime, pieces: readonly InventoryItem[] ) {
 	const c = rt.client;
 	for ( const piece of pieces ) {
 		for ( let have = 0; have < ELIXIRS_PER_PIECE && !rt.taskAborted; have++ ) {
-			// One slot stays free for the piece that comes off.
-			const destination = freeSlot( c );
+			const destination = spareSlot( c );
 			if ( destination === undefined ) return;
 			const elixir = findElixir( storedItems( c ), piece );
 			if ( !elixir ) break;
@@ -105,7 +120,7 @@ async function takeElixirs( rt: Runtime, pieces: readonly InventoryItem[] ) {
 			if ( refused ) return;
 			// A lucky powder of the piece's degree beside it, while stored.
 			const powder = findPowder( storedItems( c ), piece );
-			const free = freeSlot( c );
+			const free = spareSlot( c );
 			if ( powder && free !== undefined ) {
 				await storageMove(
 					c,
@@ -142,6 +157,7 @@ export async function enhanceFromStorage( this: Runtime ): Promise<string[]> {
 		];
 	}
 	await takeElixirs( this, pieces );
+	this.rememberStorage();
 	closeNpc( c );
 	const notes: string[] = [];
 	for ( const piece of pieces ) {
@@ -168,6 +184,41 @@ export async function enhanceFromStorage( this: Runtime ): Promise<string[]> {
 				c.note( "hunt", `Could not wear ${nameForCodename( piece.codename )} again (${back}): use sro_equip` );
 			}
 		}
+	}
+	return notes;
+}
+
+/*
+================
+enhanceErrand
+
+Part of every town errand: to the storage when it held, seen last, elixirs
+that fit a worn piece under WANTED_PLUS, or the bag does; what is left of
+them goes back in. Only a full bag's trip did it, and gear stayed at +0 all
+session with 126 elixirs stored (play, 2026-12-04). Never fails the errand.
+================
+*/
+export async function enhanceErrand( rt: Runtime ): Promise<string[]> {
+	const c = rt.client, stop = () => rt.taskAborted;
+	const bag = () => (c.gameplay?.inventory ?? []).filter( i => i.slot >= BAG_FIRST_SLOT );
+	const seen = (rt.storageSeen ?? []).map( i => ({ ...i, codename: i.codename ?? codenameForRef( i.refObjId ) }) );
+	const fits = ( items: readonly InventoryItem[] ) =>
+		wantsPlus( c.gameplay?.inventory ?? [] ).some( piece => findElixir( items, piece ) );
+	if ( !rt.autoEnhance || stop() || !fits( [ ...seen, ...bag() ] ) ) return [];
+	const notes: string[] = [];
+	try {
+		await openStorage( c, rt.deps.nav, stop );
+		rt.rememberStorage();
+		notes.push( ...(await rt.enhanceFromStorage()).map( line => `${line.replace( /\.$/, "" )}.` ) );
+		if ( !stop() && bag().some( i => ELIXIR.test( i.codename ?? "" ) ) ) {
+			await openStorage( c, rt.deps.nav, stop );
+			await storeAway( c, savedBuild( rt.deps.store, rt.deps.character ), stop );
+			rt.rememberStorage();
+		}
+	} catch ( error ) {
+		notes.push( `No enhancing: ${error instanceof Error ? error.message : String( error )}.` );
+	} finally {
+		closeNpc( c );
 	}
 	return notes;
 }

@@ -19,6 +19,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - AI nhớ bãi từng cho nhiều EXP hơn và quay lại đó, không ở mãi bãi kém hơn.
 - Bãi tốn quá nhiều bình HP thì AI chuyển sang bãi yếu hơn hẳn, không phải bãi khó ngang.
 - Ra lệnh săn khi đang đứng giữa quái, AI không còn bỏ lệnh để sang bãi khác.
+- Về thành lần nào AI cũng dùng elixir trong kho đập đồ đang mặc lên +5; trước đây túi gần đầy là nó không đập được.
 
 ## 0.7.8 - 2026-12-03
 

@@ -550,7 +550,7 @@ export class Runtime {
 	readonly scrollTick = scrollTick;
 	// The stored Sun pieces, as last seen, and the next look for one to wear.
 	stored: string[] = [];
-	storageSeen: unknown = null;
+	storageSeen: NonNullable<HeadlessClient["gameplay"]>["inventory"] | null = null;
 	storageFullAt = 0;
 	storedOutgrown = 0;
 	readonly cleanStorage = cleanStorage;
