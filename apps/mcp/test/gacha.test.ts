@@ -31,8 +31,11 @@ test("the weapon mastery anywhere in the build, the worn kind, and a shield besi
 	assert.equal( sword.length, 8 );
 	const blade = wantedPieces( { degree: 1, pieces: "set" }, force, [ "ITEM_CH_BLADE_01_A" ], false );
 	assert.ok( blade[0]!.codename.test( "ITEM_CH_BLADE_01_C_RARE" ) );
-	// Later degrees: the weapon only.
-	assert.equal( wantedPieces( { degree: 2, pieces: "weapon" }, force, [ "ITEM_CH_BLADE_01_A" ], false ).length, 1 );
+	// Later degrees: the weapon, and the shield held beside it (owner, 2026-12-01).
+	const later = wantedPieces( { degree: 4, pieces: "weapon" }, force, [ "ITEM_CH_BLADE_01_A" ], false );
+	assert.deepEqual( later.map( w => w.name ), [ "D4 blade", "D4 shield" ] );
+	assert.ok( later[1]!.codename.test( "ITEM_CH_SHIELD_04_C_RARE" ) );
+	assert.equal( wantedPieces( { degree: 4, pieces: "weapon" }, BOW, [], true ).length, 1 );
 	// A glaive is held in both hands: no shield; nothing worn draws the mastery's first weapon.
 	const heuksal = { key: "heuksal", masteries: [ 258, 273 ], stats: "str" as const };
 	const glaive = wantedPieces( { degree: 1, pieces: "set" }, heuksal, [ "ITEM_CH_TBLADE_01_A" ], false );

@@ -9,6 +9,10 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.4 - 2026-12-03
+
+- Nhân vật kiếm khiên hoặc đao khiên: mỗi lần quay Magic POP vũ khí thì quay luôn khiên Sun cùng cấp.
+
 ## 0.7.3 - 2026-12-03
 
 - Chiêu đứng đầu thứ tự skill giờ được tung mỗi lần hồi xong: AI chờ chiêu đang xếp hàng ra tay rồi mới bấm chiêu kế, không bấm đè làm mất chiêu.

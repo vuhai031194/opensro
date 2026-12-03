@@ -6,10 +6,10 @@ gacha.ts - Seal of Sun gear from the Magic POP machine
 Gear decides how fast a character levels: with the weapon and the six
 armour pieces Seal of Sun of its degree it farms monsters five levels above
 it (farm.ts). The owner's rule (2026-11-30): a new character draws the full
-degree-1 set, then only the weapon of each degree it can wear; the armour
-comes from better drops. Drawn by
-hand with raw commands, one set took over an hour of no training; this is
-that errand, the same window commands the player's client sends: open the
+degree-1 set, then only the weapon (a shield beside a sword or blade) of
+each degree it can wear; the armour comes from better drops. Drawn by hand
+with raw commands, one set took over an hour of no training; this is that
+errand, the same window commands the player's client sends: open the
 machine, page its prize list to the piece, roll one Magic POP card, and
 hand the coupons to the Magic POP Guide.
 
@@ -94,8 +94,8 @@ wantedPieces
 The Seal of Sun codenames an order asks for: the weapon of the build's
 weapon mastery, wherever the build lists it, of the kind worn (a blade
 user drew a sword; a Force or Lightning build first drew nothing, playtest
-2026-11-30); and for a set a shield beside a one-handed weapon and the six
-armour pieces of the character's cloth, protector or heavy line and
+2026-11-30); a shield beside a one-handed weapon, at every degree (owner,
+2026-12-01); and for a set the six armour pieces of the character's cloth, protector or heavy line and
 gender, as its worn armour shows them (cloth for a full-INT build with
 none worn).
 ================
@@ -117,8 +117,8 @@ export function wantedPieces(
 		codename: new RegExp( `^${codename}_C_RARE$` )
 	});
 	const out = [ piece( weapon.toLowerCase(), WEAPON_GROUP, `ITEM_CH_${weapon}_${dd}` ) ];
-	if ( order.pieces === "weapon" ) return out;
 	if ( WITH_SHIELD.has( weapon ) ) out.push( piece( "shield", WEAPON_GROUP, `ITEM_CH_SHIELD_${dd}` ) );
+	if ( order.pieces === "weapon" ) return out;
 	const armour = worn.map( c => /^ITEM_CH_[MW]_(CLOTHES|LIGHT|HEAVY)_/.exec( c )?.[1] ).find( Boolean ) ??
 		(build?.stats === "str" ? "HEAVY" : "CLOTHES");
 	for ( const part of ARMOUR_PARTS ) {
