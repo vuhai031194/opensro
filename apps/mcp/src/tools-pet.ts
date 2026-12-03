@@ -14,6 +14,7 @@ levelling, so it ships in the first wave. Pets come from the Item Mall
 import { z } from "zod";
 import type { CosRecord, InventoryItem } from "@/engine/contracts/gameplay";
 import type { HeadlessClient } from "./client";
+import { attackPet, attackPetLine, setPetWanted, summonAttackPet } from "./attack-pet";
 import { fail, guard, ok, requireWorld, type Ctx } from "./context";
 import { nameForCodename, nameForRef } from "./names";
 import {
@@ -41,6 +42,7 @@ petStatus
 */
 export function petStatus( c: HeadlessClient ): string {
 	const lines: string[] = [];
+	const fighter = attackPetLine( c );
 	const pets = ownPets( c );
 	for ( const p of pets ) {
 		const bag = petBagFill( p );
@@ -68,8 +70,11 @@ export function petStatus( c: HeadlessClient ): string {
 		lines.push( `Pet extensions in the bag: ${extensions.map( e => `slot ${e.slot}` ).join( ", " )}` );
 	}
 	if ( !lines.length ) {
-		return "No pick-up pet and no pet summon item. Buy one in the Item Mall (sro_mall action=pets), then sro_pet action=summon.";
+		lines.push(
+			"No pick-up pet and no pet summon item. Buy one in the Item Mall (sro_mall action=pets), then sro_pet action=summon."
+		);
 	}
+	lines.push( fighter ?? "No attack pet: the hunt buys one by itself with silk to spare (sro_pet pet=attack)." );
 	return lines.join( "\n" );
 }
 
@@ -81,9 +86,12 @@ export function registerPetTools( ctx: Ctx ) {
 		{
 			title: "Pick-up pet",
 			description:
-				"The grab pet that loots for you. action=status (default): pet, pickup mode, bag fill, time left. action=summon: bring it out and turn pickup on (needs level 5 and a pet summon item; buy one with sro_mall). action=pickup: turn pickup on or off and choose gold/equipment/other. action=dismiss: put it away. action=renew: add time with a pet extension item. With the pet looting, start hunts with loot=false.",
+				"The grab pet that loots for you, and the attack pet that fights beside you (pet=attack; the hunt buys, calls, feeds and revives it by itself). action=status (default): the pets, pickup mode, bag fill, time left. action=summon: bring it out and turn pickup on (needs level 5 and a pet summon item; buy one with sro_mall). action=pickup: turn pickup on or off and choose gold/equipment/other. action=dismiss: put it away. action=renew: add time with a pet extension item. With the pet looting, start hunts with loot=false.",
 			inputSchema: {
 				action: z.enum( [ "status", "summon", "pickup", "dismiss", "renew" ] ).default( "status" ),
+				pet: z.enum( [ "pickup", "attack" ] ).default( "pickup" ).describe(
+					"summon, dismiss: which pet. attack: the one that fights beside you; dismissed, it stays away until summoned again"
+				),
 				on: z.boolean().default( true ).describe( "pickup: on or off" ),
 				gold: z.boolean().default( true ),
 				equipment: z.boolean().default( true ).describe(
@@ -95,6 +103,7 @@ export function registerPetTools( ctx: Ctx ) {
 		},
 		guard( async ( a: {
 			action: "status" | "summon" | "pickup" | "dismiss" | "renew";
+			pet: "pickup" | "attack";
 			on: boolean;
 			gold: boolean;
 			equipment: boolean;
@@ -109,6 +118,25 @@ export function registerPetTools( ctx: Ctx ) {
 				ownerless: a.ownerless
 			};
 			if ( a.action === "status" ) return ok( petStatus( c ) );
+
+			if ( a.pet === "attack" && (a.action === "summon" || a.action === "dismiss") ) {
+				const rt = ctx.session.runtime;
+				if ( rt ) setPetWanted( rt, a.action === "summon" );
+				if ( a.action === "summon" ) {
+					const r = await summonAttackPet( c );
+					return r.ok ?
+						ok( `${r.text}
+${petStatus( c )}` ) :
+						fail( r.text );
+				}
+				const fighter = attackPet( c );
+				if ( !fighter ) return ok( "No attack pet is out, and none will be called." );
+				c.command( { kind: "cos-cancel", gid: fighter.gid } );
+				const gone = await c.sleepUntil( () => !attackPet( c ), SUMMON_WAIT_MS );
+				return gone ?
+					ok( "The attack pet is put away and stays away until sro_pet action=summon pet=attack." ) :
+					fail( "The pet did not go (it must be within 100 units)." );
+			}
 
 			if ( a.action === "summon" ) {
 				const r = await summonPickupPet( c );

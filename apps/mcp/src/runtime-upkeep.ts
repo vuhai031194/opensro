@@ -54,6 +54,7 @@ import {
 	summoners,
 	summonPickupPet
 } from "./pets";
+import { stableVisit } from "./attack-pet";
 import { controlSkillKind, nameForCodename, nameForSkill } from "./names";
 import { pickupFilter } from "./loot";
 import {
@@ -295,6 +296,7 @@ export async function townOutfit( this: Runtime, at: string | undefined ): Promi
 		closeNpc( c );
 		notes.push( `Gear errand stopped: ${error instanceof Error ? error.message : String( error )}` );
 	}
+	notes.push( ...await stableVisit( this, TRIP_TIMEOUT_MS ) );
 	for ( const line of notes ) c.note( "task", line );
 	return notes;
 }

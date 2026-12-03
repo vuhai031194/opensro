@@ -32,7 +32,11 @@ const PET_BAG_FULL_NOTICE = "UIIT_MSG_COSPETERR_CANT_PICKITEM1";
 const NOTICE_REPEAT_MS = 60000;
 const NORMAL_KILLS_KEPT = 60;
 const saidNotices = new WeakMap<object, Map<string, number>>();
-const GAIN_NOTICE_KEYS: ReadonlySet<string> = new Set( [ EXP_GAIN_NOTICE, "UIIT_MSG_STATE_GET_SKILL_EXP" ] );
+const GAIN_NOTICE_KEYS: ReadonlySet<string> = new Set( [
+	EXP_GAIN_NOTICE,
+	"UIIT_MSG_STATE_GET_SKILL_EXP",
+	"UIIT_MSG_COSPET_GAIN_EXP"
+] );
 const GAIN_NATIVE_TYPE = 1;
 // The unique announcements' keys (unique-notices.ts uniqueNotice).
 const UNIQUE_APPEARED_NOTICE = /^UIIT_MSG_APPEAR_/;

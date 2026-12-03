@@ -11,6 +11,7 @@ runtime's state stays in one place.
 */
 import { closeNpc, holdsReturnScroll, inTown, potionCount, recallToTown } from "./actions";
 import type { TrackedEntity } from "./client";
+import { readyAttackPet } from "./attack-pet";
 import { fallingFast, noteFled, noteTrouble, seatHunt, struckLately } from "./runtime-escape";
 import { crossToward } from "./travel";
 import { appointRecall } from "./recall";
@@ -262,7 +263,7 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 		patrolSeenAt: 0,
 		stall: null
 	};
-	void this.ensurePremium().then( () => this.ensureStock() );
+	void this.ensurePremium().then( () => this.ensureStock() ).then( () => readyAttackPet( this, false ) );
 	// A fight on the way is no plan of its own: the plan to resume, to
 	// save and to come back to stays the one it interrupted (playtest,
 	// 2026-11-27: a radius-15 fight became the saved hunt, and the

@@ -77,7 +77,7 @@ export interface Playbook {
 	appointed?: { readonly x: number; readonly y: number; };
 }
 
-export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window" | "quests" | "hunts" | "deaths";
+export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window" | "quests" | "hunts" | "deaths" | "pet";
 
 // Where a character hunts now, for the others (otherHunts).
 export interface HuntSeat {

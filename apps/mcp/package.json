@@ -1,6 +1,6 @@
 {
   "name": "@sro/mcp",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "private": true,
   "description": "Silkroad MCP: an AI model plays OpenSRO through the real client simulation",
   "type": "module",

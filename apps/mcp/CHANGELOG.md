@@ -9,6 +9,13 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.6 - 2026-12-03
+
+- AI có thú chiến đấu đi cùng (sói, hồ ly, gấu, quạ...): từ cấp 5, còn từ 1.000 silk thì tự mua một con (99 silk) và gọi ra.
+- Thú lớn theo số quái nhân vật giết; đủ cấp thì AI cho nó đánh cùng mục tiêu. AI tự cho ăn, hồi máu và hồi sinh khi nó chết.
+- Không thích thì bảo AI cất thú chiến đấu đi, nó sẽ không gọi lại nữa.
+- Bãi trống chỉ bị tránh 30 phút rồi được xét lại, vì có khi quái vừa bị giết hết và chưa kịp ra.
+
 ## 0.7.5 - 2026-12-03
 
 - Từ cấp 64, mastery chỉ thấp hơn cấp nhân vật 3 (trước là 7): mỗi con quái cho 70% EXP thay vì 30%, SP vẫn đủ cho các chiêu.

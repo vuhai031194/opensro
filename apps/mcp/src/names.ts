@@ -21,6 +21,10 @@ import { decodeTcvn3 } from "./tcvn3";
 export type Language = "en" | "vi";
 
 const COL_ID = 1, COL_CODENAME = 2, COL_NAMESTRID = 5;
+// characterdata: the most HP, read for the pets (one row a level).
+const COL_MAX_HP = 59;
+const PET_ROW = /^COS_P_/;
+const petHp = new Map<number, number>();
 // itemdata only: the item's base shop price (ITEM_ETC_HP_POTION_01 60), and
 // its first requirement: type 1 is the character level (a D2 spear: 1, 8).
 const COL_ITEM_PRICE = 26, COL_ITEM_REQ_TYPE = 32, COL_ITEM_REQ_LEVEL = 33;
@@ -79,6 +83,11 @@ const levelExp = new Map<number, number>();
 const monsterExpBasis = new Map<number, number>();
 // Mastery training SP by current mastery level (the client's masteryCosts shape).
 export const masteryCost: Record<number, number> = {};
+
+// A pet's most HP at its level; undefined for another character or unloaded data.
+export function petMaxHp( refObjId: number ): number | undefined {
+	return petHp.get( refObjId ) || undefined;
+}
 
 /*
 ================
@@ -154,6 +163,7 @@ export function loadNames( dir: string, lang: Language ): string {
 			const price = Number( row[COL_ITEM_PRICE] );
 			if ( items && price > 0 ) priceByCodename.set( codename, price );
 			if ( items ) noteCure( codename, row );
+			if ( !items && PET_ROW.test( codename ) ) petHp.set( id, Number( row[COL_MAX_HP] ) || 0 );
 			const required = Number( row[COL_ITEM_REQ_LEVEL] );
 			if ( items && Number( row[COL_ITEM_REQ_TYPE] ) === REQ_CHARACTER_LEVEL && required > 1 ) {
 				levelByCodename.set( codename, required );

@@ -1,0 +1,160 @@
+/*
+===========================================================================
+
+attack-pet.test.ts - the pet that fights beside the character
+
+===========================================================================
+*/
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { potionCount, potionSlot } from "../src/actions";
+import {
+	careForAttackPet,
+	holdForPet,
+	kindsFor,
+	orderAttackPet,
+	petFights,
+	readyAttackPet,
+	stableNeeds
+} from "../src/attack-pet";
+import type { Runtime } from "../src/runtime";
+import { scriptedCharacter } from "./reflex-fixture";
+
+const FLUTE = 0xcc | (1 << 11);
+const PET = { gid: 50, refObjId: 1, band: 3, hp: 900, mp: 0, status: 0, dead: false, level: 20, satiety: 10000 };
+const bag = ( slot: number, codename: string, quantity = 1, extra: object = {} ) => ({
+	slot,
+	codename,
+	refObjId: 2000 + slot,
+	typeFlags: 0,
+	quantity,
+	...extra
+});
+const flute = ( state: number ) => bag( 60, "ITEM_COS_P_FLUTE_SILK", 1, { typeFlags: FLUTE, summon: { state } } );
+
+function withPet( pet: object | null, inventory: object[], foes: object[] = [] ) {
+	const scripted = scriptedCharacter(), g = scripted.client.gameplay as unknown as Record<string, unknown>;
+	Object.assign( g, { cosRecords: pet ? [ pet ] : [], inventory, progression: { level: 25, gold: 100000 } } );
+	(scripted.client as unknown as Record<string, unknown>).tracked = () => foes;
+	return { ...scripted, g };
+}
+
+test("The pet is sent at each new target near its level, at most three times, and not at one far over it", () => {
+	const foe = ( gid: number, level: number ) => ({ gid, kind: "monster", level, hp: 10, pos: { x: 0, y: 0 } });
+	const { runtime, commands } = withPet( PET, [], [ foe( 7, 22 ), foe( 8, 40 ) ] );
+	const h = { target: 7 } as never;
+	orderAttackPet( runtime, h, 1000 );
+	assert.deepEqual( commands, [ { kind: "cos-pet-attack", gid: 7, pet: 50 } ] );
+	orderAttackPet( runtime, h, 1200 );
+	assert.equal( commands.length, 1, "given a moment to answer" );
+	for ( const now of [ 3000, 5000, 7000, 9000 ] ) orderAttackPet( runtime, h, now );
+	assert.equal( commands.length, 3 );
+	// Live, 2026-12-03: a level 1 fox sent at level 20 died on the spot; it grows on its owner's kills.
+	orderAttackPet( runtime, { target: 8 } as never, 20000 );
+	assert.equal( commands.length, 3 );
+});
+
+test("It is fed under 40% and only then, from the bag", () => {
+	const food = bag( 30, "ITEM_COS_P_HGP_POTION_01", 3 );
+	const full = withPet( PET, [ food ] );
+	careForAttackPet( full.runtime, 10000 );
+	assert.deepEqual( full.commands, [] );
+	const hungry = withPet( { ...PET, satiety: 3900 }, [ food ] );
+	careForAttackPet( hungry.runtime, 10000 );
+	careForAttackPet( hungry.runtime, 11000 );
+	assert.deepEqual( hungry.commands, [ { kind: "item-use", slot: 30, companionGid: 50 } ] );
+});
+
+test("The pet's recovery kits are no potions of the character", () => {
+	const { client } = withPet( PET, [ bag( 30, "ITEM_ETC_COS_HP_POTION_02", 20 ) ] );
+	assert.equal( potionCount( client as never, "hp" ), 0 );
+	assert.equal( potionSlot( client as never, "hp" ), undefined );
+	client.gameplay.inventory = [ bag( 31, "ITEM_ETC_HP_POTION_02", 5 ) ];
+	assert.equal( potionCount( client as never, "hp" ), 5 );
+});
+
+test("Its death is told once, with what brings it back", () => {
+	const { runtime, notes, g } = withPet( PET, [ flute( 2 ) ] );
+	careForAttackPet( runtime, 10000 );
+	assert.equal( notes.length, 0 );
+	Object.assign( g, { cosRecords: [], inventory: [ flute( 4 ) ] } );
+	careForAttackPet( runtime, 11000 );
+	careForAttackPet( runtime, 12000 );
+	assert.deepEqual( notes.map( n => n.words ), [
+		"The attack pet died: the next town errand buys a Grass of Life at the Stable-Keeper"
+	] );
+});
+
+test("What it fights or is struck by is its own fight, not the character's attacker", () => {
+	const { client, runtime, g } = withPet( { ...PET, assistTarget: 7 }, [] );
+	g.casts = [ { caster: 9, target: 50, results: [] }, { caster: 11, target: 1, results: [] } ];
+	assert.deepEqual( [ ...petFights( client as never ) ].sort(), [ 7, 9 ] );
+	const attackers = (runtime as unknown as { attackers(): Set<number>; }).attackers();
+	assert.deepEqual( [ ...attackers ], [ 11 ], "no walk stops for what strikes the pet" );
+});
+
+test("The stable is visited for a Grass of Life and for food, as far as a third of the gold goes", () => {
+	assert.deepEqual( stableNeeds( withPet( PET, [] ).client as never ), [], "no summon item, no pet" );
+	const dead = withPet( null, [ flute( 4 ) ] );
+	assert.deepEqual( stableNeeds( dead.client as never ), [
+		{ name: "item_cos_p_revival", quantity: 1 },
+		{ name: "item_cos_p_hgp_potion_01", quantity: 4 },
+		{ name: "item_etc_cos_hp_potion_02", quantity: 2 }
+	] );
+	const stocked = withPet( PET, [ flute( 2 ), bag( 31, "ITEM_COS_P_REVIVAL" ) ] );
+	assert.deepEqual( stableNeeds( stocked.client as never ), [] );
+});
+
+test("The switch is used once, in a quiet moment, and never when the player put the pet away", async () => {
+	const quiet = ( store: object | null, hitAt: number ) => {
+		const scripted = withPet( null, [ flute( 3 ) ] );
+		const runtime = scripted.runtime as unknown as Runtime & { hitAt: number; };
+		runtime.hitAt = hitAt;
+		if ( store ) Object.assign( runtime.deps, { store } );
+		return { ...scripted, runtime };
+	};
+	const now = Date.now(),
+		used = ( c: { commands: { kind: string; }[]; } ) => c.commands.filter( x => x.kind === "item-use" ).length;
+	const fighting = quiet( null, now - 5000 );
+	await readyAttackPet( fighting.runtime, true, now );
+	assert.equal( used( fighting ), 0, "refused for 20 s after a hit" );
+	const away = quiet( { loadRecord: ( kind: string ) => kind === "pet" ? { attack: false } : undefined }, 0 );
+	await readyAttackPet( away.runtime, true, now );
+	assert.equal( used( away ), 0 );
+	const called = quiet( null, 0 );
+	called.client.sleepUntil = async () => {
+		called.g.cosRecords = [ PET ];
+		return true;
+	};
+	// Level 1 under a level 25 owner: not in town, the walk would kill it.
+	await readyAttackPet( called.runtime, false, now );
+	assert.equal( used( called ), 0 );
+	await readyAttackPet( called.runtime, true, now );
+	await readyAttackPet( called.runtime, true, now + 60000 );
+	assert.equal( used( called ), 1 );
+	assert.ok( called.notes.some( n => /^Attack pet: /.test( n.words ) ) );
+});
+
+test("At the field the hunt holds its next target for the pet, and not for long", async () => {
+	const { runtime, client, g, notes } = withPet( null, [ flute( 3 ) ] );
+	const rt = runtime as unknown as Runtime & { hitAt: number; }, now = Date.now();
+	rt.hitAt = now - 5000;
+	assert.equal( holdForPet( rt, now ), true, "just fought: it waits" );
+	assert.equal( holdForPet( rt, now + 10000 ), true );
+	assert.equal( notes.filter( n => /to call the attack pet/.test( n.words ) ).length, 1 );
+	rt.hitAt = now + 11000;
+	assert.equal( holdForPet( rt, now + 12000 ), false, "struck: the hunt goes on" );
+	assert.equal( holdForPet( rt, now + 13000 ), false, "and does not wait again at once" );
+	client.sleepUntil = async () => {
+		g.cosRecords = [ PET ];
+		return true;
+	};
+	assert.equal( holdForPet( rt, now + 40000 ), true, "quiet: called" );
+	await new Promise( resolve => setImmediate( resolve ) );
+	assert.equal( holdForPet( rt, now + 41000 ), false, "out: the hunt goes on" );
+});
+
+test("Each character asks for a kind of its own first", () => {
+	assert.equal( new Set( kindsFor( "AI_Cung12" ) ).size, 7 );
+	assert.ok( new Set( [ "AI_A", "AI_B", "AI_C", "AI_D" ].map( name => kindsFor( name )[0] ) ).size > 2 );
+});

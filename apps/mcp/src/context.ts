@@ -13,6 +13,7 @@ one Ctx, and answer in words through ok/fail/guard.
 import type { QuestCatalog } from "./quests";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { potionCount, potionSlot } from "./actions";
+import { attackPetLine } from "./attack-pet";
 import type { HeadlessClient } from "./client";
 import type { KeyPlay } from "./key-play";
 import { rideText } from "./mount";
@@ -263,6 +264,8 @@ export function statusText( c: HeadlessClient, rt: Runtime ): string {
 	];
 	lines.push( `Buffs up: ${up.length ? up.join( ", " ) : "none"}` );
 	lines.push( rt.premiumStatus() );
+	const fighter = attackPetLine( c );
+	if ( fighter ) lines.push( fighter );
 	// The farm spots this character proved at about its level (spots.ts).
 	const spots = typeof p?.level === "number" ? rt.farmSpots( p.level ) : [];
 	if ( spots.length ) lines.push( `Farm spots for level ${p?.level}: ${spots.join( "; " )}` );

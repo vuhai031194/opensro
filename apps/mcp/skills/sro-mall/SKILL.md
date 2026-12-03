@@ -53,7 +53,8 @@ the codename part in the table (`search=` is matched against names and codenames
   what silk goes on is still decided by this skill. The control key may spend silk unless the player turned
   that off under Character keys: a refused purchase then says so; tell the player instead of retrying.
 - Vehicles (1 silk) triple run speed: the hunt buys and rides one for its long walks by itself.
-- Attack pets (wolf, bear, fox, ... 99 silk) fight beside you from level 5; buy one only if the player asks.
+- Attack pets (wolf, bear, fox, ... 99 silk) fight beside you from level 5: the hunt buys one by itself with 1,000
+  silk to spare (sro-pet). Do not buy a second.
 
 ## Never, unless the player asks
 

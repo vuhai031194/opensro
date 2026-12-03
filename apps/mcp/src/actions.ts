@@ -104,7 +104,8 @@ const DIED_ON_THE_WAY =
 // MP ones) are potions too: one stack of up to 1,000 drinks (itemdata max
 // stack 1000), each healing 220/370/570/820. Unmatched, the auto-potion
 // never drank them and the supply trip walked to the Herbalist anyway.
-const HP_POTION = /(_HP_(S)?POTION|_ALL_(S)?POTION|_ALL_HERB|HP_RECOVER|_HP_SUPERSET_\d+_BAG)/;
+// The Stable-Keeper's kits are the pet's (ITEM_ETC_COS_HP_POTION, attack-pet.ts).
+const HP_POTION = /^(?!ITEM_ETC_COS_).*(_HP_(S)?POTION|_ALL_(S)?POTION|_ALL_HERB|HP_RECOVER|_HP_SUPERSET_\d+_BAG)/;
 const MP_POTION = /(_MP_(S)?POTION|_ALL_(S)?POTION|_ALL_HERB|MP_RECOVER|_MP_SUPERSET_\d+_BAG)/;
 export const POTION_BAG = /^ITEM_MALL_(HP|MP)_SUPERSET_(\d+)_BAG$/;
 const GRAIN = /^ITEM_ETC_(HP|MP|ALL)_SPOTION_/;
@@ -292,7 +293,8 @@ export function itemCount( c: HeadlessClient, name: string ): number {
 // (play, 2026-11-29). Every town's codename names the role.
 const TOWN_ROLES: Readonly<Record<string, RegExp>> = {
 	herbalist: /^NPC_[A-Z]+_POTION$/i,
-	blacksmith: /^NPC_[A-Z]+_SMITH$/i
+	blacksmith: /^NPC_[A-Z]+_SMITH$/i,
+	"stable-keeper": /^NPC_[A-Z]+_HORSE$/i
 };
 
 /*

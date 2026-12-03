@@ -1,0 +1,443 @@
+/*
+===========================================================================
+
+attack-pet.ts - the pet that fights beside the character
+
+Owner, 2026-12-03: "đề xuất mua thêm cả thú cưng để đi đánh cùng cho vui". A
+growth pet (COS band 3: wolf, fox, bear, crow, penguin, kangaroo) costs 99
+silk, starts at level 1 and grows on its owner's kills. Seven are sold with
+the same reference stats, so each character takes one by its name.
+
+What the server does, and so what is done here:
+
+  - It fights only what its owner orders it onto (0x70C5 tag 2): each new
+    target of the hunt is an order.
+  - Its summon item is a switch, the pet out or put away, and is refused for
+    20 s after the last hit given or taken. The pet is called in a quiet
+    moment, never twice.
+  - It hungers, 10,000 to nothing in eight hours out (a level-up fills it),
+    fights at half strength under 30% and starves at 0. Food is 10% each,
+    sold by the Stable-Keeper, as are its HP potions and the Grass of Life
+    that brings a dead one back.
+  - A monster it fights is not the character's attacker: a walk is not
+    stopped for it (runtime-combat.ts attackers), and a wounded one of its
+    own is no other player's (pickTarget).
+
+A player who puts the pet away (sro_pet action=dismiss pet=attack) keeps it
+away: the choice is the character's record "pet".
+
+===========================================================================
+*/
+import type { CosRecord, InventoryItem } from "@/engine/contracts/gameplay";
+import { BAG_FIRST_SLOT, buy, closeNpc, goToNpc, openShop } from "./actions";
+import type { HeadlessClient } from "./client";
+import { buyMallItem, openMall } from "./mall";
+import { codenameForRef, nameForRef, petMaxHp } from "./names";
+import { ATTACK_BAND, PET_SUMMON_LEVEL, SUMMON_STATE, summonerKind, summonerRefusal, SUMMON_WAIT_MS } from "./pets";
+import type { HuntState } from "./runtime-shared";
+import type { Runtime } from "./runtime";
+
+const KINDS = [
+	"ITEM_COS_P_FLUTE_SILK",
+	"ITEM_COS_P_FLUTE_WHITE",
+	"ITEM_COS_P_FOX_SCROLL",
+	"ITEM_COS_P_BEAR_SCROLL",
+	"ITEM_COS_P_RAVEN_SCROLL",
+	"ITEM_COS_P_PENGUIN_SCROLL",
+	"ITEM_COS_P_KANGAROO_SCROLL"
+];
+const FOOD = /^ITEM_COS_P_HGP_POTION/;
+const REVIVAL = /^ITEM_COS_P_REVIVAL/;
+const PET_HP = /^ITEM_ETC_COS_HP_POTION/;
+const STABLE = "Stable-Keeper";
+// Silk left for what levels the character faster.
+const MIN_SILK = 1000;
+// The server's battle state (battlestate.go): no summon this long after a hit.
+const QUIET_MS = 21000;
+const SUMMON_RETRY_MS = 30000;
+// A hunt that never is quiet stops for new targets until the pet can be called,
+// this often (holdForPet).
+const PAUSE_AGAIN_MS = 4 * 60000;
+const BUY_RETRY_MS = 60 * 60000;
+const REVIVE_WAIT_MS = 4000;
+// It is ordered onto monsters up to this many levels over it. A new one is
+// level 1 and grows on every kill of its owner, fighting or not: sent at a
+// level 20 monster it died on the spot (live, 2026-12-03). Grown, it has three
+// to five times its owner's HP.
+const FIGHTS_ABOVE = 3;
+// Further than this under its owner it is called only at the field, where the
+// first kills raise it: called in town, one died on the walk among level 46
+// monsters, unseen (play, 2026-12-03).
+const YOUNG_UNDER = 10;
+// An order is repeated this often until the pet has it, ORDERS_MOST times a target.
+const ORDER_GAP_MS = 900;
+const ORDERS_MOST = 3;
+// Satiety of 10,000: fed under HUNGRY, well over the 3,000 of half strength.
+const HUNGRY = 4000;
+const CARE_HP_PCT = 50;
+const CARE_GAP_MS = 2500;
+// What a visit to the stable brings the stock up to, and the share of the gold it may take.
+const KEEP = { revival: 2, food: 4, hp: 20 } as const;
+const GOLD_SHARE = 0.3;
+const PRICES = { revival: 25000, food: 1000, hp: 400 } as const;
+
+interface PetState {
+	busy: boolean;
+	summonAt: number;
+	buyAt: number;
+	careAt: number;
+	order: { target: number; at: number; times: number; };
+	// The pet's gid while it lives, to tell its death.
+	alive: number;
+	// The pause for a summon: when it began, 0 with none, and when the next may.
+	pausedAt: number;
+	pauseAt: number;
+}
+
+const states = new WeakMap<Runtime, PetState>();
+
+function stateOf( rt: Runtime ): PetState {
+	let s = states.get( rt );
+	if ( !s ) {
+		s = {
+			busy: false,
+			summonAt: 0,
+			buyAt: 0,
+			careAt: 0,
+			order: { target: 0, at: 0, times: 0 },
+			alive: 0,
+			pausedAt: 0,
+			pauseAt: 0
+		};
+		states.set( rt, s );
+	}
+	return s;
+}
+
+/*
+================
+attackPet / attackSummoners
+
+The attack pet out and alive, and the bag's summon items of one.
+================
+*/
+export function attackPet( c: HeadlessClient ): CosRecord | undefined {
+	return (c.gameplay?.cosRecords ?? []).find( r => r.band === ATTACK_BAND && !r.dead && r.hp > 0 );
+}
+
+export function attackSummoners( c: HeadlessClient ): InventoryItem[] {
+	return (c.gameplay?.inventory ?? []).filter( i => i.slot >= BAG_FIRST_SLOT && summonerKind( i ) === "attack" );
+}
+
+const held = ( c: HeadlessClient, what: RegExp ) =>
+	(c.gameplay?.inventory ?? []).filter( i =>
+		i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && what.test( i.codename ?? "" )
+	);
+const count = ( c: HeadlessClient, what: RegExp ) => held( c, what ).reduce( ( n, i ) => n + i.quantity, 0 );
+
+// The level of the pet a summon item holds, its reference row's: COS_P_FOX_021.
+export function heldPetLevel( item: Pick<InventoryItem, "summon"> ): number {
+	return Number( /^COS_P_.*_(\d{3})$/.exec( codenameForRef( item.summon?.refObjId ?? 0 ) ?? "" )?.[1] ?? 1 );
+}
+
+// The player put the pet away for good.
+export function petWanted( rt: Runtime ): boolean {
+	return rt.deps.store?.loadRecord<{ attack?: boolean; }>( "pet", rt.deps.character )?.attack !== false;
+}
+
+export function setPetWanted( rt: Runtime, attack: boolean ) {
+	rt.deps.store?.saveRecord( "pet", rt.deps.character, { attack } );
+}
+
+/*
+================
+kindsFor
+
+The summon items to ask the mall for, a different first one by the name.
+================
+*/
+export function kindsFor( character: string ): string[] {
+	const start = [ ...character ].reduce( ( sum, letter ) => sum + letter.charCodeAt( 0 ), 0 ) % KINDS.length;
+	return [ ...KINDS.slice( start ), ...KINDS.slice( 0, start ) ];
+}
+
+/*
+================
+summonAttackPet
+
+Bring the pet out, reviving it first when it died and the bag can. The one
+use of the switch; ok false with the reason when it did not come.
+================
+*/
+export async function summonAttackPet( c: HeadlessClient ): Promise<{ ok: boolean; text: string; }> {
+	if ( attackPet( c ) ) return { ok: true, text: "The attack pet is already out." };
+	const items = attackSummoners( c );
+	if ( !items.length ) return { ok: false, text: "No attack pet. Buy one in the Item Mall (sro_mall action=pets)." };
+	if ( (c.gameplay?.progression?.level ?? 0) < PET_SUMMON_LEVEL ) {
+		return { ok: false, text: `A pet can be summoned from level ${PET_SUMMON_LEVEL}.` };
+	}
+	const at = ( slot: number ) => (c.gameplay?.inventory ?? []).find( i => i.slot === slot );
+	const dead = items.find( i => i.summon?.state === SUMMON_STATE.dead ), grass = held( c, REVIVAL )[0];
+	if ( dead && grass && !items.some( i => !summonerRefusal( i ) ) ) {
+		c.command( { kind: "item-use", slot: grass.slot, revivalSlot: dead.slot } );
+		await c.sleepUntil( () => at( dead.slot )?.summon?.state !== SUMMON_STATE.dead, REVIVE_WAIT_MS );
+	}
+	const item = attackSummoners( c ).find( i => !summonerRefusal( i ) );
+	if ( !item ) {
+		return {
+			ok: false,
+			text: "The attack pet is dead: the Stable-Keeper sells the Grass of Life that revives it."
+		};
+	}
+	const seq = c.lastEventSeq(), refused = () => c.eventsSince( seq ).some( e => e.kind === "refused" );
+	c.command( { kind: "item-use", slot: item.slot } );
+	await c.sleepUntil( () => !!attackPet( c ) || refused(), SUMMON_WAIT_MS );
+	return attackPet( c ) ?
+		{ ok: true, text: `${nameForRef( attackPet( c )!.refObjId )} is out and fights what you fight.` } :
+		{ ok: false, text: "The attack pet did not come out: the game refuses a summon for 20 s after the last hit." };
+}
+
+// The last hit given or taken: no summon for QUIET_MS after it.
+const lastFight = ( rt: Runtime ) => Math.max( rt.hitAt, rt.hunt?.lastAttackAt ?? 0 );
+
+/*
+================
+callable
+
+A pet in the bag that can be brought out here: alive, or dead with a Grass of
+Life beside it; a young one only at the field.
+================
+*/
+function callable( rt: Runtime, atField: boolean ): boolean {
+	const c = rt.client, level = c.gameplay?.progression?.level ?? 0;
+	return attackSummoners( c ).some( i =>
+		(atField || heldPetLevel( i ) >= level - YOUNG_UNDER) &&
+		(i.summon?.state === SUMMON_STATE.dead ? count( c, REVIVAL ) > 0 : !summonerRefusal( i ))
+	);
+}
+
+/*
+================
+holdForPet
+
+At the field with a pet to call and no target: true while the hunt takes no
+new one for it. Called and attacking in one breath, the summon was refused
+each time ("not while in a fight", live, 2026-12-03). Just fought, the hunt
+waits out QUIET_MS, once in PAUSE_AGAIN_MS, and goes on when struck.
+================
+*/
+export function holdForPet( rt: Runtime, now: number ): boolean {
+	const s = stateOf( rt );
+	if ( s.busy ) return true;
+	const able = !attackPet( rt.client ) && petWanted( rt ) && now >= s.summonAt && callable( rt, true );
+	if ( !able || rt.attackers().size || s.pausedAt && rt.hitAt > s.pausedAt ) {
+		s.pausedAt = 0;
+		return false;
+	}
+	if ( now - lastFight( rt ) >= QUIET_MS ) {
+		s.pausedAt = 0;
+		void readyAttackPet( rt, true, now );
+		return s.busy;
+	}
+	if ( !s.pausedAt ) {
+		if ( now < s.pauseAt ) return false;
+		s.pausedAt = now;
+		s.pauseAt = now + PAUSE_AGAIN_MS;
+		rt.client.note( "hunt", "A moment without fighting, to call the attack pet" );
+	}
+	return true;
+}
+
+/*
+================
+readyAttackPet
+
+In a quiet moment with no attack pet out: buy one when none is held and the
+silk is there, and bring it out, a young one only at the field. Quiet on
+every refusal, tried again later.
+================
+*/
+export async function readyAttackPet( rt: Runtime, atField: boolean, now = Date.now() ): Promise<void> {
+	const c = rt.client, s = stateOf( rt );
+	if (
+		s.busy || rt.petSummoning || attackPet( c ) || c.isDead() || !c.inWorld() || rt.held() || now < s.summonAt ||
+		now - lastFight( rt ) < QUIET_MS || (c.gameplay?.progression?.level ?? 0) < PET_SUMMON_LEVEL || !petWanted( rt )
+	) return;
+	const able = callable( rt, atField );
+	const buying = !attackSummoners( c ).length && rt.mallUsable() && now >= s.buyAt;
+	if ( !able && !buying ) return;
+	s.busy = true;
+	s.summonAt = now + SUMMON_RETRY_MS;
+	try {
+		if ( buying ) {
+			s.buyAt = now + BUY_RETRY_MS;
+			const m = await openMall( c );
+			if ( m.silk + m.earnedSilk < MIN_SILK ) return;
+			c.note( "task", `An attack pet to fight along: ${await buyMallItem( c, kindsFor( rt.deps.character ) )}` );
+			await c.sleepUntil( () => attackSummoners( c ).length > 0, SUMMON_WAIT_MS );
+			if ( !callable( rt, atField ) ) {
+				s.summonAt = 0;
+				return;
+			}
+		}
+		const done = await summonAttackPet( c );
+		if ( done.ok ) c.note( "hunt", `Attack pet: ${done.text}` );
+	} catch {
+		// No silk, no offer, a full bag: asked again at BUY_RETRY_MS.
+	} finally {
+		s.busy = false;
+	}
+}
+
+/*
+================
+orderAttackPet
+
+Send the pet at the hunt's target, once it is one the hunt fights.
+================
+*/
+export function orderAttackPet( rt: Runtime, h: HuntState, now: number ) {
+	const pet = attackPet( rt.client ), order = stateOf( rt ).order;
+	if ( !pet || !h.target || pet.assistTarget === h.target ) return;
+	const foe = rt.client.tracked().find( e => e.gid === h.target );
+	if ( !foe || (foe.level ?? 0) > (pet.level ?? 1) + FIGHTS_ABOVE ) return;
+	if ( order.target !== h.target ) Object.assign( order, { target: h.target, at: 0, times: 0 } );
+	if ( order.times >= ORDERS_MOST || now - order.at < ORDER_GAP_MS ) return;
+	order.at = now;
+	order.times++;
+	rt.client.command( { kind: "cos-pet-attack", gid: h.target, pet: pet.gid } );
+}
+
+/*
+================
+careForAttackPet
+
+Food when it is hungry and an HP potion when it is hurt, from the bag. Its
+death is told: the pet was gone for minutes and no one knew (play, 2026-12-03).
+================
+*/
+export function careForAttackPet( rt: Runtime, now: number ) {
+	const c = rt.client, pet = attackPet( c ), s = stateOf( rt );
+	if ( pet ) s.alive = pet.gid;
+	else if ( s.alive && attackSummoners( c ).some( i => i.summon?.state === SUMMON_STATE.dead ) ) {
+		s.alive = 0;
+		c.note(
+			"hunt",
+			`The attack pet died: ${
+				count( c, REVIVAL ) ?
+					"revived in the next quiet moment" :
+					"the next town errand buys a Grass of Life at the Stable-Keeper"
+			}`
+		);
+	}
+	if ( !pet || now - s.careAt < CARE_GAP_MS || c.gameplay?.inventoryPending ) return;
+	const most = petMaxHp( pet.refObjId );
+	const item = pet.satiety !== undefined && pet.satiety < HUNGRY ?
+		held( c, FOOD )[0] :
+		most && pet.hp * 100 < most * CARE_HP_PCT ?
+		held( c, PET_HP )[0] :
+		undefined;
+	if ( !item ) return;
+	s.careAt = now;
+	c.command( { kind: "item-use", slot: item.slot, companionGid: pet.gid } );
+}
+
+/*
+================
+petFights
+
+Whether a monster is the attack pet's own fight: the one it was ordered
+onto, or one whose cast strikes it.
+================
+*/
+export function petFights( c: HeadlessClient ): ReadonlySet<number> {
+	const pets = new Set( (c.gameplay?.cosRecords ?? []).filter( r => r.band === ATTACK_BAND ).map( r => r.gid ) );
+	const fights = new Set<number>();
+	if ( !pets.size ) return fights;
+	for ( const r of c.gameplay?.cosRecords ?? [] ) if ( r.assistTarget ) fights.add( r.assistTarget );
+	for ( const cast of c.gameplay?.casts ?? [] ) if ( pets.has( cast.target ) ) fights.add( cast.caster );
+	return fights;
+}
+
+/*
+================
+stableNeeds
+
+What a visit to the Stable-Keeper would buy now: nothing while the pet lives,
+eats and the bag holds a Grass of Life, else everything up to KEEP the gold
+share pays.
+================
+*/
+export function stableNeeds( c: HeadlessClient ): { name: string; quantity: number; }[] {
+	const summoners = attackSummoners( c ), pet = attackPet( c );
+	if ( !summoners.length ) return [];
+	const has = { revival: count( c, REVIVAL ), food: count( c, FOOD ), hp: count( c, PET_HP ) };
+	const hungry = (pet?.satiety ?? HUNGRY) < HUNGRY && !has.food;
+	if ( has.revival && !hungry ) return [];
+	let purse = Number( c.gameplay?.progression?.gold ?? 0 ) * GOLD_SHARE;
+	const needs: { name: string; quantity: number; }[] = [];
+	for (
+		const [what, name] of [
+			[ "revival", "item_cos_p_revival" ],
+			[ "food", "item_cos_p_hgp_potion_01" ],
+			[ "hp", "item_etc_cos_hp_potion_02" ]
+		] as const
+	) {
+		const quantity = Math.min( KEEP[what] - has[what], Math.floor( purse / PRICES[what] ) );
+		if ( quantity <= 0 ) continue;
+		purse -= quantity * PRICES[what];
+		needs.push( { name, quantity } );
+	}
+	return needs;
+}
+
+/*
+================
+stableVisit
+
+Part of a town errand: the Stable-Keeper for what the pet needs. Never fails
+the errand: a refusal is a note.
+================
+*/
+export async function stableVisit( rt: Runtime, timeoutMs: number ): Promise<string[]> {
+	const c = rt.client, needs = stableNeeds( c ), notes: string[] = [];
+	if ( !needs.length || !petWanted( rt ) ) return notes;
+	try {
+		await goToNpc( c, rt.deps.nav, { name: STABLE }, timeoutMs, () => rt.taskAborted );
+		await openShop( c );
+		for ( const need of needs ) {
+			const done = await buy( c, { name: need.name }, need.quantity );
+			notes.push( `Bought ${done.bought} x ${done.name} for the pet.` );
+		}
+	} catch ( error ) {
+		notes.push( `Nothing more for the pet: ${error instanceof Error ? error.message : String( error )}` );
+	} finally {
+		closeNpc( c );
+	}
+	return notes;
+}
+
+/*
+================
+attackPetLine
+
+The pet in a line, for the status and sro_pet; undefined with none.
+================
+*/
+export function attackPetLine( c: HeadlessClient ): string | undefined {
+	const pet = attackPet( c );
+	if ( pet ) {
+		const most = petMaxHp( pet.refObjId );
+		return `Attack pet: ${pet.name || nameForRef( pet.refObjId )}${
+			pet.level ? ` Lv ${pet.level}` : ""
+		}, HP ${pet.hp}${most ? `/${most}` : ""}, fed ${Math.round( (pet.satiety ?? 0) / 100 )}%${
+			pet.assistTarget ? ", fighting" : ""
+		}`;
+	}
+	const item = attackSummoners( c )[0];
+	if ( !item ) return undefined;
+	const state = item.summon?.state ?? SUMMON_STATE.never;
+	return `Attack pet: ${nameForRef( item.refObjId )}, ${
+		state === SUMMON_STATE.dead ? "dead (the Grass of Life revives it)" : "not out"
+	}`;
+}

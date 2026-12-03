@@ -18,7 +18,8 @@ import { BERSERK_FULL, type TrackedEntity } from "./client";
 import { distance, type WorldPoint } from "./geo";
 import { deadlySpecies } from "./runtime-escape";
 import { dismountSoon } from "./mount";
-import { MODE_EQUIPMENT, ownPets, pickupOn, petLoots } from "./pets";
+import { careForAttackPet, holdForPet, orderAttackPet, petFights } from "./attack-pet";
+import { ATTACK_BAND, MODE_EQUIPMENT, ownPets, pickupOn, petLoots } from "./pets";
 import { lineTo, walkTo } from "./nav";
 import { nameForCodename, nameForSkill } from "./names";
 import { GENERIC_BENCH_MS, type Refusal, refusalMeaning, REFUSALS_TO_BENCH } from "./refusals";
@@ -151,6 +152,8 @@ export function huntTick( this: Runtime, h: HuntState ) {
 	if ( this.supplyTick( h, now ) || this.reloadTick( now ) ) return;
 	this.syncQuickslots( h.plan );
 	if ( !h.target ) this.petTick();
+	orderAttackPet( this, h, now );
+	careForAttackPet( this, now );
 	if ( h.plan.stopAtLevel && level && level >= h.plan.stopAtLevel ) {
 		return this.stopHunt( `reached level ${level}` );
 	}
@@ -204,6 +207,7 @@ export function huntTick( this: Runtime, h: HuntState ) {
 	if ( !target && h.plan.loot && this.lootTick( h, all, here.point, now ) ) return;
 
 	if ( !target ) {
+		if ( !h.returnTo && holdForPet( this, now ) ) return;
 		if ( this.fireShieldTick( h, now ) ) return;
 		if ( this.buffTick( h, now ) ) return;
 		this.checkLines( all, here.point, h );
@@ -356,6 +360,8 @@ export function pickTarget(
 ): TrackedEntity | undefined {
 	const want = h.plan.targets.map( t => t.toLowerCase() ), avoid = h.plan.avoid.map( t => t.toLowerCase() );
 	const players = h.plan.avoidContested ? all.filter( e => e.kind === "player" ) : [];
+	// Wounded by the character's own pet is not another player's.
+	const petsOwn = petFights( this.client );
 	// Ranked monsters the plan does not fight: a plain monster beside one
 	// pulls it in, so such targets come last (playtest, 2026-11-27: a
 	// level-1 character died to the champion next to its target).
@@ -389,7 +395,7 @@ export function pickTarget(
 		if ( avoid.some( a => label.includes( a ) ) ) continue;
 		if ( h.plan.avoidContested ) {
 			if ( players.some( p => distance( p.pos, e.pos ) <= CONTESTED_RADIUS ) ) continue;
-			if ( e.hp !== undefined && e.maxHp && e.hp < e.maxHp ) continue;
+			if ( e.hp !== undefined && e.maxHp && e.hp < e.maxHp && !petsOwn.has( e.gid ) ) continue;
 		}
 		const crowded = shunned.some( r => distance( r.pos, e.pos ) <= SHUNNED_RANK_RADIUS );
 		// A walled target counts its walk around, or is left when the
@@ -785,17 +791,21 @@ export function checkLines( this: Runtime, all: readonly TrackedEntity[], here: 
 attackers
 
 The gids whose casts now in flight strike the character or one of its
-pets (gameplay.casts: caster, target and the results' targets).
+pets (gameplay.casts: caster, target and the results' targets). What strikes
+the attack pet is its own fight (attack-pet.ts): counted here, it would stop
+walks and turn the hunt from its target.
 ================
 */
 export function attackers( this: Runtime ): Set<number> {
 	const g = this.client.gameplay, me = this.client.localGid();
 	const pets = new Set( (g?.cosRecords ?? []).map( r => r.gid ) );
+	const fighter = (g?.cosRecords ?? []).find( r => r.band === ATTACK_BAND )?.gid;
 	const mine = ( gid: number ) => gid === me || pets.has( gid );
+	const struck = ( gid: number ) => mine( gid ) && gid !== fighter;
 	const out = new Set<number>();
 	for ( const cast of g?.casts ?? [] ) {
 		if ( !cast.caster || mine( cast.caster ) ) continue;
-		if ( mine( cast.target ) || (cast.results ?? []).some( r => mine( r.target ) ) ) out.add( cast.caster );
+		if ( struck( cast.target ) || (cast.results ?? []).some( r => struck( r.target ) ) ) out.add( cast.caster );
 	}
 	return out;
 }

@@ -14,7 +14,6 @@ and until the atlas is there.
 */
 import { distance, toWorld, type WorldPoint } from "./geo";
 import type { AtlasEntry } from "./guide";
-import { noteTrouble } from "./runtime-escape";
 import type { HuntState } from "./runtime-shared";
 import type { Runtime } from "./runtime";
 import { loadAtlas } from "./tools-guide";
@@ -27,6 +26,7 @@ const NESTS_APART = 25;
 
 // No monster at all this long after the hunt came: the field is empty.
 const EMPTY_MS = 45000;
+const EMPTY_KEPT_MS = 30 * 60000;
 
 interface Patrol {
 	readonly reach: number;
@@ -104,17 +104,24 @@ export function patrolPoints( rt: Runtime, h: HuntState ): readonly WorldPoint[]
 ================
 emptyField
 
-A field that shows nothing to fight from the hunt's start on is left at once,
-and shared as a place not to choose: the first field for level 43 on the
-atlas, sixteen nests west of Hotan, gave one kill in four minutes over two
-visits (play, 2026-12-03). True when the hunt leaves.
+A field that shows nothing to fight from the hunt's start on is left at once:
+the first field for level 43 on the atlas, sixteen nests west of Hotan, gave
+one kill in four minutes over two visits (play, 2026-12-03). It is not chosen
+again for EMPTY_KEPT_MS, by this character only: a field hunted well nine
+minutes before was empty too, killed off a moment ago. True when the hunt
+leaves.
 ================
 */
 export function emptyField( rt: Runtime, h: HuntState, now: number ): boolean {
 	if ( h.plan.stay || h.plan.targets.length || rt.task || rt.unsticking ) return false;
 	if ( !h.idleSince || now - h.idleSince < EMPTY_MS || rt.client.kills !== h.killsAtStart ) return false;
-	noteTrouble( rt, h.plan.center, "stuck" );
-	const { x, y } = h.plan.center;
+	const centre = h.plan.center, { x, y } = centre;
+	rt.stuckCentres.push( centre );
+	setTimeout( () => {
+		for ( let i = rt.stuckCentres.length - 1; i >= 0; i-- ) {
+			if ( distance( rt.stuckCentres[i]!, centre ) < 1 ) rt.stuckCentres.splice( i, 1 );
+		}
+	}, EMPTY_KEPT_MS ).unref();
 	void rt.leaveStuckArea( h, `no monster around (${x.toFixed( 0 )}, ${y.toFixed( 0 )}) in ${EMPTY_MS / 1000} s` );
 	return true;
 }

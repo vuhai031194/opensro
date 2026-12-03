@@ -1,8 +1,8 @@
 ---
 name: sro-pet
-title: Pick-up pet
-description: Get a pick-up (grab) pet and keep it looting, so the character never stops fighting to pick things up - the biggest time saver while levelling. Use at level 5 and above when no pet is out, when the pet bag is full or its time runs low, or when the player says "pet nhặt đồ", "mua pet", "pick-up pet".
-version: 0.1.0
+title: Pets: pick-up and attack
+description: Get a pick-up (grab) pet and keep it looting, so the character never stops fighting to pick things up - the biggest time saver while levelling - and know the attack pet that fights beside it. Use at level 5 and above when no pet is out, when the pet bag is full or its time runs low, or when the player says "pet nhặt đồ", "mua pet", "thú chiến đấu", "cho thú đánh cùng", "pick-up pet", "attack pet".
+version: 0.2.0
 wave: 1
 priority: P0
 stages: [T1, T2, T3, T4]
@@ -19,7 +19,7 @@ items into the pet's bag. It never hungers and monsters ignore it. It needs leve
 
 1. `sro_pet` - if a pet summon item is already in the bag, skip to Summon.
 2. `sro_mall action=pets` - the pick-up pets (rabbit, squirrel, monkey, cat, glider...) are about 88 silk
-   for 28 days; the attack pets (wolf, fox, bear...) are a different thing. Every account starts with
+   for 28 days; the attack pets (wolf, fox, bear...) are another thing (below). Every account starts with
    100,000 silk, so buying one is always right.
 3. `sro_mall action=buy offer=#<package id>`.
 
@@ -60,3 +60,21 @@ items into the pet's bag. It never hungers and monsters ignore it. It needs leve
 | time left under 1 day | buy a pet extension ("Clock of Reincarnation") in the mall, then `sro_pet action=renew` |
 | pickup OFF | `sro_pet action=pickup` |
 | pet not out | `sro_pet action=summon` (not while fighting) |
+
+## The attack pet (wolf, fox, bear, crow, penguin, kangaroo)
+
+A second pet that fights beside you; both can be out at once. The hunt does all of it by itself from level 5:
+
+- buys one in the Item Mall (99 silk, the kind differs by character) when 1,000 silk are there, and calls it at the
+  field. The game refuses a summon for 20 s after the last hit, so the hunt may stop for that long once ("A moment
+  without fighting, to call the attack pet"): that is no idling;
+- lets it follow at first: it starts at level 1 and grows on your kills, fighting or not (level 21 after a minute at
+  this shard's EXP). It is sent at your target once that is at most 3 levels over it. Grown, it has 3 to 5 times your
+  HP and takes hits for you;
+- feeds it under 40% (it loses half its strength under 30% and dies at 0; a full one lasts 8 hours) and heals it under
+  half HP, with what the bag holds. A town errand stops at the Stable-Keeper for a Grass of Life (25,000 gold, revives a
+  dead pet), food (1,000) and kits, for at most 30% of the gold.
+
+`sro_pet` and the status show it: level, HP, food, or dead. The player does not want it: `sro_pet action=dismiss
+pet=attack` puts it away for good, `sro_pet action=summon pet=attack` brings it back. Its summon item is a switch: one
+use calls the pet, a second puts it away, so never use it twice with `sro_use_item`.

@@ -64,7 +64,11 @@ export const INVENTORY_REFUSALS: Readonly<Record<number, string>> = {
 	0x5b: "the item is still cooling down",
 	0x6c: "level too low to use it",
 	0x78: "not while in a fight (a mount or pet summons only some seconds after it)",
-	0x89: "not while dead"
+	0x89: "not while dead",
+	0xa4: "the pet is dead or its time has run out (the Grass of Life from the Stable-Keeper revives a dead one)",
+	0xa5: "the pet's level is over yours",
+	0xa9: "a pet of that kind is already out",
+	0xb3: "the pet is full"
 };
 
 export type RefusalFamily = "cast" | "inventory";
