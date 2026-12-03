@@ -10,7 +10,8 @@ character still pay the full EXP (sro_facts exp.level-gap). So when normal
 monsters near the level take HARD_CASTS or more, the next fields are sought a
 little under it: a bow at level 64-68 made 1.4-1.8 million EXP a minute where
 a kill took 4 casts or more, 1.9-2.6 million where it took about 2, two to
-five levels under (play, 2026-12-03). A new weapon or LEVELS_TO_TRY more
+five levels under; 103 kills at 3.3 to 3.6 casts still paid a quarter less
+(play, 2026-12-03). A new weapon or LEVELS_TO_TRY more
 levels end it, and the fields near the level are tried again.
 
 ===========================================================================
@@ -23,7 +24,7 @@ import { type FarmSpot, spotMonsterLevel, spotRate } from "./spots";
 // field gave 2.0 to 4.8 over a dozen kills, by Berserk and by how many stood
 // around (play, 2026-12-03): a few minutes of kills say more.
 const SAMPLE = 36;
-const HARD_CASTS = 4;
+const HARD_CASTS = 3.2;
 // A kill counts when its monster is this near the level or above.
 const NEAR_LEVEL = 2;
 const LEVELS_TO_TRY = 5;

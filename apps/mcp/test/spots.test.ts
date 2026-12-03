@@ -93,12 +93,25 @@ test("Spots rank by EXP a minute; a death costs ten minutes; low monsters drop a
 	assert.equal( spotRate( strong ), 900 );
 	assert.equal( spotRate( deadly ), 700 );
 	assert.deepEqual( spotsFor( [ many, deadly, young, old, strong ], 18 ), [ strong, deadly, many ] );
-	// At 19 the Lv 16 monsters are three below: that spot is left.
-	assert.deepEqual( spotsFor( [ many, strong ], 19 ), [ strong ] );
+	// Play, 2026-12-03: the best field left the list at three levels under. It stays to five.
+	assert.deepEqual( spotsFor( [ many, strong ], 21 ), [ strong, many ] );
+	assert.deepEqual( spotsFor( [ many, strong ], 22 ), [ strong ] );
 	assert.equal(
 		spotText( strong ),
 		"(500, 0) radius 60: 900 EXP/min, 3.0 kills/min, monsters Lv 19 over the last 10 min at level 18"
 	);
+});
+
+test("A spot measured with a premium ticket is not compared with one without", () => {
+	const there = { ...SAMPLE, x: 900, y: 0, level: 60, minutes: 10, kills: 100, exp: 40_000, premium: true };
+	let spots = recordSpot( [], there, AT );
+	const q = { level: 60, now: Date.parse( AT ), here: { x: 0, y: 0 }, rate: 2000, avoid: [] };
+	assert.equal( knownBetter( spots, q ), undefined, "doubled by the ticket" );
+	assert.equal( knownBetter( spots, { ...q, premium: true } )?.x, 900 );
+	// Hunted again without it, its rate starts again.
+	spots = recordSpot( spots, { ...there, minutes: 5, exp: 15_000, premium: false }, AT );
+	assert.equal( spotRate( spots[0]! ), 3000 );
+	assert.equal( knownBetter( spots, q )?.x, 900 );
 });
 
 test("A spot not farmed for two hours is no longer offered", () => {

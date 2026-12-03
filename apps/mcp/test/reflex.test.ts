@@ -20,6 +20,7 @@ import { fromWorld } from "../src/geo";
 import { type HuntPlan } from "../src/runtime";
 import { TICK_MS, PLAN, scriptedCharacter } from "./reflex-fixture";
 import { leaveDeadGround } from "../src/runtime-field";
+import { newWay } from "../src/runtime-walk";
 
 test("A death while hunting revives in town and goes back to the hunt", () => {
 	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
@@ -499,7 +500,8 @@ test("Hit on the way to a hunt, the character fights back, then walks on", () =>
 	assert.match( runtime.task?.name ?? "", /walk to the hunting area/ );
 });
 
-test("Struck three times about one spot on the way, the hunt leaves that way for another area", async () => {
+test("Struck three times about one spot on the way, the hunt leaves that way for another area", async t => {
+	t.mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
 	// Playtest, 2026-11-30: six fights in two minutes at one ferry dock, then a death there.
 	const { client, runtime, notes } = scriptedCharacter();
 	(client.gameplay as Record<string, unknown>).progression = { level: 39 };
@@ -517,10 +519,20 @@ test("Struck three times about one spot on the way, the hunt leaves that way for
 	for ( let i = 0; i < 3; i++ ) inner.startDefence( far );
 	assert.ok( !notes.some( n => /monsters hold the way/.test( n.words ) ), "11 levels under at full HP: no pack" );
 	attacker = 35;
-	inner.startDefence( far );
-	inner.startDefence( far );
+	const fight = ( apartMs: number ) => {
+		t.mock.timers.tick( apartMs );
+		inner.startDefence( far );
+	};
+	// Play, 2026-12-03: struck again within seconds, one fight read as three.
+	for ( const apart of [ 0, 2000, 2000, 2000 ] ) fight( apart );
+	fight( 9000 );
 	assert.ok( !notes.some( n => /monsters hold the way/.test( n.words ) ), "two fights are no pack yet" );
-	inner.startDefence( far );
+	// A hunt ordered anew counts its own way only.
+	newWay( runtime );
+	fight( 9000 );
+	fight( 9000 );
+	assert.ok( !notes.some( n => /monsters hold the way/.test( n.words ) ), "the order began the count again" );
+	fight( 9000 );
 	assert.ok( notes.some( n => /Attacked 3 times around \(6540, 1510\) .*monsters hold the way/.test( n.words ) ) );
 	assert.equal( runtime.task?.name, "away from monsters on the way" );
 	// Packs roam: the spot only makes the fields by it risky (areaCaution).

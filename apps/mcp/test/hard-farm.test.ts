@@ -15,7 +15,9 @@ import type { AtlasEntry } from "../src/guide";
 import { EASY_WINDOW, hardPays, judgeHard, newHardFarm, tooHard } from "../src/hard-farm";
 import type { KillHits } from "../src/int-farm";
 import { areaOutgrown } from "../src/outgrown";
+import { easierWindow, paidMore } from "../src/runtime-farm";
 import type { FarmSpot } from "../src/spots";
+import { scriptedCharacter } from "./reflex-fixture";
 
 const BOW = "ITEM_CH_BOW_08_A", BETTER_BOW = "ITEM_CH_BOW_09_A";
 const REGION = 25000;
@@ -102,4 +104,36 @@ test("The search for an easier field finds the one under the level, and never on
 	assert.equal( await betterArea( [ hard ], { ...q, window }, walks ), undefined );
 	// Choosing for another reason (a thin field), a hard one is better than none.
 	assert.equal( (await betterArea( [ hard ], { ...q, window: EASY_WINDOW }, walks ))!.area.maxLevel, 69 );
+});
+
+test("A field too dear in potions is left for monsters clearly weaker, not for its like", async () => {
+	// Play, 2026-12-03: from level 70 at 11 HP potions a minute "to an easier area" of level 68-70.
+	assert.deepEqual( easierWindow( 69, 70 ), { below: 5, above: -1, sweet: -1, capped: true } );
+	assert.deepEqual( easierWindow( 69, 66.5 ), { below: 9, above: -5, sweet: -5, capped: true } );
+	assert.equal( easierWindow( 69, 75 ).above, 0, "never above the character" );
+	const found = await betterArea( [ nest( 1, 70, 3000 ), nest( 2, 66, 8000 ) ], {
+		level: 69,
+		origin: AT( 0 ),
+		current: AT( -2950 ),
+		supply: [],
+		window: easierWindow( 69, 70 )
+	}, { length: async () => 300 } );
+	assert.equal( found!.area.maxLevel, 66 );
+});
+
+test("A field of its own that paid a quarter more is found again, with monsters three levels under too", () => {
+	const { runtime } = scriptedCharacter();
+	const best = { ...spot( 65.7, 2_300_000 ), x: 1000, seenAt: new Date().toISOString() };
+	const here = { x: 0, y: 0 };
+	runtime.spots = [ best ];
+	// On foot it is gone back to from 900 units, not from 1,000.
+	assert.equal( paidMore( runtime, here, 69, 1_550_000 ), undefined );
+	const near = runtime.spots[0] = { ...best, x: 800 };
+	assert.equal( paidMore( runtime, here, 69, 1_550_000 ), near );
+	assert.equal( paidMore( runtime, here, 69, 2_000_000 ), undefined, "not a quarter more" );
+	assert.equal( paidMore( runtime, here, 69, undefined ), undefined, "here not measured yet" );
+	assert.equal( paidMore( runtime, here, 72, 1_550_000 ), undefined, "its monsters six levels under by now" );
+	assert.equal( paidMore( runtime, here, 69, 1_550_000, 65 ), undefined, "asked for weaker monsters" );
+	runtime.stuckCentres.push( { x: 800, y: 0, dungeon: false } );
+	assert.equal( paidMore( runtime, here, 69, 1_550_000 ), undefined, "a place it could not stay at" );
 });

@@ -61,6 +61,9 @@ const chases = new WeakMap<Runtime, Map<number, { first: number; last: number; }
 const PACK_DEFENCES = 3;
 const PACK_WINDOW_MS = 150000;
 const PACK_SPAN = 100;
+// Struck again this soon after one counted is the same fight: three "fights"
+// in four seconds sent a hunt elsewhere (play, 2026-12-03).
+const PACK_APART_MS = 8000;
 // A fight on the way counts toward a pack only when it costs: HP under
 // PACK_HURT_PCT, or an attacker ranked or at most WALL_UNDER levels under
 // the character. Level 27-30 monsters "held the way" of a level-39 blade
@@ -893,6 +896,13 @@ function strikingNow( rt: Runtime, here: WorldPoint, now: number ): Set<number> 
 	);
 }
 
+// A hunt somebody orders begins its way anew: the fights before it, on another
+// way, counted against it and dropped the order (play, 2026-12-03).
+export function newWay( rt: Runtime ) {
+	defencesOf.delete( rt );
+	fieldFights.delete( rt );
+}
+
 function packOnTheWay( rt: Runtime, plan: HuntPlan, here: WorldPoint ): boolean {
 	const now = Date.now(), level = rt.client.gameplay?.progression?.level ?? 0;
 	const striking = strikingNow( rt, here, now );
@@ -904,6 +914,7 @@ function packOnTheWay( rt: Runtime, plan: HuntPlan, here: WorldPoint ): boolean 
 	const near = (defencesOf.get( rt ) ?? []).filter( d =>
 		now - d.at < PACK_WINDOW_MS && distance( d.where, here ) <= PACK_SPAN
 	);
+	if ( near.length && now - near.at( -1 )!.at < PACK_APART_MS ) return false;
 	near.push( { at: now, where: here } );
 	defencesOf.set( rt, near );
 	if ( near.length < PACK_DEFENCES || plan.stay || plan.targets.length || inTown( rt.client ) ) return false;

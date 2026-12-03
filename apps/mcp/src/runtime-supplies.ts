@@ -367,7 +367,7 @@ export function supplyTick( this: Runtime, h: HuntState, now: number ): boolean 
 		const moves = !h.plan.stay && !h.plan.targets.length;
 		if ( moves ) {
 			this.scares.push( now );
-			void this.leaveStuckArea( h, `this area costs about ${Math.round( burn )} HP potions a minute` );
+			void this.leaveStuckArea( h, `this area costs about ${Math.round( burn )} HP potions a minute`, true );
 		}
 		this.client.note(
 			"hunt",

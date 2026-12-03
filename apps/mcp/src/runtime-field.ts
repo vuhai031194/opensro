@@ -18,7 +18,7 @@ import { holdsReturnScroll, inTown, placePoints, recallToTown, walkOrigin } from
 import { areaLevel, betterArea, soon, speciesAround } from "./areas";
 import type { HeadlessClient } from "./client";
 import { areaOutgrown, outgrownWalk, stillPays } from "./outgrown";
-import { judgeFarm } from "./runtime-farm";
+import { backTo, easierWindow, judgeFarm, paidMore, premiumOn } from "./runtime-farm";
 import { rideItem, RIDING } from "./mount";
 import { emptyField, patrolPoints } from "./patrol";
 import { noteKept } from "./runtime-stay";
@@ -464,6 +464,15 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		const low = thin || mean === undefined || !int ?
 			undefined :
 			lowPay( measuredRate( this, h.plan.center ), experienceToLevel( level ) );
+		const more = thin || low || fast ?
+			undefined :
+			paidMore( this, h.plan.center, level, measuredRate( this, h.plan.center ) );
+		const questsHold = async () =>
+			!!this.deps.quests && !fast && autoQuests( this.deps.store, this.deps.character ) &&
+			await this.questDuty.holds( this.deps.quests, h.plan.center );
+		if ( more && !await questsHold() && this.hunt === h && !this.task && !this.held() ) {
+			return backTo( this, h, more, "This field pays less" );
+		}
 		if ( !thin && !low && (mean === undefined || !areaOutgrown( level, mean, window )) ) return;
 		// An area above a capped ceiling is left however well it pays.
 		const tooHigh = !!window.capped && mean !== undefined && mean > level + window.above;
@@ -485,10 +494,7 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 			noteKept( this, h, level - mean, measuredRate( this, h.plan.center ) ?? 0 );
 			return;
 		}
-		if (
-			this.deps.quests && !fast && autoQuests( this.deps.store, this.deps.character ) &&
-			await this.questDuty.holds( this.deps.quests, h.plan.center )
-		) {
+		if ( await questsHold() ) {
 			// Told it was looking for another area, the model heard nothing
 			// more (playtest, 2026-11-29).
 			if ( thin ) this.client.note( "hunt", `${thin}: a running quest's monsters keep the hunt here` );
@@ -567,18 +573,11 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 				now: Date.now(),
 				here: h.plan.center,
 				rate,
-				avoid: this.areaCaution().avoid
+				avoid: this.areaCaution().avoid,
+				premium: premiumOn( this )
 			} ) :
 			undefined;
-		if ( known ) {
-			this.client.note( "hunt", `${why}: back to a spot of yours that paid more, ${spotText( known )}` );
-			this.startHunt( {
-				...workingPlan( h ),
-				center: { x: known.x, y: known.y, dungeon: false },
-				radius: known.radius
-			} );
-			return;
-		}
+		if ( known ) return backTo( this, h, known, why );
 		if ( !found ) {
 			this.client.note(
 				"hunt",
@@ -649,7 +648,8 @@ export function spotTick( this: Runtime, h: HuntState, now: number, deaths = 0 )
 		deaths,
 		exp: to.exp - from.exp,
 		levelSum: to.levelSum - from.levelSum,
-		levelKills: to.levelKills - from.levelKills
+		levelKills: to.levelKills - from.levelKills,
+		premium: premiumOn( this )
 	}, new Date( now ).toISOString() );
 	this.save();
 }
@@ -919,7 +919,9 @@ model (playtest, 2026-11-30).
 // why: the area is left for that (a costly one), at once and far, never
 // nearby first: a nearby move kept a hybrid in an area costing 9 potions a
 // minute, where it died 5 s later (playtest, 2026-12-01).
-export async function leaveStuckArea( this: Runtime, h: HuntState, why?: string ): Promise<void> {
+// costly: to a field of its own that paid more or to clearly weaker monsters,
+// before any other.
+export async function leaveStuckArea( this: Runtime, h: HuntState, why?: string, costly = false ): Promise<void> {
 	const centre = h.plan.center;
 	const stuck = why ?? `the patrol around (${centre.x.toFixed( 0 )}, ${centre.y.toFixed( 0 )}) keeps getting stuck`;
 	const stop = () =>
@@ -939,14 +941,24 @@ export async function leaveStuckArea( this: Runtime, h: HuntState, why?: string 
 	try {
 		const atlas = await loadAtlas( this.client );
 		const origin = walkOrigin( this.client, this.home );
-		const found = origin && await betterArea( atlas, {
+		const mean = costly ? areaLevel( atlas, centre, h.reach ) : undefined;
+		const more = mean === undefined ?
+			undefined :
+			paidMore( this, centre, level, measuredRate( this, centre ), mean - 1 );
+		if ( more ) return backTo( this, h, more, stuck[0].toUpperCase() + stuck.slice( 1 ) );
+		const query = {
 			level,
-			origin,
 			current: centre,
 			supply: placePoints( "Herbalist" ),
 			...this.areaCaution(),
 			window: this.farmWindowNow( level )
-		}, this.journeys.lengthFor( () => traveller( this.client ) ) );
+		};
+		const walks = this.journeys.lengthFor( () => traveller( this.client ) );
+		const found = origin &&
+			((mean === undefined ?
+				undefined :
+				await betterArea( atlas, { ...query, origin, window: easierWindow( level, mean ) }, walks )) ??
+				await betterArea( atlas, { ...query, origin }, walks ));
 		// The search takes a while: the hunt it was for may be gone.
 		if ( this.hunt !== h || this.task || this.held() ) return;
 		if ( !found ) return this.shiftCentre( h, `${stuck} and no other area is found` );

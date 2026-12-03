@@ -13,8 +13,8 @@ model and the owner. Kept in the character's playbook (store.ts).
 
 A spot is ranked by EXP a minute, not kills: kills ranked a level 18 on
 level 10-14 tigers, ~1% of a level a minute, for two hours (playtest,
-2026-11-27). Its monsters SPOT_MONSTERS_BELOW or more levels under the
-character drop it (the guide's own window is level-2..+2, guide.ts). A
+2026-11-27). Its monsters SPOT_UNDER_MOST or more levels under the
+character drop it. A
 spot remembers about SPOT_WINDOW_MINUTES, the newest weighing most: an
 area thinned by other hunters showed "6.2 kills/min" from an hour before
 while it gave 1.7.
@@ -38,6 +38,9 @@ export interface FarmSpot {
 	// The killed monsters' levels added up, over levelKills kills.
 	readonly levelSum?: number;
 	readonly levelKills?: number;
+	// Measured with a premium ticket running: it doubles the EXP, so rates with
+	// and without one are not compared (knownBetter).
+	readonly premium?: boolean;
 	readonly seenAt: string;
 }
 
@@ -52,6 +55,7 @@ export interface SpotSample {
 	readonly exp: number;
 	readonly levelSum: number;
 	readonly levelKills: number;
+	readonly premium?: boolean;
 }
 
 // Hunts whose centres lie this close are one spot.
@@ -73,9 +77,14 @@ const KNOWN_BETTER = 1.25;
 // under, and its best spots were 5-8 under at level 57 (sro-62, 2026-12-01).
 const KNOWN_LEVELS_BELOW = 8;
 const KNOWN_AWAY = 150;
-// Monsters this many levels or more under the character: the spot is
-// left (guide.ts DEFAULT_BELOW is 2).
+// Monsters this many levels or more under the character: the area is too
+// weak for one levelling fast (guide.ts DEFAULT_BELOW is 2).
 export const SPOT_MONSTERS_BELOW = 3;
+// Monsters this many levels or more under the character pay less than the spot
+// measured (0.4 of the EXP a kill at 7 under, sro_facts exp.level-gap): it is
+// not offered. At three under, the best field of a level-69 bow, 2.3 million EXP
+// a minute, left its list as it levelled, for one of 1.5 (play, 2026-12-03).
+export const SPOT_UNDER_MOST = 6;
 // A spot remembers about this many minutes: each new sample shrinks the
 // older ones' share to fit (an older quarter hour weighs about a third).
 export const SPOT_WINDOW_MINUTES = 15;
@@ -88,14 +97,14 @@ recordSpot
 
 Add a sample to the spot it falls in (or a new one), newest first. The
 spot's older totals are scaled down so that, with the sample, they cover
-at most SPOT_WINDOW_MINUTES. A spot saved before EXP was counted starts
-again.
+at most SPOT_WINDOW_MINUTES. A spot saved before EXP was counted, or
+measured with a premium ticket where none runs now, starts again.
 ================
 */
 export function recordSpot( spots: readonly FarmSpot[], s: SpotSample, seenAt: string ): FarmSpot[] {
 	const i = spots.findIndex( p => Math.hypot( p.x - s.x, p.y - s.y ) <= SPOT_MERGE );
 	const found = i >= 0 ? spots[i] : undefined;
-	const old = found?.exp !== undefined ? found : undefined;
+	const old = found?.exp !== undefined && !!found.premium === !!s.premium ? found : undefined;
 	const keep = old && old.minutes > 0 ?
 		Math.min( 1, Math.max( 0, SPOT_WINDOW_MINUTES - s.minutes ) / old.minutes ) :
 		0;
@@ -111,6 +120,7 @@ export function recordSpot( spots: readonly FarmSpot[], s: SpotSample, seenAt: s
 		exp: Math.round( (old?.exp ?? 0) * keep + s.exp ),
 		levelSum: sum( old?.levelSum, s.levelSum ),
 		levelKills: sum( old?.levelKills, s.levelKills ),
+		...(s.premium ? { premium: true } : {}),
 		seenAt
 	};
 	return [ spot, ...spots.filter( ( _, j ) => j !== i ) ].slice( 0, SPOTS_KEPT );
@@ -165,7 +175,7 @@ export function spotMonsterLevel( spot: FarmSpot ): number | undefined {
 spotsFor
 
 The spots proven for a level (SPOT_MIN_MINUTES or more with EXP counted,
-within SPOT_LEVEL_BAND, monsters fewer than SPOT_MONSTERS_BELOW levels
+within SPOT_LEVEL_BAND, monsters fewer than SPOT_UNDER_MOST levels
 under it), best EXP a minute first.
 ================
 */
@@ -174,7 +184,7 @@ export function spotsFor( spots: readonly FarmSpot[], level: number, now?: numbe
 		if ( now !== undefined && Date.parse( p.seenAt ) < now - SPOT_FRESH_MS ) return false;
 		const monsters = spotMonsterLevel( p );
 		return p.exp !== undefined && p.minutes >= SPOT_MIN_MINUTES && Math.abs( p.level - level ) <= SPOT_LEVEL_BAND &&
-			(monsters === undefined || level - monsters < SPOT_MONSTERS_BELOW);
+			(monsters === undefined || level - monsters < SPOT_UNDER_MOST);
 	} ).sort( ( a, b ) => spotRate( b ) - spotRate( a ) );
 }
 
@@ -198,6 +208,7 @@ export function knownBetter(
 		readonly here: { readonly x: number; readonly y: number; };
 		readonly rate: number;
 		readonly avoid: readonly { readonly x: number; readonly y: number; }[];
+		readonly premium?: boolean;
 	}
 ): FarmSpot | undefined {
 	const away = ( p: FarmSpot, o: { readonly x: number; readonly y: number; } ) =>
@@ -205,7 +216,8 @@ export function knownBetter(
 	// Its measured pay says what its monsters' levels would guess
 	// (spotsFor leaves out the ones far under the character).
 	return spots.filter( p =>
-		p.exp !== undefined && p.minutes >= SPOT_MIN_MINUTES && p.level >= q.level - KNOWN_LEVELS_BELOW &&
+		p.exp !== undefined && p.minutes >= SPOT_MIN_MINUTES && !!p.premium === !!q.premium &&
+		p.level >= q.level - KNOWN_LEVELS_BELOW &&
 		p.level <= q.level + SPOT_LEVEL_BAND &&
 		Date.parse( p.seenAt ) >= q.now - SPOT_FRESH_MS && spotRate( p ) >= q.rate * KNOWN_BETTER &&
 		away( p, q.here ) && q.avoid.every( o => away( p, o ) )

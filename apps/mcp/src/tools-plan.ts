@@ -22,6 +22,7 @@ import { distance, type WorldPoint } from "./geo";
 import { zoneName } from "./names";
 import { noticeMark } from "./notices";
 import { deathsAround, sharedTrouble } from "./runtime-escape";
+import { newWay } from "./runtime-walk";
 import { within } from "./areas";
 import { loadAtlas } from "./tools-guide";
 import { traveller } from "./travel";
@@ -223,6 +224,7 @@ export function registerPlanTools( ctx: Ctx ) {
 				}
 				if ( !rt.lastPlan ) return fail( "There is no saved hunt plan yet." );
 				const saved = await resumedPlan( c, rt.lastPlan, c.gameplay?.progression?.level ?? 1 );
+				newWay( rt );
 				rt.startHunt( saved.plan );
 				return ok(
 					`Resumed the last hunt around ${fmtPoint( saved.plan.center )}, radius ${saved.plan.radius}.${
@@ -281,6 +283,7 @@ export function registerPlanTools( ctx: Ctx ) {
 				avoidContested: a.avoid_contested,
 				stay: a.stay
 			};
+			newWay( rt );
 			rt.startHunt( plan );
 			// A full-INT build's ceiling is the runtime's (int-farm.ts): "up to 3
 			// above" was read as the rule (playtest, 2026-11-30).
