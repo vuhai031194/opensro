@@ -14,7 +14,7 @@ import type { InventoryItem } from "@/engine/contracts/gameplay";
 import { openness } from "../src/areas";
 import { degreeForLevel, farmWindow, PLAIN_WINDOW, SUN_WINDOW, sunReady, WARY_WINDOW } from "../src/farm";
 import type { HuntArea } from "../src/guide";
-import { areaOutgrown } from "../src/runtime-field";
+import { areaOutgrown } from "../src/outgrown";
 
 const PARTS = [ "HA", "SA", "BA", "LA", "AA", "FA" ];
 const set = ( degree: string, weapon = `ITEM_CH_BOW_${degree}_C_RARE` ) =>

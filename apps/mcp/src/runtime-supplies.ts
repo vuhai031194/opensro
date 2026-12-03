@@ -148,7 +148,7 @@ const SPEED_SCROLLS = [ "ITEM_MALL_MOVE_SPEED_UP_100", "ITEM_MALL_MOVE_SPEED_UP_
 const SPEED_SCROLL_WAIT_MS = 5000;
 const SPEED_SCROLL_MS = 60 * 60000;
 const SPEED_SCROLL_RETRY_MS = 60 * 60000;
-// The learned speed skill is cast again at most this often (keepSpeed):
+// The learned speed skill (speedSkill) is cast again at most this often (keepSpeed):
 // its cast lands within this, or the server's refusal benches it.
 const SPEED_RECAST_MS = 5000;
 // Without the skill a speed item is kept on all the time (speedTick),
@@ -574,10 +574,10 @@ export function mallUsable( this: Runtime ): boolean {
 ================
 speedUp
 
-Before a walk: cast the learned speed skill (keepSpeed), at any
-length. Without one, before a long walk: a speed item (useSpeedItem).
-A character with the skill never spends silk on a scroll (owner,
-2026-11-27: 20 silk an hour is dear).
+Before a long walk: a speed item (useSpeedItem); with none to be had, the
+learned speed skill (keepSpeed), at any length. The scroll comes first:
++100% for 20 silk an hour against Grass Walk's 20% at Lightning 12 and 47%
+at 39 (owner, 2026-12-03, in place of his 2026-11-27 rule).
 ================
 */
 export async function speedUp( this: Runtime, goal: { x: number; y: number; } ) {
@@ -596,12 +596,12 @@ export async function speedUp( this: Runtime, goal: { x: number; y: number; } ) 
 ================
 speedTick
 
-No learned speed skill: a speed effect is kept on all the time,
+With a speed item to be had, its effect is kept on all the time,
 hunting included (owner, 2026-11-27: "Người chơi đang ko dùng cuộn speed
 trong khi có silk và có cuộn speed để dùng"), looked at every
 SPEED_ITEM_CHECK_MS between fights and on an errand's walk
-(useSpeedItem). Not while the player holds the controls. With the
-skill, keepSpeed and the buffs keep it instead.
+(useSpeedItem). Not while the player holds the controls. Without one,
+keepSpeed and the buffs keep the skill's instead.
 ================
 */
 export function speedTick( this: Runtime, now: number ) {
@@ -633,12 +633,18 @@ export async function useSpeedItem( this: Runtime, why: string ) {
 	}
 }
 
+const heldSpeedItem = ( rt: Runtime ) =>
+	(rt.client.gameplay?.inventory ?? []).find( i =>
+		i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && SPEED_POTION.test( i.codename ?? "" )
+	);
+
+// A speed item is in the bag, or the mall may still be asked for one.
+const speedItemToHave = ( rt: Runtime, now: number ) =>
+	!!heldSpeedItem( rt ) || rt.mallUsable() && now >= rt.speedScrollRefusedUntil;
+
 export async function speedItemNow( this: Runtime, why: string ) {
 	const c = this.client, now = Date.now();
-	const held = () =>
-		(c.gameplay?.inventory ?? []).find( i =>
-			i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && SPEED_POTION.test( i.codename ?? "" )
-		);
+	const held = () => heldSpeedItem( this );
 	// None held: a speed scroll from the mall, when it sells them
 	// (SRO_MALL_EXTRA_GOODS, owner 2026-11-27); a mall without them
 	// is not asked again for SPEED_SCROLL_RETRY_MS.
@@ -685,12 +691,12 @@ The speed buff the character has learned and casts on itself: the
 catalogue's speedBuff rows (hste/hst2) among the learned skills, such
 as the Lightning force's Ghost Walk lines for a Chinese character (the
 dash lines carry no speed). The highest level learned; undefined with
-none.
+none, and while a speed item is to be had, which is faster (speedUp).
 ================
 */
 export function speedSkill( this: Runtime ): number | undefined {
 	const g = this.client.gameplay;
-	if ( !g?.skillCatalog ) return undefined;
+	if ( !g?.skillCatalog || speedItemToHave( this, Date.now() ) ) return undefined;
 	const learned = new Set( g.skills ?? [] );
 	let best: { id: number; level: number; } | undefined;
 	for ( const s of g.skillCatalog ) {

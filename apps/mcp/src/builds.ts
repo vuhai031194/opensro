@@ -30,6 +30,8 @@ export interface BuildDef {
 	// Masteries in priority order: the first is raised first and furthest.
 	readonly masteries: readonly number[];
 	readonly stats: StatStyle;
+	// A hybrid's STR : INT points.
+	readonly ratio?: StatRatio;
 	readonly weapon: string;
 	readonly notes: string;
 }
@@ -87,6 +89,26 @@ export const BUILDS: readonly BuildDef[] = [
 		weapon: "bow (buy arrows with the potions)",
 		notes:
 			"The community's full STR bow: Fire imbue and physical damage buff on every arrow, Cold defence and Snow Shield for when monsters reach you."
+	},
+	{
+		// Why Lightning beside Fire (owner, 2026-12-03: "Lightning chỉ nâng lên
+		// 12 để lấy chân chạy thôi thì chưa phải hướng build đúng"): an arrow
+		// carries the imbue's magical hit at the skill's own percent
+		// (action/skillimbue.go), 55-60% of an INT-leaning archer's damage.
+		// Fire has the strongest imbue and Flame Body, Lightning's Piercing
+		// Force raises that magical part by 10% at 28 and 15% at 48: together
+		// 6-8% over Fire + Cold by the server's formula, with evasion and the
+		// dash. The bow guides of the 100 cap build the same way (Pacheon 100,
+		// Fire 100, Lightning 80, Cold 20). The total of 300 leaves Cold 30.
+		key: "pacheon-hybrid",
+		name: "Pacheon + Fire + Lightning, Cold to 30 (ranged, STR:INT 1:2)",
+		role: "ranged",
+		masteries: [ MASTERY.pacheon, MASTERY.fire, MASTERY.lightning, MASTERY.cold ],
+		stats: "hybrid",
+		ratio: [ 1, 2 ],
+		weapon: "bow with high magical attack (buy arrows with the potions)",
+		notes:
+			"Fire imbue on every arrow, Flame Body; Piercing Force for the imbue's magical damage, Concentration for evasion, Ghost Walk to get away, Thunderbolts on crowds from 30; Cold's guard, passive, Frost Nova and first Snow Shield. Light armour."
 	},
 	{
 		key: "force",
@@ -306,25 +328,6 @@ export function buildWeapons( build: SavedBuild ): readonly number[] | undefined
 
 /*
 ================
-speedLine
-
-The one off-build row a Chinese build without Lightning still takes
-(owner, 2026-11-27: speed scrolls are dear, so every Chinese character
-raises Lightning for its running buff): the first Lightning speed row,
-Gyeonggong A at Lightning 12.
-================
-*/
-export function speedLine( build: SavedBuild, row: SkillRowView ): boolean {
-	if ( !row.speedBuff || row.level !== 1 || !row.trainable ) return false;
-	if ( build.masteries.includes( MASTERY.lightning ) ) return false;
-	if ( !build.masteries.length || !build.masteries.every( id => CHINESE_MASTERIES.has( id ) ) ) return false;
-	const needs = row.masteries.filter( m => m.ID );
-	return needs.length > 0 &&
-		needs.every( m => m.ID === MASTERY.lightning && m.Level <= SPEED_LIGHTNING_LEVEL );
-}
-
-/*
-================
 dashLine
 ================
 */
@@ -351,14 +354,19 @@ function takesDash( build: SavedBuild ): boolean {
 ================
 masteryLimit
 
-The highest level a mastery of the build may ever reach. The dash's
-Lightning comes out of the total of 300: the build's last mastery stops
-short of the level cap so the others reach it (owner, 2026-11-29: Cold 88).
+The highest level a mastery of the build may ever reach: with a fourth one,
+or the dash's Lightning, the build's last mastery stops short of the level
+cap so the others reach it within the total of 300 (owner, 2026-11-29: Cold
+88; a fourth gets 30).
 ================
 */
 export function masteryLimit( build: SavedBuild, id: number ): number {
-	if ( !takesDash( build ) || id !== build.masteries.at( -1 ) ) return Number.MAX_SAFE_INTEGER;
-	return MASTERY_TOTAL_CAP - DASH_LIGHTNING_LEVEL - SHARD_LEVEL_CAP * (build.masteries.length - 1);
+	const dash = takesDash( build ) ? DASH_LIGHTNING_LEVEL : 0;
+	const others = SHARD_LEVEL_CAP * (build.masteries.length - 1);
+	if ( id !== build.masteries.at( -1 ) || others + SHARD_LEVEL_CAP + dash <= MASTERY_TOTAL_CAP ) {
+		return Number.MAX_SAFE_INTEGER;
+	}
+	return Math.max( 0, MASTERY_TOTAL_CAP - dash - others );
 }
 
 /*
@@ -368,9 +376,8 @@ buildRowFilter
 The rows of the build worth SP: trainable rows of the build's masteries,
 but not a second element's imbue and not an older generation of a line a
 newer generation has replaced, and not a row that needs a shield when the
-build's weapons are all two-handed; plus the off-build rows a Chinese build
-takes (speedLine, dashLine, and the speed line's levels the dash's Lightning
-opens). `levels` is read live, so a raise the plan makes counts at once.
+build's weapons are all two-handed; plus the off-build rows a full-INT build
+takes (dashLine, and the speed levels the dash's Lightning opens). `levels` is read live, so a raise the plan makes counts at once.
 ================
 */
 export function buildRowFilter(
@@ -407,7 +414,7 @@ export function buildRowFilter(
 		!!row.speedBuff && takesDash( build ) && row.trainable && row.masteries.some( m => m.ID ) &&
 		row.masteries.every( m => !m.ID || m.ID === MASTERY.lightning && m.Level <= DASH_LIGHTNING_LEVEL );
 	return row =>
-		speedLine( build, row ) || dashLine( build, row ) || dashSpeed( row ) ||
+		dashLine( build, row ) || dashSpeed( row ) ||
 		row.trainable && row.masteries.length > 0 && row.masteries.every( m => !m.ID || buildSet.has( m.ID ) ) &&
 			!spareImbue( row ) && !superseded( row ) && (shields || !needsShield( row ));
 }
@@ -571,17 +578,14 @@ export function planBuild(
 		learn( row );
 	};
 
-	// The speed line (speedLine) and the dash (dashLine) before any upgrade:
-	// Lightning to the row and the row, paid above the reserve, or its price
-	// kept back with the reserve so upgrades do not eat it (owner, 2026-11-27:
-	// a level-19 archer ran without speed while every SP went to upgrades, and
-	// scrolls cost silk).
-	for ( const wanted of [ speedLine, dashLine ] ) {
-		const row = learnable.find( r => wanted( build, r ) && !learned.has( r.id ) );
-		const open = row && opening( row );
-		if ( !row || !open ) continue;
-		const total = open.cost + row.spCost;
-		if ( total <= sp - reserve ) openAndLearn( open, row );
+	// The dash (dashLine) before any upgrade: Lightning to the row and the row,
+	// paid above the reserve, or its price kept back with the reserve so
+	// upgrades do not eat it.
+	const dash = learnable.find( r => dashLine( build, r ) && !learned.has( r.id ) );
+	const openDash = dash && opening( dash );
+	if ( dash && openDash ) {
+		const total = openDash.cost + dash.spCost;
+		if ( total <= sp - reserve ) openAndLearn( openDash, dash );
 		else reserve += total;
 	}
 
@@ -739,8 +743,7 @@ const GAP_RATE_MIN = 0.1;
 const GAP_RATE_MAX = 1.9;
 // The Chinese mastery total (progression.TotalMasteryCapChina).
 const MASTERY_TOTAL_CAP = 300;
-// The Chinese masteries: a build of these alone can raise Lightning for
-// its speed line (speedLine).
+// The Chinese masteries: a full-INT build of these alone takes the dash.
 const CHINESE_MASTERIES: ReadonlySet<number> = new Set( [
 	MASTERY.bicheon,
 	MASTERY.heuksal,
@@ -750,11 +753,6 @@ const CHINESE_MASTERIES: ReadonlySet<number> = new Set( [
 	MASTERY.fire,
 	MASTERY.force
 ] );
-// The first Lightning speed row is the Gyeonggong A line at Lightning 12
-// (skilldata SKILL_CH_LIGHTNING_GYEONGGONG_A_01, dura hste: a timed speed
-// buff; the B and D lines are the dash, tele). The C line at 52 is not
-// worth raising an off-build mastery that far.
-const SPEED_LIGHTNING_LEVEL = 12;
 // Ghost Walk's first row (SKILL_CH_LIGHTNING_GYEONGGONG_B_01), and the
 // shard's level cap, which no mastery passes.
 const DASH_LIGHTNING_LEVEL = 32;
@@ -861,7 +859,6 @@ export function forecastBuild( q: ForecastQuery ): Forecast {
 		if ( !economy ) break;
 		const learnable = q.catalogue.filter( row => {
 			if ( !row.trainable || learned.has( row.id ) ) return false;
-			if ( speedLine( q.build, row ) ) return true;
 			if ( !row.masteries.length || !row.masteries.every( m => !m.ID || buildSet.has( m.ID ) ) ) return false;
 			if ( row.level <= 1 || row.group === undefined ) return true;
 			const previous = byGroupLevel.get( `${row.group}:${row.level - 1}` );

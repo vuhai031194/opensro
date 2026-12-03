@@ -20,7 +20,6 @@ import {
 	MASTERY,
 	parseAtlas,
 	planBuild,
-	speedLine,
 	statSplit,
 	type AtlasEntry,
 	type CatalogueRow,
@@ -28,6 +27,7 @@ import {
 	type LevelEconomy,
 	type SkillRowView
 } from "../src/guide";
+import { buildByKey } from "../src/builds";
 
 function at( x: number, y: number ) {
 	const w = fromWorld( x, y, 0 );
@@ -532,88 +532,74 @@ test("An older generation's tiers wait once a newer generation of the line is op
 	assert.deepEqual( steps.filter( s => s.kind === "skill" ).map( s => s.kind === "skill" ? s.id : 0 ), [ 2 ] );
 });
 
-test("The speed line comes before upgrades, and the SP is saved for it", () => {
-	// The playtest case: a level-19 archer, Pacheon held at 18, every SP going to upgrades and no speed skill.
-	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "str" as const };
-	const ghostWalk: SkillRowView = {
-		id: 113,
-		name: "SKILL_CH_LIGHTNING_GYEONGGONG_A_01",
-		level: 1,
-		spCost: 5,
-		trainable: true,
-		passive: false,
-		targetRequired: false,
-		speedBuff: { active: false },
-		masteries: [ { ID: MASTERY.lightning, Level: 12 } ]
-	};
+test("The dash comes before upgrades, and the SP is saved for it", () => {
+	const build = { key: "pacheon", masteries: [ MASTERY.pacheon, MASTERY.fire ], stats: "int" as const };
+	const ghostWalk: SkillRowView = { ...row( 114, MASTERY.lightning, 32, 5, "buff" ), groundTarget: true };
 	const rows = [ row( 50, MASTERY.pacheon, 18, 20, "attack", 3 ), ghostWalk ];
-	// Lightning 0 -> 12: the first level free, then 11 x 4 = 44 SP; the row 5 more: 49.
+	// Lightning 0 -> 32: the first level free, then 31 x 4 = 124 SP; the row 5 more: 129.
 	const rule = ( _id: number, now: number ) => ({ cost: now === 0 ? 0 : 4 });
 	const state = ( sp: number ) => ({
-		level: 19,
+		level: 37,
 		skillPoints: sp,
 		statPoints: 0,
-		masteries: [ { id: MASTERY.pacheon, level: 18 }, { id: MASTERY.fire, level: 5 } ]
+		masteries: [ { id: MASTERY.pacheon, level: 32 }, { id: MASTERY.fire, level: 5 } ]
 	});
 	const names = ( sp: number ) =>
 		planBuild( build, state( sp ), rows, rule ).map( s =>
 			s.kind === "skill" ? `skill:${s.id}` : s.kind === "mastery" ? `${s.id}:${s.toLevel}` : ""
 		);
-	// 60 SP: the speed line (49) first; the upgrade (20) no longer fits.
-	const rich = names( 60 );
-	assert.equal( rich.at( -1 ), "skill:113" );
-	assert.equal( rich.filter( n => n.startsWith( `${MASTERY.lightning}:` ) ).length, 12 );
+	// 140 SP: the dash (129) first; the upgrade (20) no longer fits.
+	const rich = names( 140 );
+	assert.equal( rich.at( -1 ), "skill:114" );
+	assert.equal( rich.filter( n => n.startsWith( `${MASTERY.lightning}:` ) ).length, 32 );
 	assert.ok( !rich.includes( "skill:50" ) );
-	// 30 SP: the speed line's price is kept back, so the upgrade waits too, and the wait names it.
-	assert.deepEqual( names( 30 ), [] );
-	assert.deepEqual( buildWait( build, state( 30 ), rows, rule ).next, {
-		mastery: { id: MASTERY.lightning, toLevel: 12 },
-		skill: { id: 113, what: "buff" },
-		cost: 49
+	// 60 SP: the dash's price is kept back, so the upgrade waits too, and the wait names it.
+	assert.deepEqual( names( 60 ), [] );
+	assert.deepEqual( buildWait( build, state( 60 ), rows, rule ).next, {
+		mastery: { id: MASTERY.lightning, toLevel: 32 },
+		skill: { id: 114, what: "buff" },
+		cost: 129
 	} );
 });
 
-test("A Chinese build without Lightning raises it to the first speed row, and no further", () => {
-	const speed = ( id: number, need: number ): SkillRowView => ({
-		id,
-		name: `SKILL_CH_LIGHTNING_GYEONGGONG_${need === 12 ? "A" : "C"}_01`,
-		level: 1,
-		spCost: 10,
-		trainable: true,
-		passive: false,
-		targetRequired: false,
-		speedBuff: { active: false },
-		masteries: [ { ID: MASTERY.lightning, Level: need } ]
-	});
-	const rows = [ speed( 113, 12 ), speed( 115, 52 ) ];
-	const plan = ( masteries: number[], level: number ) =>
+test("Lightning is a mastery of the build or left alone, and a fourth mastery stops at 30", () => {
+	// Owner, 2026-12-03: Lightning at 12 for its 20% run buff is no build, the mall's scroll gives 100%.
+	const speed: SkillRowView = {
+		...row( 113, MASTERY.lightning, 12, 10, "buff" ),
+		name: "SKILL_CH_LIGHTNING_GYEONGGONG_A_01",
+		speedBuff: { active: false }
+	};
+	const plan = ( masteries: readonly number[] ) =>
 		planBuild(
-			{ key: "pacheon", masteries, stats: "str" as const },
+			{ key: "pacheon", masteries: [ ...masteries ], stats: "hybrid" as const },
 			{
-				level,
-				skillPoints: 100000,
+				level: 60,
+				skillPoints: 1000,
 				statPoints: 0,
-				masteries: masteries.map( ( id, i ) => ({ id, level: i === 0 ? level - 5 : 1 }) )
+				masteries: masteries.map( ( id, i ) => ({ id, level: i === 0 ? 55 : 1 }) )
 			},
-			rows,
+			[ speed ],
 			() => ({ cost: 1 })
-		);
-	const bow = plan( [ MASTERY.pacheon, MASTERY.fire ], 60 );
-	const lightning = bow.flatMap( s => s.kind === "mastery" && s.id === MASTERY.lightning ? [ s.toLevel ] : [] );
-	assert.equal( lightning.at( -1 ), 12 );
-	assert.deepEqual( bow.filter( s => s.kind === "skill" ).map( s => s.kind === "skill" ? s.id : 0 ), [ 113 ] );
-	// The owner's gap holds it back: at level 16 Lightning 12 is out of reach (cap 9).
-	assert.equal(
-		plan( [ MASTERY.pacheon, MASTERY.fire ], 16 ).some( s => s.kind === "skill" && s.id === 113 ),
-		false
+		).filter( s => s.kind === "skill" || s.kind === "mastery" && s.id === MASTERY.lightning );
+	assert.deepEqual( plan( [ MASTERY.pacheon, MASTERY.fire, MASTERY.cold ] ), [] );
+	// The STR:INT 1:2 archer trains it beside Fire, Cold to what is left of the 300.
+	const bow = buildByKey( "pacheon-hybrid" )!;
+	assert.deepEqual( bow.ratio, [ 1, 2 ] );
+	assert.deepEqual(
+		plan( bow.masteries ).filter( s => s.kind === "skill" ).map( s => s.kind === "skill" ? s.id : 0 ),
+		[
+			113
+		]
 	);
-	// A Lightning build takes it as its own line; a European build never does.
-	assert.equal(
-		speedLine( { key: "nuker", masteries: [ MASTERY.heuksal, MASTERY.lightning ] } as never, rows[0] ),
-		false
+	assert.deepEqual(
+		bow.masteries.map( id => Math.min( 90, masteryLimit( { ...bow, masteries: [ ...bow.masteries ] }, id ) ) ),
+		[
+			90,
+			90,
+			90,
+			30
+		]
 	);
-	assert.equal( speedLine( { key: "warrior", masteries: [ MASTERY.warrior ] } as never, rows[0] ), false );
-	assert.equal( speedLine( { key: "pacheon", masteries: [ MASTERY.pacheon ] } as never, rows[1] ), false );
 });
 
 test("A raise only spare SP would pay for is not what the SP waits for", () => {

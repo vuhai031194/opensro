@@ -37,6 +37,8 @@ export interface FarmWindow {
 	readonly sweet: number;
 	// Nothing above level + above is farmed, in no case (int-farm.ts).
 	readonly capped?: boolean;
+	// Chosen for a character that levels fast (outgrown.ts fastWindow).
+	readonly fast?: boolean;
 }
 
 export const PLAIN_WINDOW: FarmWindow = { below: 2, above: 2, sweet: 1 };

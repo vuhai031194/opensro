@@ -9,7 +9,7 @@ needed.
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stillPays } from "../src/runtime-field";
+import { stillPays } from "../src/outgrown";
 import { stayOutgrown } from "../src/runtime-stay";
 import { unreachedWait } from "../src/quest-duty";
 

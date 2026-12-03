@@ -21,6 +21,9 @@ import { nameForRef } from "./names";
 
 // A walk shorter than this is walked (owner, 2026-11-27).
 export const RIDE_MIN_WALK = 400;
+// The server refuses a mount for 20 s after the last hit given or taken
+// (Inventory rejected: 120): asked again on the way after this long.
+export const RIDE_AGAIN_MS = 21000;
 // Ridden walks were off from 2026-11-30: a Pegasus seemed to stop answering
 // clicks. It had answered each one; the pose the AI read stood still until
 // the server's next position (client.ts followServerWalks, measured live
@@ -101,8 +104,11 @@ export async function ride( c: HeadlessClient, walk: number, buy: boolean ): Pro
 		item = rideItem( c );
 	}
 	if ( !item ) return "no mount in the bag";
+	const asked = c.lastEventSeq();
 	c.command( { kind: "item-use", slot: item.slot } );
-	if ( !await c.sleepUntil( () => !!mountOf( c ), MOUNT_WAIT_MS ) ) return "the mount did not come (in a fight?)";
+	const refused = () => c.eventsSince( asked ).some( e => e.kind === "refused" );
+	await c.sleepUntil( () => !!mountOf( c ) || refused(), MOUNT_WAIT_MS );
+	if ( !mountOf( c ) ) return "the mount did not come (a fight less than 20 s ago?)";
 	c.note( "task", `${rideText( c )} for a walk of ${Math.round( walk )} units` );
 	return undefined;
 }

@@ -43,10 +43,13 @@ buy the player asked for.
 
 Gear decides how fast you level, so these draws need no question to the player (`sro_gacha`):
 
-- right after a character is created: the full degree-1 set (`degree=1`), before the first hunt;
-- after that, only the weapon (with a sword or a blade, the shield too), when your level can wear a new degree's: 8 for degree 2, 16 for 3, 24 for 4,
-  32 for 5, 42 for 6, 52 for 7, 64 for 8 (its odds are a tenth). `degree=N` draws just that from
-  degree 2. Come to town, draw it, go back to the farm.
+- right after a character is created, before the first hunt: the full degree-1 set (`degree=1`), then the
+  weapons of degrees 2, 3 and 4 (`degree=2`, `degree=3`, `degree=4`, one after another; about 260 silk for
+  a bow). At x100 EXP level 24 is ten minutes away, and each later draw is a trip to town. They wait in the
+  bag and the runtime wears each at its level (8, 16, 24);
+- after that, the weapon when your level can wear a new degree's: 32 for degree 5, 42 for 6, 52 for 7,
+  64 for 8 (its odds are a tenth). `degree=N` draws the weapon, and with a sword or a blade the shield too.
+  Come to town, draw it, go back to the farm.
 
 Armour and jewellery come from better monster drops (and the shop buys below, unless the player
 turned them off). Keep 15 bag slots free before a draw. The tool skips pieces already held. Any other draw

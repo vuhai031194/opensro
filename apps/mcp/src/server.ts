@@ -38,6 +38,7 @@ import { stopTools, type Ctx } from "./context";
 import { KeyPlay } from "./key-play";
 import { loadNames, type Language } from "./names";
 import { Walks } from "./areas";
+import { loadWalkMap } from "./walk-map";
 import { NavQuery } from "./nav";
 import { ChatGuard } from "./policy";
 import { Store } from "./store";
@@ -128,7 +129,9 @@ const STOP_RECALL_MS = 25000;
 // The logout at shutdown gets this long, then the process ends anyway.
 const LEAVE_MOST_MS = 15000;
 const scout = routeService( SCOUT_IDLE_MS );
-const walks = new Walks( scout, path.join( DATA_DIR, "walks.json" ) );
+const walkMap = loadWalkMap( fileURLToPath( new URL( "walk-map.json", import.meta.url ) ) );
+console.error( `[sro-mcp] walk map: ${walkMap ? "ready" : "none, every walk is asked"}` );
+const walks = new Walks( scout, path.join( DATA_DIR, "walks.json" ), walkMap );
 console.error( `[sro-mcp] routes: ${nav.available() ? "sro-navquery ready" : "sro-navquery missing, walking blind"}` );
 
 const server = new McpServer(

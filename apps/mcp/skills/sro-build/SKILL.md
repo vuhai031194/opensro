@@ -22,7 +22,8 @@ benchmark: tools/live/grind.mjs
 2. Agree the build with the player. Without a preference, take the build that matches the character's
    weapon and race:
    - melee: `bicheon` (sword/blade, Chinese) or `warrior` (European)
-   - ranged: `pacheon` (bow, Chinese)
+   - ranged: `pacheon` (bow, Chinese); with STR:INT 1:2 points `pacheon-hybrid` (Fire and Lightning full,
+     Cold to 30)
    - support: `force` (Chinese) or `cleric` (European) - heals, cures and resurrection, best in a party
    - magic: `nuker` (Heuksal + Fire + Cold, pure INT: the community's spear nuker). Heuksal gives its
      attacks from mastery 5; Fire's imbue and nukes (Flame Wave from 30) carry the damage later.
@@ -66,14 +67,16 @@ session start or out of a hunt. It spends in this order:
    as far as the line or tier they open (never past the same cap), learned at once;
 6. passives last.
 
-A Chinese build without Lightning still raises Lightning to 12 for its running buff (Grass Walk,
-Gyeonggong A, a timed speed buff: speed scrolls cost 20 silk an hour). The plan buys it once the cap allows
-(level 19 on), right after the first mastery and before any upgrade, and keeps its price (about 50 SP
-with the row) back until then: "Saving for: Lightning to level 12, then learn Grass Walk". An STR or
-hybrid build never raises Lightning further. Until the skill is learned the hunt keeps a speed scroll running
-(silk pays); after that it keeps the buff up by itself, casts it before every walk, and buys no scroll.
+Running speed comes from the mall's scroll (+100% for 20 silk an hour, kept on by the hunt), not from Lightning: its
+running buff gives 20% at mastery 12, 47% at 39, and is cast only when no scroll is to be had (no silk). Lightning is
+raised for what it does in a fight, as a full mastery of the build, or for the dash below (owner, 2026-12-03).
 
-A full-INT Chinese build without Lightning also takes the dash (owner, 2026-11-29): Lightning to 32 and
+The STR:INT 1:2 archer (`pacheon-hybrid`): an arrow carries the imbue's magical hit at the skill's own percent, more
+than half of that archer's damage. Fire's imbue is the strongest; Lightning's Piercing Force adds 10% to the magical
+part from 28 and 15% from 48, with evasion (Concentration), Ghost Walk and Thunderbolts on crowds. The 300 total leaves
+Cold 30: the cold guard, Frost Nova and the first Snow Shield. Say `build=pacheon-hybrid`; the 1:2 points come with it.
+
+A full-INT Chinese build without Lightning takes the dash (owner, 2026-11-29): Lightning to 32 and
 Ghost Walk (Phantom), which the hunt casts to get away from a monster that is winning (sro-combat), and the
 better Grass Walk levels that Lightning opens. The mastery total is 300, so the build's last mastery (Cold
 in Pacheon + Fire + Cold) stops at 88 and the other two still reach 90. The plan does both by itself.

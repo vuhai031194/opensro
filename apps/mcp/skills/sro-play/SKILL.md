@@ -94,7 +94,8 @@ hunt by hand (a long walk with no fight is normal).
   normal attacks; buy the build's weapon at the Blacksmith as soon as the gold allows (sro-gear).
 - Every character gets 100,000 gold once, at its first entry (this shard's starter gold), and every account
   100,000 silk. So a new character is not poor: buy its potion bags (and a bow user one Arrows quiver) from
-  the mall first (see "Potions and arrows from the Item Mall" below), then the build's weapon and armour of
+  the mall first (see "Potions and arrows from the Item Mall" below), then draw the degree-1 set and the
+  weapons of degrees 2, 3 and 4 from the Magic POP (sro-gear; the owner's rule), then armour of
   its level with the gold (sro-gear), keep about 20,000 gold for repairs and arrows, and hunt.
 - A bow character created with `create_weapon=bow` starts with 250 arrows. During a hunt the runtime
   loads arrows from the bag; when none are left it buys a mall quiver (field) or Blacksmith arrows (town).

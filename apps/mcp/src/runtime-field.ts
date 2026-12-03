@@ -11,11 +11,13 @@ runtime's state stays in one place.
 */
 import { savedBuild } from "./growth";
 import { experienceToLevel } from "./names";
-import { INT_SPAN, type IntFarm, intWindow, judgeKills, lowPay, newIntFarm } from "./int-farm";
+import { type IntFarm, intWindow, judgeKills, lowPay, newIntFarm } from "./int-farm";
 import { holdsReturnScroll, inTown, placePoints, recallToTown, walkOrigin } from "./actions";
-import { areaLevel, betterArea, speciesAround } from "./areas";
+import { areaLevel, betterArea, soon, speciesAround } from "./areas";
 import type { HeadlessClient } from "./client";
-import { farmWindow, type FarmWindow, PLAIN_WINDOW } from "./farm";
+import { farmWindow, type FarmWindow } from "./farm";
+import { areaOutgrown, fastWindow, outgrownWalk, stillPays } from "./outgrown";
+import { rideItem, RIDING } from "./mount";
 import { traveller, viaText } from "./travel";
 import { fmtPoint } from "./context";
 import { loadAtlas } from "./tools-guide";
@@ -92,15 +94,15 @@ const SHIFT_LEAST = 30;
 // Levels gained since the last move shorten that gap: at a high EXP rate a
 // character outgrows an area in minutes.
 const LEVELS_PER_MOVE = 3;
+// Levelling fast (outgrown.ts), each level is a check and a move waits less.
+const FAST_MOVE_GAP_MS = 15000;
+// After a death or a scare the next areas are no stronger for this long.
+const SHAKEN_MS = 10 * 60000;
 // Give-ups without damage that mean the ground itself blocks the shots.
 const NO_DAMAGE_LEAVE = 3;
 const NO_DAMAGE_WINDOW_MS = 5 * 60000;
 const NO_DAMAGE_SPAN = 150;
 const noDamage = new WeakMap<Runtime, { readonly where: WorldPoint; readonly at: number; }[]>();
-// An outgrown field is kept while it still pays PAYS_SHARE of the best rate
-// known and its monsters are under FAR_OUTGROWN levels below.
-const PAYS_SHARE = 0.9;
-const FAR_OUTGROWN = 6;
 // Spots measured within this many levels are compared with the field now.
 const PAYS_LEVEL_BAND = 3;
 // A field with this many kills a minute is not thin, however it was judged.
@@ -115,29 +117,11 @@ const SAME_AREA = 40;
 const DETOUR_WORTH_RECALL = 1.5;
 const QUEST_CHECK_MS = 60000;
 
-// The walk an outgrown field is worth leaving for: OUTGROWN_WALK_FLOOR, and
-// OUTGROWN_WALK_STEP more for each level its monsters are under beyond two.
-const OUTGROWN_WALK_FLOOR = 400;
-const OUTGROWN_WALK_STEP = 300;
 // Monsters this many levels under pay 0.4 of the EXP a kill or less
 // (sro_facts exp.level-gap): any way out is worth it.
 const DEEP_UNDER = 7;
 // A patrol frozen again this near where it froze before is trapped there.
 const TRAPPED_NEAR = 20;
-
-/*
-================
-outgrownWalk
-
-How far to walk for better monsters than ones under levels under the
-mark. At x100 EXP a character passed its new field's levels on the way:
-twenty of thirty-seven minutes went into walks of 1,500 to 3,100 units to
-fields one to five levels better (playtest, 2026-11-30).
-================
-*/
-export function outgrownWalk( under: number ): number {
-	return Math.max( OUTGROWN_WALK_FLOOR, Math.round( (under - 2) * OUTGROWN_WALK_STEP ) );
-}
 
 const intFarms = new WeakMap<Runtime, IntFarm>();
 
@@ -164,24 +148,21 @@ function judgeIntFarm( rt: Runtime, level: number ) {
 
 /*
 ================
-areaOutgrown / farmWindowNow
+farmWindowNow
 
-Whether an area's monsters are too weak: SPOT_MONSTERS_BELOW levels under
-the character, or, with the Sun set, not above it at all. Capped (full
-INT): more than INT_SPAN under the character, the owner's 1-5 (2026-11-30).
+The monster levels to farm now (farm.ts, int-farm.ts), further up while the
+character levels fast (outgrown.ts).
 ================
 */
-export function areaOutgrown( level: number, mean: number, window: FarmWindow ): boolean {
-	// Capped: left too, when its monsters average above the ceiling.
-	if ( window.capped ) return mean > level + window.above + 0.5 || level - mean > INT_SPAN + 0.5;
-	return window.above > PLAIN_WINDOW.above ? mean < level + 1 : level - mean >= SPOT_MONSTERS_BELOW;
-}
-
 export function farmWindowNow( this: Runtime, level: number ): FarmWindow {
 	if ( savedBuild( this.deps.store, this.deps.character )?.stats === "int" ) {
 		return intWindow( intFarmOf( this ).step );
 	}
-	return farmWindow( this.client.gameplay?.inventory ?? [], level, this.deathTimes, Date.now(), this.scares );
+	const now = Date.now();
+	const window = farmWindow( this.client.gameplay?.inventory ?? [], level, this.deathTimes, now, this.scares );
+	// A death or a scare lately: no reaching up.
+	const shaken = [ ...this.deathTimes, ...this.scares ].some( t => now - t < SHAKEN_MS );
+	return shaken ? window : fastWindow( window, this.pace.ahead( now ) );
 }
 
 function sampleRate( samples: readonly AreaSample[] ): number {
@@ -209,7 +190,8 @@ to walk to (a quest may move the area); the running task resumes it.
 */
 export async function townQuests( this: Runtime, plan: HuntPlan ): Promise<HuntPlan> {
 	const cat = this.deps.quests, c = this.client, now = Date.now();
-	if ( !cat || this.questing || now < this.questCheckAt || !inTown( c ) ) return plan;
+	if ( c.gameplay?.progression?.level ) this.pace.note( c.gameplay.progression.level, now );
+	if ( !cat || this.questing || now < this.questCheckAt || !inTown( c ) || this.pace.fast( now ) ) return plan;
 	if ( !autoQuests( this.deps.store, this.deps.character ) ) return plan;
 	this.questCheckAt = now + QUEST_CHECK_MS;
 	this.questing = true;
@@ -252,7 +234,9 @@ move the hunt to a running quest's monsters.
 */
 export function questTick( this: Runtime, h: HuntState, now: number ) {
 	const cat = this.deps.quests;
-	if ( !cat || this.questing || h.returnTo || this.held() || now < this.questCheckAt ) return;
+	if ( !cat || this.questing || h.returnTo || this.held() || now < this.questCheckAt || this.pace.fast( now ) ) {
+		return;
+	}
 	this.questCheckAt = now + QUEST_CHECK_MS;
 	if ( !autoQuests( this.deps.store, this.deps.character ) ) return;
 	this.questing = true;
@@ -427,11 +411,13 @@ Between fights, every AREA_CHECK_MS: leave an outgrown area (leaveArea).
 ================
 */
 export function areaTick( this: Runtime, h: HuntState, now: number, level: number ) {
+	this.pace.note( level, now );
 	if ( h.returnTo || this.task || this.questing || this.held() ) return;
 	// Still here: the others' area choice keeps seeing this field as held.
 	seatHunt( this, h.plan.center, h.plan.radius );
 	// A few levels since the last check do not wait for the clock.
-	const levelled = this.areaCheckedLevel > 0 && level - this.areaCheckedLevel >= LEVELS_PER_MOVE;
+	const levelled = this.areaCheckedLevel > 0 &&
+		level - this.areaCheckedLevel >= (this.pace.fast( now ) ? 1 : LEVELS_PER_MOVE);
 	if ( now < this.areaCheckAt && !levelled ) return;
 	this.areaCheckAt = now + AREA_CHECK_MS;
 	this.areaCheckedLevel = level;
@@ -468,21 +454,6 @@ export function fadedArea( this: Runtime, center: WorldPoint ): string | undefin
 
 /*
 ================
-stillPays
-
-Whether a field is worth keeping though outgrown: its EXP a minute now
-against the best known, its own or another spot's. Levels alone said
-nothing of that: one archer was moved from a field giving 1.5 million EXP a
-minute to fields giving 1.0, another while tigers still gave a level every
-two minutes (playtest, 2026-11-30).
-================
-*/
-export function stillPays( below: number, now: number | undefined, best: number ): boolean {
-	return below < FAR_OUTGROWN && now !== undefined && now > 0 && best > 0 && now >= PAYS_SHARE * best;
-}
-
-/*
-================
 paysStill
 
 stillPays for the field at center, from the samples measured there and the
@@ -506,9 +477,7 @@ Move the hunt to a better area a walk reaches (areas.ts betterArea) when
 its monsters average SPOT_MONSTERS_BELOW or more levels under the
 character, or, with thin, because it gives too little. It stays when the
 plan says stay or names its targets, when a running quest's monsters
-keep it there, and for AREA_MOVE_GAP_MS after a move. A level-21 archer
-kept hunting level-18 monsters at a quarter of the EXP (playtest,
-2026-11-28).
+keep it there, and for AREA_MOVE_GAP_MS after a move.
 ================
 */
 export async function leaveArea( this: Runtime, h: HuntState, level: number, thin?: string ) {
@@ -516,10 +485,11 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 	judgeIntFarm( this, level );
 	if ( h.plan.stay ) void this.warnStay( h, level );
 	const outgrown = this.areaMovedLevel > 0 && level - this.areaMovedLevel >= LEVELS_PER_MOVE;
+	const fast = this.pace.fast( started );
 	if (
 		this.areaSearching || h.plan.stay || h.plan.targets.length ||
 		started - this.areaMovedAt <
-			(outgrown ? LEVELLED_MOVE_GAP_MS : thin ? THIN_MOVE_GAP_MS : AREA_MOVE_GAP_MS)
+			(fast ? FAST_MOVE_GAP_MS : outgrown ? LEVELLED_MOVE_GAP_MS : thin ? THIN_MOVE_GAP_MS : AREA_MOVE_GAP_MS)
 	) return;
 	this.areaSearching = true;
 	try {
@@ -541,10 +511,16 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		if ( !thin && !low && (mean === undefined || !areaOutgrown( level, mean, window )) ) return;
 		// An area above a capped ceiling is left however well it pays.
 		const tooHigh = !!window.capped && mean !== undefined && mean > level + window.above;
-		if ( !thin && !low && !tooHigh && mean !== undefined && this.paysStill( h.plan.center, level, level - mean ) ) {
+		if (
+			!fast && !thin && !low && !tooHigh && mean !== undefined &&
+			this.paysStill( h.plan.center, level, level - mean )
+		) {
 			return;
 		}
-		if ( this.deps.quests && await this.questDuty.holds( this.deps.quests, h.plan.center ) ) {
+		if (
+			this.deps.quests && !fast && autoQuests( this.deps.store, this.deps.character ) &&
+			await this.questDuty.holds( this.deps.quests, h.plan.center )
+		) {
 			// Told it was looking for another area, the model heard nothing
 			// more (playtest, 2026-11-29).
 			if ( thin ) this.client.note( "hunt", `${thin}: a running quest's monsters keep the hunt here` );
@@ -559,10 +535,15 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		// level 37, at a quarter of the EXP, as nothing was within 1,800 units
 		// (playtest, 2026-11-30).
 		const deep = mean !== undefined && level - mean >= DEEP_UNDER;
-		const maxWalk = thin || low || tooHigh || deep || mean === undefined ?
-			undefined :
-			outgrownWalk( level + (window.capped ? window.above : 0) - mean );
-		const found = await betterArea( atlas, {
+		const riding = RIDING && (!!rideItem( this.client ) || this.mallUsable());
+		// Levelling fast it is left for any field within reach, gates included:
+		// the level 14 tigers stayed the hunt of a level 21 character with the
+		// way to Donwhang two minutes long (play, 2026-12-03).
+		const maxWalk =
+			thin || low || tooHigh || deep || mean === undefined || fast && level - mean >= SPOT_MONSTERS_BELOW ?
+				undefined :
+				outgrownWalk( level + (window.capped ? window.above : 0) - mean, riding );
+		const query = {
 			level,
 			origin,
 			current: h.plan.center,
@@ -570,13 +551,31 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 			...this.areaCaution(),
 			window,
 			maxWalk,
+			riding,
+			quick: fast,
 			// Outgrown, the next field must hold stronger monsters: a level-38
 			// INT character left level 33 for 27, a tenth of the EXP a kill
 			// (playtest, 2026-11-30).
 			better: thin || tooHigh ? undefined : mean
-		}, walks );
-		// The search takes a while: the hunt it was for may be gone.
-		if ( this.hunt !== h || this.task || this.held() ) return;
+		};
+		// Levelling fast, first a field still right on arrival: the nearest one
+		// of the level now was left again two minutes later (playtest, 2026-12-03).
+		const ahead = fast && mean !== undefined ? Math.max( mean, level + window.sweet - 1 ) : undefined;
+		const found =
+			(ahead === undefined ? undefined : await betterArea( atlas, { ...query, better: ahead }, walks )) ??
+				await betterArea( atlas, query, walks );
+		// The search takes a while: the hunt it was for may be gone, or an errand
+		// runs (a potion bag bought): looked for again after it, not in minutes.
+		if ( this.hunt !== h || this.task || this.held() ) {
+			this.areaCheckAt = 0;
+			return;
+		}
+		const grown = this.client.gameplay?.progression?.level ?? level;
+		if ( found && grown - level >= LEVELS_PER_MOVE && found.area.maxLevel < grown ) {
+			// Passed by the time it was found: looked for again at once.
+			this.areaCheckAt = 0;
+			return;
+		}
 		const why = thin ?? low ??
 			`Monsters here average level ${Math.round( mean! )}, you are level ${level}${
 				window.capped ? ` and farm up to ${level + window.above}` : ""
@@ -619,7 +618,9 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		const { area, walk } = found;
 		// From the field the way there may only lead through town.
 		const here = this.client.localPosition()?.point;
-		const direct = here && !inTown( this.client ) ? await walks.length( here, area.center ) : undefined;
+		const direct = here && !inTown( this.client ) ?
+			await soon( walks.length( here, area.center ), fast ) :
+			undefined;
 		const way = await this.journeys.plan( origin, area.center, traveller( this.client ) );
 		if ( this.hunt !== h || this.task || this.held() ) return;
 		this.client.note(

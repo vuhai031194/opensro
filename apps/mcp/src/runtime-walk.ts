@@ -18,7 +18,7 @@ import { fmtPoint } from "./context";
 import { distance, type WorldPoint } from "./geo";
 import { noteTrap, reverseToSpot } from "./reverse";
 import { savedBuild } from "./growth";
-import { RIDE_MIN_WALK, ride, RIDING } from "./mount";
+import { mountOf, ride, RIDE_AGAIN_MS, RIDE_MIN_WALK, RIDING } from "./mount";
 import { SEALED_NOTE, walkTo } from "./nav";
 import { nameForSkill } from "./names";
 import { LEAVE_TOWN_DEFAULT, TRIP_TIMEOUT_MS, WALK_TASK, workingPlan } from "./runtime-shared";
@@ -584,23 +584,33 @@ export async function walkToArea( this: Runtime, plan: HuntPlan ): Promise<{
 	}
 	if ( crossing ) return { reached: false, attacked: false, at: where(), note: crossing };
 	// A long walk is ridden (mount.ts); the hunt gets off to fight.
-	const far = distance( where(), plan.center );
-	if ( RIDING && far >= RIDE_MIN_WALK && !this.taskAborted ) {
-		const foot = await ride( c, far, this.mallUsable() );
-		if ( foot ) c.note( "task", `Walking, not riding: ${foot}` );
-	}
+	// Refused after a fight, or lost to a monster, the mount is asked again on
+	// the way: 1,056 units were walked for a fight 10 s before them, and 600
+	// after a giant killed one (playtest, 2026-12-03).
+	let rideAt = 0;
+	const mountDue = () =>
+		RIDING && !mountOf( c ) && Date.now() >= rideAt && distance( where(), plan.center ) >= RIDE_MIN_WALK;
 	for ( let walk = 0;; walk++ ) {
+		if ( mountDue() && !this.taskAborted ) {
+			const foot = await ride( c, distance( where(), plan.center ), this.mallUsable() );
+			if ( foot && !rideAt ) c.note( "task", `Walking, not riding: ${foot}` );
+			rideAt = Date.now() + RIDE_AGAIN_MS;
+		}
 		const r = await walkTo(
 			c,
 			this.deps.nav,
 			plan.center,
 			TRIP_TIMEOUT_MS,
-			() => this.taskAborted || inside() || this.walkThreat()
+			() => this.taskAborted || inside() || this.walkThreat() || mountDue()
 		);
 		const left = distance( r.at, plan.center );
 		if ( left <= plan.radius + APPROACH_SLACK ) return { reached: true, attacked: false, at: r.at };
 		if ( !this.taskAborted && !c.isDead() && this.walkThreat() ) {
 			return { reached: false, attacked: true, at: r.at };
+		}
+		if ( mountDue() && !r.blocked && !this.taskAborted && !c.isDead() ) {
+			walk--;
+			continue;
 		}
 		if ( !hopped && !this.taskAborted && !c.isDead() && (r.blocked || left > best - AREA_WALK_PROGRESS) ) {
 			hopped = true;

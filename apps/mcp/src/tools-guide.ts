@@ -12,6 +12,7 @@ facts about this shard rather than from memories of other versions.
 */
 import { z } from "zod";
 import { placePoints, walkOrigin } from "./actions";
+import { RIDE_MIN_WALK, RIDING } from "./mount";
 import { reachableAreas, walkScore } from "./areas";
 import { WEAPON_MASTERIES } from "./builds";
 import type { FarmWindow } from "./farm";
@@ -62,6 +63,8 @@ const WALL_CHECK_POINTS = 10;
 // Spawn points behind walls cut the score by this much per share blocked.
 const WALL_PENALTY = 0.9;
 const WALK_SPEED = 5;
+// Ridden (mount.ts), measured live with a Pegasus on a 1,773 unit trip.
+const RIDE_SPEED = 12;
 // Where supply trips buy potions: the hunt guide weighs each area's walk to the nearest one.
 const SUPPLY_NPC = "Herbalist";
 
@@ -247,13 +250,16 @@ async function huntGuide(
 			", "
 		);
 		const walk = walkOf.get( area );
-		const seconds = Math.round( (walk ?? area.distance) / WALK_SPEED );
-		const time = `about ${seconds < 90 ? `${seconds} s` : `${Math.round( seconds / 60 )} min`}`;
+		const units = walk ?? area.distance, ridden = RIDING && units >= RIDE_MIN_WALK;
+		const seconds = Math.round( units / (ridden ? RIDE_SPEED : WALK_SPEED) );
+		const time = `about ${seconds < 90 ? `${seconds} s` : `${Math.round( seconds / 60 )} min`}${
+			ridden ? " riding" : ""
+		}`;
 		const journey = walk !== undefined ? await journeys?.plan( origin, area.center, traveller( c ) ) : undefined;
 		const by = journey?.via ? ` by ${viaText( journey.via )}` : "";
 		const way = walk !== undefined ?
 			`a walk of ${Math.round( walk )} units from ${fmtPoint( origin )}${by}, ${time}` :
-			`${time} on foot in a straight line${reach ? "; walk not checked yet, ask again" : ""}`;
+			`${time} in a straight line${reach ? "; walk not checked yet, ask again" : ""}`;
 		lines.push(
 			`${i + 1}. ${zone ? `${zone} ` : ""}${
 				fmtPoint( area.center )
@@ -495,8 +501,11 @@ function forecastText( c: HeadlessClient, build: SavedBuild, levels: number ): s
 		);
 	}
 	const last = base.steps[base.steps.length - 1];
+	// The build's own gap is no shortage of SP; the lines above say what it costs.
 	const verdict = base.gapLevels.length ?
 		`The first mastery falls behind at level(s) ${base.gapLevels.join( ", " )}: SP runs short.` :
+		base.steps.some( s => s.firstMastery < s.level ) ?
+		"SP is enough at every level: the first mastery is behind only by the gap the build keeps on purpose." :
 		"The first mastery stays at the character level all the way (no EXP lost).";
 	lines.push( verdict );
 	lines.push(
@@ -587,12 +596,12 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 		{
 			title: "Build plan",
 			description:
-				"The character's build: which masteries to raise and how to spend stat points. action=show (default): the plan and the next steps. action=set: save a build by key (bicheon, pacheon, force, heuksal, nuker, warrior, cleric) or by masteries + stats; agree it with the player first, it is kept across sessions. action=apply: spend stat points, mastery levels and skills by the plan now (call after level-ups). action=forecast: the SP the next levels pay and need, level by level, what waits, and what a skill-EXP ticket or a held gap would change.",
+				"The character's build: which masteries to raise and how to spend stat points. action=show (default): the plan and the next steps. action=set: save a build by key (bicheon, pacheon, pacheon-hybrid, force, heuksal, nuker, warrior, cleric) or by masteries + stats; agree it with the player first, it is kept across sessions. action=apply: spend stat points, mastery levels and skills by the plan now (call after level-ups). action=forecast: the SP the next levels pay and need, level by level, what waits, and what a skill-EXP ticket or a held gap would change.",
 			inputSchema: {
 				action: z.enum( [ "show", "set", "apply", "forecast" ] ).default( "show" ),
 				levels: z.number().int().min( 1 ).max( 30 ).default( 10 ).describe( "forecast: levels to look ahead" ),
 				build: z.string().optional().describe( "set: a build key" ),
-				masteries: z.array( z.union( [ z.number().int(), z.string() ] ) ).max( 3 ).optional().describe(
+				masteries: z.array( z.union( [ z.number().int(), z.string() ] ) ).max( 4 ).optional().describe(
 					"set: a custom build's masteries, most important first"
 				),
 				stats: z.enum( [ "str", "int", "hybrid" ] ).optional().describe( "set: how stat points are spent" ),
@@ -635,7 +644,12 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 						if ( owned.size && !def.masteries.every( id => owned.has( id ) ) ) {
 							return fail( `${def.name} uses masteries this character's race cannot learn.` );
 						}
-						next = { key: def.key, masteries: def.masteries, stats: a.stats ?? def.stats };
+						next = {
+							key: def.key,
+							masteries: def.masteries,
+							stats: a.stats ?? def.stats,
+							...(def.ratio && (a.stats ?? def.stats) === "hybrid" ? { ratio: def.ratio } : {})
+						};
 					} else if ( a.masteries?.length ) {
 						const ids: number[] = [];
 						for ( const m of a.masteries ) {

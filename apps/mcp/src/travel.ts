@@ -30,8 +30,8 @@ const GATE_REACH = 40;
 const NO_GATE_NEEDED = 150;
 const GATE_NEAR = 10;
 // Steps around a teleport that is not in sight from beside it, north first.
-const LOOK_AROUND = [ [ 0, 30 ], [ 30, 0 ], [ 0, -30 ], [ -30, 0 ] ] as const;
-const LOOK_MS = 15000;
+export const LOOK_AROUND = [ [ 0, 30 ], [ 30, 0 ], [ 0, -30 ], [ -30, 0 ] ] as const;
+export const LOOK_MS = 15000;
 const SELECT_WAIT_MS = 5000;
 const SELECT_ATTEMPTS = 3;
 // The walk up to a ticket seller beside the teleport point.

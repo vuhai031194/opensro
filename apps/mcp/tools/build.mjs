@@ -18,7 +18,7 @@ keeps the AI players' playbooks next to the characters they belong to.
 */
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { copyFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serverGameDataRoot } from "../../../scripts/build/world/paths.mjs";
@@ -136,6 +136,8 @@ function dumpQuests() {
 }
 
 await bundle();
+// The walk lengths the area search looks up (tools/walk-map.mjs makes them).
+copyFileSync( path.join( APP_ROOT, "walk-map.json" ), path.join( DIST, "walk-map.json" ) );
 buildNavquery();
 dumpQuests();
 // The game facts' server anchors, read from the source the shard is built from (dist/knowledge-anchors.json).

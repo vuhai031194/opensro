@@ -11,6 +11,15 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 
 ## 0.7.4 - 2026-12-03
 
+- Lên cấp nhanh thì AI đổi bãi nhanh: quái yếu hơn 2 cấp là tìm bãi mới ngay, nhắm bãi cao hơn vài cấp, tính cả cổng sang vùng khác.
+- Chọn bãi mới gần như tức thì: quãng đường từ các thành và bến tới mọi bãi quái đã được tính sẵn trong gói.
+- Chạy nhanh bằng cuộn tốc độ 100% trong Item Mall trước; chiêu chạy của Lôi (20%) chỉ dùng khi không mua được cuộn.
+- Hướng build mới cho cung STR:INT 1:2: Cung + Hỏa + Lôi nâng hết, Băng tới 30. Không còn nâng Lôi 12 chỉ để chạy.
+- Đang lên cấp nhanh thì AI không nhận hay chạy theo nhiệm vụ cấp thấp; nhiệm vụ không còn giữ nhân vật ở quái thấp hơn từ 3 cấp.
+- Nhân vật mới: sau bộ Sun cấp 1, AI quay luôn vũ khí Sun cấp 2, 3 và 4 trước buổi săn đầu, tới cấp là cầm.
+- Có người mở màn hình xem không còn làm hỏng việc AI đang làm; mua đồ không làm màn hình xem nạp lại liên tục.
+- Sang thành mới (như Đôn Hoàng) rồi đi săn thì AI đặt điểm hồi ở thành đó.
+- AI không còn cất nhầm vũ khí vừa quay vào kho rồi quên.
 - Nhân vật kiếm khiên hoặc đao khiên: mỗi lần quay Magic POP vũ khí thì quay luôn khiên Sun cùng cấp.
 
 ## 0.7.3 - 2026-12-03

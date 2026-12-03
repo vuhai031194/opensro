@@ -12,6 +12,7 @@ first call (the item and skill tables are large).
 
 ===========================================================================
 */
+import { setShardExpRate } from "./outgrown";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -49,6 +50,8 @@ function loadAnchors( path: string ): AnchorFile | null {
 
 export function registerKnowledgeTools( ctx: Ctx, textdataDir: string ) {
 	const anchorsPath = fileURLToPath( new URL( ANCHORS_FILE, import.meta.url ) );
+	// The hunt's pace rules go by it too (outgrown.ts).
+	setShardExpRate( Number( loadAnchors( anchorsPath )?.readings["setting:SRO_EXP_RATE"]?.value ) || 1 );
 	let verdicts: Verdict[] | null = null;
 	const all = (): Verdict[] => {
 		if ( !verdicts ) {

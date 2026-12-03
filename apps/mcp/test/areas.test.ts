@@ -12,7 +12,7 @@ import { mkdtempSync } from "node:fs";
 import assert from "node:assert/strict";
 import { walkOrigin } from "../src/actions";
 import { areaLevel, betterArea, reachableAreas, speciesAround, Walks } from "../src/areas";
-import { outgrownWalk } from "../src/runtime-field";
+import { outgrownWalk } from "../src/outgrown";
 import { toWorld } from "../src/geo";
 import { type AtlasEntry, huntAreas } from "../src/guide";
 import type { NavQuery } from "../src/nav";

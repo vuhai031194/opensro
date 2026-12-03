@@ -20,6 +20,7 @@ import { fromWorld, type WorldPoint, distance, toWorld } from "./geo";
 import { type FarmWindow, PLAIN_WINDOW } from "./farm";
 import { type AtlasEntry, DISTANCE_SCALE, type HuntArea, huntAreas } from "./guide";
 import type { NavQuery } from "./nav";
+import type { WalkMap } from "./walk-map";
 
 // Answers are kept per this large a cell of origins (map units).
 const ORIGIN_CELL = 200;
@@ -52,6 +53,10 @@ const TROUBLE_COST = 0.3;
 const OPEN_PROBES = 2;
 const OPEN_LEAST = 0.3;
 const MOVE_MAX_WALK = 3500;
+// Ridden, as long in minutes: from Donwhang at level 36 the only fields of its
+// level lie 6,800 units off by the way round (play, 2026-12-03).
+const MOVE_MAX_RIDE = 7500;
+const RIDE_GAIN = 2.4;
 const MOVE_FAR_ENOUGH = 150;
 // A place fled from is kept farther off: strong monsters roam, and a move
 // 150 units from one escape ran into the same giant (play, 2026-11-29).
@@ -59,6 +64,10 @@ const DANGER_FAR_ENOUGH = 350;
 const MOVE_CANDIDATES = 12;
 const MOVE_CHOICES = 3;
 const MOVE_BUDGET_MS = 120000;
+// Levelling fast, a good field now beats the best one a minute later.
+const QUICK_CHOICES = 2;
+const QUICK_BUDGET_MS = 30000;
+const SOON_MS = 1000;
 // A leftover group beside a dense field reads as an area of its own and,
 // being a few steps nearer, was walked and chosen first: one kill in 1.6
 // minutes where 27 nests lay 150 units on (play, 2026-11-29). Areas with
@@ -91,7 +100,12 @@ export class Walks {
 	private readonly asked = new Map<string, Promise<Walk>>();
 	private readonly kept = new Map<string, KeptWalk>();
 
-	constructor( private readonly nav: NavQuery | null, private readonly file?: string ) {
+	// map: the walks worked out beforehand (walk-map.ts), asked first.
+	constructor(
+		private readonly nav: NavQuery | null,
+		private readonly file?: string,
+		private readonly map?: Pick<WalkMap, "length"> | null
+	) {
 		if ( !file ) return;
 		try {
 			const saved = JSON.parse( readFileSync( file, "utf8" ) ) as Record<string, KeptWalk>;
@@ -116,6 +130,8 @@ export class Walks {
 	}
 
 	length( from: WorldPoint, to: WorldPoint ): Promise<Walk> {
+		const known = this.map?.length( from, to );
+		if ( known !== undefined ) return Promise.resolve( known );
 		const key = `${Math.round( from.x / ORIGIN_CELL )},${Math.round( from.y / ORIGIN_CELL )}>${
 			Math.round( to.x )
 		},${Math.round( to.y )}`;
@@ -160,6 +176,23 @@ export class Walks {
 		// answer: nobody walks there.
 		return route.error && !/timed out/.test( route.error ) ? undefined : null;
 	}
+}
+
+/*
+================
+soon
+
+The walk's length, or unknown after SOON_MS when it is wanted soon: levelling
+fast, a search of some seconds from the middle of a field costs more than
+the way through town it may save.
+================
+*/
+export function soon( walk: Promise<Walk>, wanted: boolean ): Promise<Walk> {
+	if ( !wanted ) return walk;
+	return Promise.race( [
+		walk,
+		new Promise<Walk>( resolve => setTimeout( () => resolve( undefined ), SOON_MS ).unref() )
+	] );
 }
 
 /*
@@ -309,8 +342,12 @@ export async function betterArea(
 		readonly shun?: ReadonlySet<number>;
 		// The monster levels to look for first (farm.ts).
 		readonly window?: FarmWindow;
-		// The longest walk worth taking, under MOVE_MAX_WALK.
+		// The longest walk worth taking, under MOVE_MAX_WALK (riding: MOVE_MAX_RIDE).
 		readonly maxWalk?: number;
+		// The character rides there (mount.ts).
+		readonly riding?: boolean;
+		// Answer soon (outgrown.ts): fewer fields, their ground not probed.
+		readonly quick?: boolean;
 		// The mean monster level an area must beat (the outgrown one's).
 		readonly better?: number;
 		// The fields other characters hunt now: shared, they score CROWD_COST.
@@ -340,22 +377,24 @@ export async function betterArea(
 	const areas = calm.length ? calm : near;
 	const richest = Math.max( 0, ...areas.map( a => a.anchors ) );
 	const dense = ( a: HuntArea ) => a.anchors >= richest * DENSE_SHARE;
-	const deadline = Date.now() + MOVE_BUDGET_MS;
+	const most = q.riding ? MOVE_MAX_RIDE : MOVE_MAX_WALK;
+	const deadline = Date.now() + (q.quick ? QUICK_BUDGET_MS : MOVE_BUDGET_MS);
 	const scored: { area: HuntArea; walk: number; score: number; }[] = [];
 	for ( const group of [ areas.filter( dense ), areas.filter( a => !dense( a ) ) ] ) {
 		const { reached } = await reachableAreas( group, q.origin, walks, {
-			want: MOVE_CHOICES,
+			want: q.quick ? QUICK_CHOICES : MOVE_CHOICES,
 			budgetMs: Math.max( 0, deadline - Date.now() )
 		} );
 		for ( const r of reached ) {
-			if ( r.walk === undefined || r.walk > Math.min( q.maxWalk ?? MOVE_MAX_WALK, MOVE_MAX_WALK ) ) continue;
+			if ( r.walk === undefined || r.walk > Math.min( q.maxWalk ?? Infinity, most ) ) continue;
 			const crowded = (q.crowd ?? []).some( s =>
 				Math.hypot( r.area.center.x - s.x, r.area.center.y - s.y ) <= r.area.radius + s.radius
 			);
 			const risky = (q.risky ?? []).some( s =>
 				Math.hypot( r.area.center.x - s.x, r.area.center.y - s.y ) <= DANGER_FAR_ENOUGH
 			);
-			const score = walkScore( r.area, r.walk ) * await openness( r.area, walks ) * (crowded ? CROWD_COST : 1) *
+			const score = walkScore( r.area, q.riding ? r.walk / RIDE_GAIN : r.walk ) *
+				(q.quick ? 1 : await openness( r.area, walks )) * (crowded ? CROWD_COST : 1) *
 				(risky ? TROUBLE_COST : 1);
 			scored.push( { area: r.area, walk: r.walk, score } );
 		}

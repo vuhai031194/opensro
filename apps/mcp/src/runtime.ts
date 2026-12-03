@@ -36,6 +36,7 @@ import type { QuestCatalog } from "./quests";
 import { type NavQuery } from "./nav";
 import { codenameForRef, nameForCodename, skillSearch } from "./names";
 import { attackSkills, controlSkills, controlTick, strongGap } from "./runtime-control";
+import { LevelPace } from "./outgrown";
 import { keepSurface } from "./surface";
 import { cureTick } from "./runtime-cure";
 import { areaCaution, escapeFrom, getAway, kiteTick, recentDangers, threatTick } from "./runtime-escape";
@@ -278,8 +279,7 @@ export class Runtime {
 	// When a pet summon was last tried, and whether one is under way (petTick).
 	petTriedAt = 0;
 	petSummoning = false;
-	// Pick-up pets whose mode was looked at once (petModeTick), or set by
-	// the model itself (sro_pet action=pickup).
+	// Pick-up pets whose mode was looked at once (petModeTick) or set by the model (sro_pet action=pickup).
 	readonly petModeSeen = new Set<number>();
 	// The full bag (bagTick): next check, no trip before, a hand-over under way.
 	bagCheckAt = 0;
@@ -293,13 +293,13 @@ export class Runtime {
 	readonly journeys: Journeys;
 	// Where the character last stood in town (areas are walked to from there).
 	home: WorldPoint | undefined;
-	// The area check (areaTick): when next, a search under way, the last move.
+	// The area check (areaTick): when next, a search under way, the last move, the levels then.
 	areaCheckAt = 0;
 	areaSearching = false;
 	areaMovedAt = 0;
-	// The levels at the last area move and check (areaTick).
 	areaMovedLevel = 0;
 	areaCheckedLevel = 0;
+	readonly pace = new LevelPace();
 	// The last plan actually hunted: where a failed walk's resume goes.
 	hunted: HuntPlan | undefined;
 	// The EXP samples of the area hunted now (noteAreaRate).

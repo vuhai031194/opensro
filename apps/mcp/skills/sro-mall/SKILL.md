@@ -30,7 +30,7 @@ the codename part in the table (`search=` is matched against names and codenames
 | Reverse Return Scroll (`REVERSE_RETURN`) | 17 | back to where the last return scroll was used, or where you last died | after a town visit: return scroll to town, shop, reverse return to the hunt |
 | 100% / 60% Resurrection Scroll (`RESURRECTION`) | 47 / 23 | revive where you died, full HP and MP, and get back 100% / 60% of the EXP the death cost | the hunt keeps one (unless the premium gives one daily) and reads it on death |
 | 20% Damage Increase / Absorption Scroll (`DAMAGE_INC` / `DAMAGE_ABS`) | 15 each (11 a package) | +20% damage dealt / -20% damage taken for 30 minutes of online time | the hunt keeps a package and reads one against giants, uniques and titans |
-| Speed scroll +100% / +50% (`MOVE_SPEED_UP`) | 20 / 10 | faster running for 60 minutes | the runtime uses one before long walks |
+| Speed scroll +100% / +50% (`MOVE_SPEED_UP`) | 20 / 10 | faster running for 60 minutes | the runtime keeps the +100% one on, hunting included; it comes before a learned speed skill |
 | Repair Hammer (`REPAIR_HAMMER`) | 5 | repairs every worn and bag item anywhere; not used up if nothing is worn | when gear wears down far from a Blacksmith |
 | Inventory expansion (`INVENTORY_ADDITION`) | 199 | +32 bag slots, once per character | when the bag fills before the hunt ends |
 | Storage expansion (`WAREHOUSE_ADDITION`) | 150 | +30 storage slots, twice per account | when storage is full |
@@ -47,13 +47,12 @@ the codename part in the table (`search=` is matched against names and codenames
 ## Not from the mall
 
 - Movement speed: this shard's mall sells speed scrolls (`search=MOVE_SPEED_UP`): +100% for 20 silk or
-  +50% for 10 silk, 60 minutes each. The runtime uses one before a walk of more than 400 units to a hunt
-  area (it buys one if none is held). The accessory shops' speed potions (91,150 / 258,180 gold) are not
+  +50% for 10 silk, 60 minutes each. The runtime keeps the +100% one on by itself and buys the next. The accessory shops' speed potions (91,150 / 258,180 gold) are not
   worth it. Berserk doubles speed for 60 s when you must run.
 - While the player is signed in beside the AI, the mall buys whatever it would on its own (pets included);
   what silk goes on is still decided by this skill. The control key may spend silk unless the player turned
   that off under Character keys: a refused purchase then says so; tell the player instead of retrying.
-- Vehicles (1 silk) triple run speed, but the hunt and its walks do not ride them yet: do not buy them.
+- Vehicles (1 silk) triple run speed: the hunt buys and rides one for its long walks by itself.
 - Attack pets (wolf, bear, fox, ... 99 silk) fight beside you from level 5; buy one only if the player asks.
 
 ## Never, unless the player asks

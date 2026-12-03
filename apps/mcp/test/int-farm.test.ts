@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { fightsGiants, sturdy, type SavedBuild } from "../src/builds";
 import { defaultPieces } from "../src/gacha";
 import { intWindow, judgeKills, type KillHits, lowPay, newIntFarm } from "../src/int-farm";
-import { areaOutgrown } from "../src/runtime-field";
+import { areaOutgrown } from "../src/outgrown";
 
 const kills = ( n: number, level: number, hits: number ): KillHits[] =>
 	Array.from( { length: n }, () => ({ level, hits }) );

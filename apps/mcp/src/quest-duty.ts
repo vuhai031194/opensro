@@ -47,8 +47,9 @@ const MIN_DROP_CHANCE = 20;
 const LEVEL_ABOVE = 1;
 // The hunt is not moved to, or held at, monsters further below the character
 // than this: their EXP is not worth the walk (playtest, 2026-11-29: a
-// level-20 archer walked back to level-1 monsters for a 20% drop).
-const FARM_BELOW = 6;
+// level-20 archer walked back to level-1 monsters for a 20% drop; owner,
+// 2026-12-03: "level 11 and still hitting level 1 monsters").
+const FARM_BELOW = 2;
 // Quests more than this many levels below the character pay too little.
 const LEVEL_BELOW = 8;
 // The farthest NPC or spawn a new quest may need.

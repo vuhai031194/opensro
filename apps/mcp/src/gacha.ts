@@ -290,11 +290,29 @@ async function makeRoom(
 	await sellJunk( c, build, false );
 	closeNpc( c );
 	await openStorage( c, nav, abort );
-	await storeAway( c, build, abort );
-	// Unrecorded, the sealed pieces stored here were never fetched: a level-25
-	// archer still wore no degree 3 (playtest, 2026-11-29).
-	remember();
+	try {
+		await storeAway( c, build, abort );
+	} finally {
+		// Unrecorded, the sealed pieces stored here were never fetched: a level-25
+		// archer still wore no degree 3 (playtest, 2026-11-29). Cut off in the
+		// middle too: a degree 4 bow lay there unknown (play, 2026-12-03).
+		remember();
+	}
 	closeNpc( c );
+}
+
+/*
+================
+roomForCards
+
+The bag's free slots for cards. While the world is entered again the bag's
+size is not known for a moment: read as full then, a bag half empty was
+cleared into the storage (play, 2026-12-03).
+================
+*/
+async function roomForCards( c: HeadlessClient ): Promise<number> {
+	await c.sleepUntil( () => freeBagSlots( c ) !== undefined, ITEM_WAIT_MS );
+	return (freeBagSlots( c ) ?? 0) - SPARE_SLOTS;
 }
 
 // ============================================================================
@@ -431,13 +449,13 @@ export async function gachaTrip( deps: GachaDeps, order: GachaOrder ): Promise<s
 		}
 		let card = bagItems( c ).find( i => i.slot >= BAG_FIRST_SLOT && i.codename === CARD );
 		if ( !card ) {
-			let room = (freeBagSlots( c ) ?? 0) - SPARE_SLOTS;
+			let room = await roomForCards( c );
 			if ( room < 1 ) {
 				await trade();
-				room = (freeBagSlots( c ) ?? 0) - SPARE_SLOTS;
+				room = await roomForCards( c );
 				if ( room < CARD_BATCH ) {
 					await clock.time( "clearing the bag", () => makeRoom( c, nav, build, abort, deps.remember ) );
-					room = (freeBagSlots( c ) ?? 0) - SPARE_SLOTS;
+					room = await roomForCards( c );
 				}
 				if ( room < 1 ) {
 					stop = "the bag cannot be freed: clear the bag and the storage (sro_storage action=clean)";

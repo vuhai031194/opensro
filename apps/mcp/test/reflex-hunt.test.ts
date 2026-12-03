@@ -454,7 +454,7 @@ test("Few arrows loaded: the bag's biggest stack tops the socket up, before it r
 	}
 });
 
-test("A learned speed skill is kept up like a buff, before any walk, and no scroll is bought", async () => {
+test("With no speed scroll to be had the learned speed skill is kept up like a buff, before any walk", async () => {
 	const { client, runtime, commands } = scriptedCharacter();
 	const GHOST_WALK = 113, g = client.gameplay as unknown as Record<string, unknown>;
 	g.skills = [ GHOST_WALK ];
@@ -465,7 +465,10 @@ test("A learned speed skill is kept up like a buff, before any walk, and no scro
 		speedUp( goal: { x: number; y: number; } ): Promise<void>;
 		usableBuffs( plan: HuntPlan ): number[];
 	};
+	// The mall's scroll doubles the speed, the skill adds a fifth (owner, 2026-12-03).
 	inner.mallRefusedUntil = 0;
+	assert.deepEqual( inner.usableBuffs( PLAN ), [], "the mall can be asked for a scroll" );
+	inner.mallRefusedUntil = Number.MAX_SAFE_INTEGER;
 	assert.deepEqual( inner.usableBuffs( PLAN ), [ GHOST_WALK ], "on the quickslots and kept up between fights" );
 	// A short walk too: the skill costs MP only.
 	await inner.speedUp( { x: 6540 + 50, y: 1510 } );
@@ -482,6 +485,7 @@ test("On an errand's walk the speed skill is cast again once it lapses", () => {
 	const GHOST_WALK = 113, g = client.gameplay as unknown as Record<string, unknown>;
 	g.skills = [ GHOST_WALK ];
 	g.skillCatalog = [ { id: GHOST_WALK, group: 1, level: 1, speedBuff: { active: true }, targetRequired: false } ];
+	(runtime as unknown as { mallRefusedUntil: number; }).mallRefusedUntil = Number.MAX_SAFE_INTEGER;
 	runtime.runTask( "an errand", () => new Promise( () => {} ) );
 	g.moving = true;
 	(runtime as unknown as { tick(): void; }).tick();
@@ -766,7 +770,7 @@ test("An out pet under the old mode is set once to take gear too, unless the mod
 	assert.equal( commands.filter( c => c.kind === "cos-behavior" ).length, 1 );
 });
 
-test("Without the speed skill a held speed scroll is read whenever the speed lapses, hunting included", async () => {
+test("A held speed scroll is read whenever the speed lapses, hunting included, the speed skill learned or not", async () => {
 	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
 	try {
 		const { client, runtime, commands, notes } = scriptedCharacter();
@@ -782,13 +786,14 @@ test("Without the speed skill a held speed scroll is read whenever the speed lap
 		inner.speedTick( Date.now() );
 		await new Promise( resolve => setImmediate( resolve ) );
 		assert.equal( commands.filter( c => c.kind === "item-use" ).length, 1 );
-		// The skill learned: the skill only, never a scroll.
+		// The skill learned: the faster scroll all the same.
 		mock.timers.tick( 60 * 60000 );
 		g.skills = [ 113 ];
 		g.skillCatalog = [ { id: 113, group: 1, level: 1, speedBuff: { active: true }, targetRequired: false } ];
 		inner.speedTick( Date.now() );
 		await new Promise( resolve => setImmediate( resolve ) );
-		assert.equal( commands.filter( c => c.kind === "item-use" ).length, 1 );
+		assert.equal( commands.filter( c => c.kind === "item-use" ).length, 2 );
+		assert.ok( !commands.some( c => c.kind === "skill" ) );
 	} finally {
 		mock.timers.reset();
 	}

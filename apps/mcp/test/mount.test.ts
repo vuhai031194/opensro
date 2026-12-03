@@ -34,6 +34,8 @@ function rider( seated: boolean ) {
 		},
 		localEntity: () => ({ mountedOn: state.on || undefined }),
 		note: () => undefined,
+		lastEventSeq: () => 0,
+		eventsSince: () => [],
 		async sleepUntil( done: () => boolean, ms: number ) {
 			for ( const end = Date.now() + ms; Date.now() < end; ) {
 				if ( done() ) return true;
