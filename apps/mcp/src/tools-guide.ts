@@ -430,7 +430,9 @@ function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 					masteryName( wait.held.id )
 				} ${wait.held.toLevel} waits for character level ${wait.held.fromLevel}: ${
 					build.gap === undefined ?
-						`every mastery goes up to the higher of 8 and your level less ${EARLY_GAP} below level ${LATE_GAP_FROM}, and ${LATE_GAP} from there.` :
+						`every mastery goes up to the higher of 8 and your level less ${EARLY_GAP}${
+							LATE_GAP === EARLY_GAP ? "" : ` below level ${LATE_GAP_FROM}, and ${LATE_GAP} from there`
+						}.` :
 						`this build holds every mastery at the higher of 8 and your level less ${build.gap}.`
 				}`
 			);
@@ -620,7 +622,7 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 					"set: false stops the runtime buying gear at the shops (only when the player asks); alone it changes the saved build"
 				),
 				gap: z.number().int().min( 0 ).max( 9 ).optional().describe(
-					"set: only when the player asks for one fixed mastery gap; leave out for the owner's schedule (1 below level 64, 3 from there)"
+					"set: only when the player asks for one fixed mastery gap; leave out for the owner's schedule (5)"
 				)
 			}
 		},

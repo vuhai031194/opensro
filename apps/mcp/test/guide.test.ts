@@ -339,16 +339,14 @@ test("The build plan never raises a mastery past the character level or the call
 	assert.deepEqual( capped.map( s => s.kind === "mastery" ? s.toLevel : 0 ), [ 4, 5 ] );
 });
 
-test("Masteries trail by 1 below level 64 and by 3 from there (owner's schedule)", () => {
+test("Masteries trail the level by 5 (owner's schedule)", () => {
 	assert.equal( masteryCap( 8 ), 8 );
 	assert.equal( masteryCap( 9 ), 8 );
-	assert.equal( masteryCap( 10 ), 9 );
-	assert.equal( masteryCap( 20 ), 19 );
-	assert.equal( masteryCap( 63 ), 62 );
-	assert.equal( masteryCap( 64 ), 62, "a raise already allowed stays allowed" );
-	assert.equal( masteryCap( 65 ), 62 );
-	assert.equal( masteryCap( 66 ), 63 );
-	assert.equal( masteryCap( 90 ), 87 );
+	assert.equal( masteryCap( 13 ), 8 );
+	assert.equal( masteryCap( 20 ), 15 );
+	assert.equal( masteryCap( 63 ), 58 );
+	assert.equal( masteryCap( 64 ), 59 );
+	assert.equal( masteryCap( 90 ), 85 );
 	assert.equal( masteryCap( 40, 7 ), 33, "a build's own gap holds throughout" );
 	assert.equal( masteryCap( 10, 7 ), 8 );
 });

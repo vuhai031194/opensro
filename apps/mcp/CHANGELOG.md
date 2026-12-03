@@ -11,6 +11,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 
 ## 0.7.8 - 2026-12-03
 
+- Mastery trở lại thấp hơn cấp nhân vật 5: để 1 thì EXP nhanh hơn nhưng SP chỉ đủ cho mastery vũ khí, hai hệ kia tụt lại rất xa.
 - Hỏi bãi săn từ một nơi xa luôn có trả lời trong khoảng 25 giây; bãi nào chưa kịp tính đường thì được ghi rõ.
 
 ## 0.7.7 - 2026-12-03

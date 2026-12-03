@@ -343,7 +343,7 @@ export function registerActionTools( ctx: Ctx ) {
 		{
 			title: "Masteries and skills",
 			description:
-				"Without arguments: list masteries (with the SP price of the next level), the skills learnable now, or the next unlocks. With mastery: raise that mastery one level. With skill: learn that skill. Mastery 0->1 is free; a mastery cannot pass the character level, and past mastery 8 it trails it by the build's gap: 1 below level 64, 3 from there (the owner's rule), or the build's own.",
+				"Without arguments: list masteries (with the SP price of the next level), the skills learnable now, or the next unlocks. With mastery: raise that mastery one level. With skill: learn that skill. Mastery 0->1 is free; a mastery cannot pass the character level, and past mastery 8 it trails it by the build's gap: 5 (the owner's rule), or the build's own.",
 			inputSchema: {
 				mastery: z.union( [ z.number().int(), z.string() ] ).optional(),
 				skill: z.union( [ z.number().int(), z.string() ] ).optional(),

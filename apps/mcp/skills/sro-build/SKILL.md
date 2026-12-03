@@ -55,10 +55,9 @@ session start or out of a hunt. It spends in this order:
 1. stat points by the build's style;
 2. new skill lines open now (a first heal, the next attack, the imbue) - the most value per SP;
 3. the first mastery up to its cap: the character level up to level 8; then every mastery, weapon and force
-   alike, trails the character by 1 below level 64 and by 3 from there (never under 8). The owner's schedule
-   (2026-12-03, 5 and 7 before it): each level of gap costs 10% of the EXP for 10% more SP. At a gap of 5 the way to 64
-   takes twice the kills of no gap and leaves thousands of SP unspent; at 1 it takes 1.1 times, and some skill
-   tiers wait a few levels for their SP, which is normal; from 64 the gap of 3 pays for what waited. A mastery already above the cap stays;
+   alike, trails the character by 5 (never under 8; the owner's rule, 2026-12-03). Each level of gap costs 10%
+   of the EXP for 10% more SP. A narrower gap levels faster and starves the build: at a gap of 1 the SP pays for
+   the weapon mastery only, and the two elements stay twenty levels behind. A mastery already above the cap stays;
 4. keeps a reserve: the price of the first mastery's next level, paid when the cap rises at the next
    level-up. A first mastery further above the cap (raised before the rule) keeps no reserve, and the SP
    goes to the steps below;

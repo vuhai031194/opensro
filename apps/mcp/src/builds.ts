@@ -460,14 +460,12 @@ HELD_GAP_FROM_LEVEL - 1 the masteries keep up with the level; from then on
 they trail it by the held gap. The server pays a gap of g (level minus the
 highest mastery) EXP x (1 - 0.1g) and skill EXP x (1 + 0.1g)
 (action/reward.go). The owner's schedule: EARLY_GAP below level
-LATE_GAP_FROM, LATE_GAP from there. Gap 5 (2026-11-29) was the narrowest
-whose kill SP buys every mastery and skill up to 64, at twice the kills of
-no gap, and left thousands of SP unspent; gap 1 (2026-12-03) takes 1.1 times
-the kills, and 6-9% of the SP the build would spend waits: a tier or two of
-some lines come a few levels late. From 64, gap 3 (2026-12-03, 7 before it)
-pays for what waited and for every skill to 90; gap 7 gave 30% of the EXP and
-left 500,000 SP unspent. A raise already allowed stays allowed. A build with a
-gap of its own (fixed) holds that one throughout.
+LATE_GAP_FROM, LATE_GAP from there, 5 in both (2026-12-03). A gap of 1 was
+tried that day for its EXP: the kills paid for the first mastery alone. At
+level 61 a bow's Pacheon stood at 60 with Fire and Lightning at 43, 21 to 25
+for one that began so, against 56 in all three at gap 5; a narrower gap than
+4 never keeps three masteries together. A raise already allowed stays
+allowed. A build with a gap of its own (fixed) holds that one throughout.
 ================
 */
 export function masteryCap( level: number, fixed?: number ): number {
@@ -761,8 +759,8 @@ const CHINESE_MASTERIES: ReadonlySet<number> = new Set( [
 const DASH_LIGHTNING_LEVEL = 32;
 const SHARD_LEVEL_CAP = 90;
 // The owner's gap schedule (masteryCap).
-export const EARLY_GAP = 1;
-export const LATE_GAP = 3;
+export const EARLY_GAP = 5;
+export const LATE_GAP = 5;
 export const LATE_GAP_FROM = 64;
 const HELD_GAP_FROM_LEVEL = 9;
 
