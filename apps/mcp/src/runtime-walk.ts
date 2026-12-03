@@ -62,13 +62,17 @@ const PACK_DEFENCES = 3;
 const PACK_WINDOW_MS = 150000;
 const PACK_SPAN = 100;
 // A fight on the way counts toward a pack only when it costs: HP under
-// PACK_HURT_PCT, or an attacker ranked or at most PACK_UNDER levels under
+// PACK_HURT_PCT, or an attacker ranked or at most WALL_UNDER levels under
 // the character. Level 27-30 monsters "held the way" of a level-39 blade
 // three times, each a return scroll and a gate back (playtest,
 // 2026-11-30). Hurt, the character goes by return scroll; else the hunt
 // moves on from where it stands.
 const PACK_HURT_PCT = 60;
 const PACK_UNDER = 5;
+// Counting a wall takes nearer ones: a level-68 archer at full HP, killing level
+// 61 to 63 in a few casts, was sent to another area after three such fights in
+// 11 s (play, 2026-12-03).
+const WALL_UNDER = 4;
 // Unhurt among unranked monsters this many levels of its own, the way is a
 // field: the hunt stays there (fieldOnTheWay).
 const PACK_FIELD_LEVELS = 3;
@@ -894,7 +898,7 @@ function packOnTheWay( rt: Runtime, plan: HuntPlan, here: WorldPoint ): boolean 
 	const striking = strikingNow( rt, here, now );
 	if ( fieldOnTheWay( rt, plan, here, now, level, striking ) ) return true;
 	const strong = rt.client.tracked().some( e =>
-		striking.has( e.gid ) && (!!e.rank || (e.level ?? level) >= level - PACK_UNDER)
+		striking.has( e.gid ) && (!!e.rank || (e.level ?? level) >= level - WALL_UNDER)
 	);
 	if ( !strong && hpPercent( rt ) >= PACK_HURT_PCT ) return false;
 	const near = (defencesOf.get( rt ) ?? []).filter( d =>

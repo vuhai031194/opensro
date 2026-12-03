@@ -15,7 +15,7 @@ wish; the model's own walk is given longer.
 
 ===========================================================================
 */
-import { placePoints, walkOrigin } from "./actions";
+import { inTown, placePoints, walkOrigin } from "./actions";
 import { betterArea } from "./areas";
 import { fightsGiants } from "./builds";
 import { distance, type WorldPoint } from "./geo";
@@ -32,6 +32,8 @@ const WALKED_ACT_MS = 5 * 60000;
 // A character in the world with no hunt ever started, or none stopped on
 // purpose, hunts on its own after this long (autoStart).
 const AUTO_START_MS = 3 * 60000;
+// How far around the hunt looks while the next area is searched.
+const MEANWHILE_RADIUS = 60;
 // sro_hunt_start's defaults, for a hunt the runtime starts itself.
 const AUTO_RADIUS = 80;
 const AUTO_LOOT_RADIUS = 25;
@@ -116,6 +118,35 @@ function pulseOf( rt: Runtime ): string {
 // The errand the watch saw last.
 const watchedTask = new WeakMap<Runtime, Runtime["task"]>();
 
+// The plan whose next area is looked for, and the hunt that fills the wait.
+const searched = new WeakMap<Runtime, HuntPlan>();
+const meanwhile = new WeakMap<Runtime, HuntState>();
+
+/*
+================
+huntMeanwhile
+
+While the next area is looked for, the character in the field hunts where it
+stands: one stood two minutes among monsters beating its pet, the search still
+at work (play, 2026-12-03; owner: idle is a fault). Not where it just died. True
+when that hunt began; moveOn ends it with the area found.
+================
+*/
+function huntMeanwhile( rt: Runtime ): boolean {
+	const here = rt.client.localPosition()?.point, plan = searched.get( rt ), kept = rt.lastPlan;
+	if (
+		!here || !plan || DIED_REASON.test( rt.watch.reason ) || rt.hunt || rt.task || rt.recovery || rt.held() ||
+		rt.client.isDead() || inTown( rt.client )
+	) return false;
+	rt.startHunt( { ...plan, center: here, radius: MEANWHILE_RADIUS, targets: [], stay: true } );
+	if ( !rt.hunt ) return false;
+	meanwhile.set( rt, rt.hunt );
+	// The plan to resume, and to save, stays the one the search is for.
+	rt.lastPlan = kept;
+	rt.save();
+	return true;
+}
+
 /*
 ================
 watchdogTick
@@ -147,6 +178,7 @@ export function watchdogTick( this: Runtime, now: number ): boolean {
 		w.gainAt = now;
 	}
 	if ( autoStart( this, now ) ) return true;
+	if ( w.moving && w.wanted && huntMeanwhile( this ) ) return true;
 	if ( !w.wanted || w.moving || this.recovery || this.follow || this.held() || waitingForPartner( this, now ) ) {
 		return false;
 	}
@@ -308,6 +340,7 @@ owner: idle is a fault).
 export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false, afterTask = false ): Promise<void> {
 	const w = this.watch, level = this.client.gameplay?.progression?.level;
 	w.moving = true;
+	searched.set( this, plan );
 	let next = plan;
 	try {
 		const origin = walkOrigin( this.client, this.home );
@@ -325,7 +358,9 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false, a
 				current: plan.center,
 				supply: placePoints( "Herbalist" ),
 				...caution,
-				window: this.farmWindowNow( level )
+				window: this.farmWindowNow( level ),
+				// The character stands, or fights where it stands, until the answer.
+				quick: true
 			};
 			let found = await betterArea( atlas, query, walks );
 			if ( !found && mustMove ) {
@@ -347,11 +382,13 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false, a
 		this.client.note( "hunt", `Area check: ${error instanceof Error ? error.message : String( error )}` );
 	} finally {
 		w.moving = false;
+		const waiting = meanwhile.get( this );
+		meanwhile.delete( this );
 		// The errand that asked for the search (packOnTheWay) still runs:
 		// it starts the hunt as it ends, not never.
 		if ( afterTask && this.task && !this.hunt && w.wanted ) w.after = next;
 		// The search takes a while: the model may have acted meanwhile.
-		if ( w.wanted && !this.hunt && !this.task && !this.held() ) {
+		if ( w.wanted && (!this.hunt || this.hunt === waiting) && !this.task && !this.held() ) {
 			if ( mustMove && next === plan ) {
 				this.client.note(
 					"hunt",

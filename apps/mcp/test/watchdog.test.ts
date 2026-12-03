@@ -15,7 +15,7 @@ import { ChatGuard } from "../src/policy";
 import { type HuntPlan, Runtime } from "../src/runtime";
 import { recentDangers } from "../src/runtime-escape";
 import type { HuntState } from "../src/runtime-shared";
-import { idleSummary } from "../src/runtime-watchdog";
+import { idleSummary, moveOn } from "../src/runtime-watchdog";
 import { leaveStuckArea } from "../src/runtime-field";
 
 const PLAN = { center: { x: 100, y: 100, dungeon: false }, radius: 50, targets: [] } as unknown as HuntPlan;
@@ -270,6 +270,33 @@ test("an area search reads as choosing the next area, not idle", () => {
 	assert.equal( idleSummary( rt ), "idle" );
 	rt.watch.moving = true;
 	assert.match( idleSummary( rt ), /choosing the next area/ );
+});
+
+test("while the next area is looked for, the character hunts where it stands", async () => {
+	// Play, 2026-12-03: two minutes among monsters beating its pet, "choosing the next area".
+	const { rt, client, at } = fixture();
+	const spy = rt as unknown as Record<string, unknown>, plans: HuntPlan[] = [];
+	Object.assign( client, { isDead: () => false, note: () => 0 } );
+	Object.assign( at, { x: 5000, y: 5000 } );
+	spy.areaCaution = () => {
+		throw new Error( "no atlas here" );
+	};
+	spy.startHunt = ( plan: HuntPlan ) => {
+		plans.push( plan );
+		rt.hunt = { plan } as HuntState;
+		rt.lastPlan = plan;
+	};
+	spy.save = () => undefined;
+	const far = { ...PLAN, center: { x: 9000, y: 9000, dungeon: false } };
+	rt.hunt = null;
+	rt.watch.moving = true;
+	const done = moveOn.call( rt, far );
+	assert.equal( rt.watch.moving, true );
+	assert.equal( rt.watchdogTick( 1000 ), true );
+	assert.deepEqual( [ plans[0]!.center.x, plans[0]!.stay ], [ 5000, true ], "here, meanwhile" );
+	assert.equal( rt.lastPlan, PLAN, "the plan to resume stays" );
+	await done;
+	assert.equal( plans.at( -1 )!.center.x, 9000, "then the area the search gave" );
 });
 
 test("an unpinned patrol stuck tries its centre nearby first, and leaves only when stuck there again", async () => {

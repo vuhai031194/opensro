@@ -78,6 +78,10 @@ const CARE_HP_PCT = 50;
 const CARE_GAP_MS = 2500;
 // What a visit to the stable brings the stock up to, and the share of the gold it may take.
 const KEEP = { revival: 2, food: 4, hp: 20 } as const;
+// With this much gold more Grass of Life: on a hard field the pet lay dead ten
+// minutes, the next errand far off (play, 2026-12-03).
+const RICH = 1000000;
+const REVIVAL_RICH = 5;
 const GOLD_SHARE = 0.3;
 const PRICES = { revival: 25000, food: 1000, hp: 400 } as const;
 
@@ -380,7 +384,9 @@ export function stableNeeds( c: HeadlessClient ): { name: string; quantity: numb
 	const has = { revival: count( c, REVIVAL ), food: count( c, FOOD ), hp: count( c, PET_HP ) };
 	const hungry = (pet?.satiety ?? HUNGRY) < HUNGRY && !has.food;
 	if ( has.revival && !hungry ) return [];
-	let purse = Number( c.gameplay?.progression?.gold ?? 0 ) * GOLD_SHARE;
+	const gold = Number( c.gameplay?.progression?.gold ?? 0 ),
+		keep = { ...KEEP, ...(gold >= RICH ? { revival: REVIVAL_RICH } : {}) };
+	let purse = gold * GOLD_SHARE;
 	const needs: { name: string; quantity: number; }[] = [];
 	for (
 		const [what, name] of [
@@ -389,7 +395,7 @@ export function stableNeeds( c: HeadlessClient ): { name: string; quantity: numb
 			[ "hp", "item_etc_cos_hp_potion_02" ]
 		] as const
 	) {
-		const quantity = Math.min( KEEP[what] - has[what], Math.floor( purse / PRICES[what] ) );
+		const quantity = Math.min( keep[what] - has[what], Math.floor( purse / PRICES[what] ) );
 		if ( quantity <= 0 ) continue;
 		purse -= quantity * PRICES[what];
 		needs.push( { name, quantity } );
