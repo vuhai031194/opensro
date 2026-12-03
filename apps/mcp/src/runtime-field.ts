@@ -19,6 +19,8 @@ import type { HeadlessClient } from "./client";
 import { farmWindow, type FarmWindow } from "./farm";
 import { areaOutgrown, fastWindow, outgrownWalk, stillPays } from "./outgrown";
 import { rideItem, RIDING } from "./mount";
+import { patrolPoints } from "./patrol";
+import { noteKept } from "./runtime-stay";
 import { traveller, viaText } from "./travel";
 import { fmtPoint } from "./context";
 import { loadAtlas } from "./tools-guide";
@@ -36,13 +38,12 @@ import type { Runtime } from "./runtime";
 // interest blocks, which can be as little as ~60 units in some
 // directions. A hunt that sees nothing patrols its area to find more.
 const PATROL_IDLE_MS = 1000;
-const PATROL_POINTS = 6;
-const PATROL_RING = 0.7;
 const PATROL_REACHED = 4;
 // One click carries the mover at most 25 units (see nav.ts).
 const PATROL_STEP = 22;
-// A ring point not approached for this long is skipped (a wall, a cliff).
-const PATROL_STUCK_MS = 6000;
+// A patrol point not approached for this long is skipped (a wall, a cliff),
+// before the patrol counts as frozen.
+const PATROL_STUCK_MS = 2500;
 // A patrol that has not moved PATROL_MOVED in PATROL_FROZEN_MS is frozen
 // (patrolFrozen): it walks the route back to the area's centre, and a
 // second freeze at one centre within PATROL_REFREEZE_MS moves the hunt to
@@ -513,6 +514,7 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 			!fast && !thin && !low && !tooHigh && mean !== undefined &&
 			this.paysStill( h.plan.center, level, level - mean )
 		) {
+			noteKept( this, h, level - mean, measuredRate( this, h.plan.center ) ?? 0 );
 			return;
 		}
 		if (
@@ -693,9 +695,9 @@ export function farmCounters( this: Runtime, now: number ): FarmCounters {
 ================
 patrolTick
 
-Nothing to fight in sight: after a short wait, walk a ring of points
-inside the search radius (widenTick), one short click at a time, so new
-monsters come into view. The ring also keeps the hunter on its leash.
+Nothing to fight in sight: after a short wait, walk a round of the nests
+inside the search radius (patrol.ts), one short click at a time, so new
+monsters come into view. The round also keeps the hunter on its leash.
 A fight on the way never patrols: it walks on to its plan.
 ================
 */
@@ -732,27 +734,23 @@ export function patrolTick( this: Runtime, h: HuntState, here: WorldPoint, heigh
 		h.patrolling = true;
 		this.client.note( "hunt", "No monster in sight: patrolling the hunting area" );
 	}
-	const ring = h.reach * PATROL_RING,
-		point = () => {
-			const angle = (h.patrolIndex / PATROL_POINTS) * Math.PI * 2;
-			return { x: h.plan.center.x + Math.cos( angle ) * ring, y: h.plan.center.y + Math.sin( angle ) * ring };
-		};
-	// A ring point past a ranked monster the hunt leaves alone is passed
+	const round = patrolPoints( this, h ), point = () => round[h.patrolIndex % round.length]!;
+	// A point past a ranked monster the hunt leaves alone is passed
 	// over; with every one so, the patrol waits where it stands.
 	let tries = 0;
-	for ( ; tries < PATROL_POINTS && shunnedOnTheWay( this, h, here, point() ); tries++ ) {
-		h.patrolIndex = (h.patrolIndex + 1) % PATROL_POINTS;
+	for ( ; tries < round.length && shunnedOnTheWay( this, h, here, point() ); tries++ ) {
+		h.patrolIndex = (h.patrolIndex + 1) % round.length;
 		h.patrolBest = Infinity;
 		h.patrolBestAt = now;
 	}
-	if ( tries === PATROL_POINTS ) return;
+	if ( tries === round.length ) return;
 	const wp = point(), left = Math.hypot( wp.x - here.x, wp.y - here.y );
 	if ( left < h.patrolBest - 1 ) {
 		h.patrolBest = left;
 		h.patrolBestAt = now;
 	}
 	if ( left <= PATROL_REACHED || now - h.patrolBestAt > PATROL_STUCK_MS ) {
-		h.patrolIndex = (h.patrolIndex + 1) % PATROL_POINTS;
+		h.patrolIndex = (h.patrolIndex + 1) % round.length;
 		h.patrolBest = Infinity;
 		h.patrolBestAt = now;
 		return;

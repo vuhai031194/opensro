@@ -19,7 +19,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Nhân vật mới: sau bộ Sun cấp 1, AI quay luôn vũ khí Sun cấp 2, 3 và 4 trước buổi săn đầu, tới cấp là cầm.
 - Có người mở màn hình xem không còn làm hỏng việc AI đang làm; mua đồ không làm màn hình xem nạp lại liên tục.
 - Bị đánh nặng trên đường đi săn: AI về thành hồi máu, không quay lại đúng chỗ đó; gặp quái cao hơn nhiều cấp thì đổi bãi luôn.
-- AI không còn kẹt ở Hẻm Tử Thần (tây Đôn Hoàng) và những chỗ đường chạy vòng xuống dưới vách đá.
+- AI không còn kẹt ở Hẻm Tử Thần và những chỗ đường vòng xuống dưới vách đá; hết quái thì đi tuần qua các ổ quái, không đi vào vách.
 - Chọn bãi mà đường đi qua quái cao hơn từ 5 cấp thì AI được cảnh báo trước; chờ hồi máu giữa đường thì uống bình, không đứng không.
 - Sang thành mới (như Đôn Hoàng) rồi đi săn thì AI đặt điểm hồi ở thành đó; vũ khí vừa quay không còn bị cất nhầm vào kho.
 - Nhân vật kiếm khiên hoặc đao khiên: mỗi lần quay Magic POP vũ khí thì quay luôn khiên Sun cùng cấp.

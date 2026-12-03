@@ -104,3 +104,25 @@ export async function warnStay( this: Runtime, h: HuntState, level: number ) {
 		this.client.note( "hunt", `Area check: ${error instanceof Error ? error.message : String( error )}` );
 	}
 }
+
+/*
+================
+noteKept
+
+Once a hunt, why a field under the character's level is not left
+(runtime-field.ts paysStill): kept without a word, it looked like a move that
+never came (play, 2026-12-03).
+================
+*/
+const keptTold = new WeakSet<HuntState>();
+
+export function noteKept( rt: Runtime, h: HuntState, below: number, rate: number ) {
+	if ( keptTold.has( h ) ) return;
+	keptTold.add( h );
+	rt.client.note(
+		"hunt",
+		`Monsters here are ${Math.round( below )} levels under you, but no field known pays more than its ${
+			Math.round( rate )
+		} EXP a minute: staying`
+	);
+}
