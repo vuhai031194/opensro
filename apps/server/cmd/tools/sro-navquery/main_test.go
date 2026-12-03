@@ -54,3 +54,30 @@ func TestSmoothRouteKeepsToTheSurfaceOfTheRoute(t *testing.T) {
 		t.Fatal("premise: the way no longer leads off the ledge")
 	}
 }
+
+/*
+================
+TestAStaleSurfaceIsNotBelieved
+
+By Hotan (Ravine side, -209,674) with the surface of a rock 180 units off.
+================
+*/
+func TestAStaleSurfaceIsNotBelieved(t *testing.T) {
+	authority := movement.NewAuthorityValidator(gamedatatest.Paths(t).WorldAuthorityDir)
+	at := pose{Region: 24453, X: 1753.3, Y: -172, Z: 980.01}
+	truth := serve(authority, request{Op: "owner", At: at})
+	if !truth.OK || truth.Owner == nil {
+		t.Fatalf("premise: no ground there: %s", truth.Error)
+	}
+	stale := simulation.NavOwner{Kind: simulation.NavOwnerObject}
+	stale.Object.Surface = 24453
+	if kept, _, ok := authority.ResolveNavOwner(spawn(at), stale); !ok || kept.Kind != simulation.NavOwnerObject {
+		t.Fatalf("premise: the resolver no longer keeps a wrong hint: %+v", kept)
+	}
+	if reply := serve(authority, request{Op: "owner", At: at, Owner: &stale}); reply.Owner == nil || *reply.Owner != *truth.Owner {
+		t.Fatalf("the stale surface came back: %+v", reply.Owner)
+	}
+	if kept := walkerOwner(authority, at, truth.Owner); kept == nil {
+		t.Fatal("the right surface is not believed")
+	}
+}

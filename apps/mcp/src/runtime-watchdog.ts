@@ -113,6 +113,9 @@ function pulseOf( rt: Runtime ): string {
 	return `${c.kills}|${c.expGained}|${p?.gold ?? ""}|${bag}`;
 }
 
+// The errand the watch saw last.
+const watchedTask = new WeakMap<Runtime, Runtime["task"]>();
+
 /*
 ================
 watchdogTick
@@ -129,6 +132,12 @@ export function watchdogTick( this: Runtime, now: number ): boolean {
 		w.pulse = pulse;
 		w.at = here ? { x: here.x, y: here.y } : null;
 		w.since = now;
+	}
+	// An errand's time is its own: one begun after minutes of standing was given
+	// up the same second (play, 2026-12-03).
+	if ( this.task !== watchedTask.get( this ) ) {
+		watchedTask.set( this, this.task );
+		if ( this.task ) w.since = now;
 	}
 	const gain = `${c.kills}|${c.expGained}`;
 	const gained = gain !== w.gain;

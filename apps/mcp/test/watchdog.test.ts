@@ -61,6 +61,18 @@ test("an idle character with a wanted hunt hunts again after a minute", () => {
 	assert.deepEqual( calls, [ "start" ] );
 });
 
+test("an errand begun after long standing has its own three minutes", async () => {
+	// Play, 2026-12-03: a walk was given up the second it began.
+	const { rt } = fixture();
+	rt.stopHunt( "asked to stop" );
+	rt.watchdogTick( 1000 );
+	rt.runTask( "walk to the hunting area", () => new Promise( () => {} ), false );
+	rt.watch.wanted = true;
+	assert.equal( rt.watchdogTick( 1000 + 10 * MINUTE ), false );
+	assert.equal( rt.watchdogTick( 1000 + 12 * MINUTE ), false );
+	assert.equal( rt.watchdogTick( 1000 + 13 * MINUTE ), true );
+});
+
 test("a character that moves is not idle", () => {
 	const { rt, at, calls } = fixture();
 	rt.watchdogTick( 1000 );

@@ -123,6 +123,10 @@ const regionSpanUnits = 1920.0
 // (a floor's own steps and slopes between two ways to one point).
 const sameHeightUnits = 15.0
 
+// staleOwnerUnits is how far a walk on the spot may end from it on the right
+// surface (wire quantization, an edge).
+const staleOwnerUnits = 20.0
+
 // maxLegUnits caps one smoothed leg (region-local units, 10 per map
 // unit): a click the AI sends stays within what a player sees on screen.
 const maxLegUnits = 600.0
@@ -257,7 +261,7 @@ func serve(authority *movement.WaterValidator, req request) answer {
 	reply := answer{ID: req.ID}
 	switch req.Op {
 	case "route":
-		owner := walkerOwner(req.Owner)
+		owner := walkerOwner(authority, req.From, req.Owner)
 		points, status, probes := planRouteFrom(authority, req.From, req.To, owner)
 		reply.Status = routeStatus(status)
 		reply.Probes = probes
@@ -271,7 +275,7 @@ func serve(authority *movement.WaterValidator, req request) answer {
 		}
 	case "clip":
 		var report movement.ClipReport
-		if owner := walkerOwner(req.Owner); owner != nil {
+		if owner := walkerOwner(authority, req.From, req.Owner); owner != nil {
 			report = authority.ClipMovementPathFrom(spawn(req.From), *owner, spawn(req.To))
 		} else {
 			report = authority.ClipMovementPath(spawn(req.From), spawn(req.To))
@@ -286,8 +290,8 @@ func serve(authority *movement.WaterValidator, req request) answer {
 		reply.OK = true
 	case "owner":
 		hint := simulation.NavOwner{}
-		if req.Owner != nil {
-			hint = *req.Owner
+		if owner := walkerOwner(authority, req.At, req.Owner); owner != nil {
+			hint = *owner
 		}
 		owner, height, ok := authority.ResolveNavOwner(spawn(req.At), hint)
 		reply.OK = ok && owner.Resolved()
@@ -314,11 +318,21 @@ func serve(authority *movement.WaterValidator, req request) answer {
 ================
 walkerOwner
 
-The caller's surface, when it names one.
+The caller's surface, when it names one that lies under the point. The
+server's resolver keeps a hint wherever the point is, pulled into the named
+cell: a caller that once named the wrong surface heard it back for ever. A
+rider by Hotan was planned from a ledge 600 units off and stood three minutes
+(play, 2026-12-03). A walk to where it stands tells: from a wrong surface it
+ends on that surface.
 ================
 */
-func walkerOwner(owner *simulation.NavOwner) *simulation.NavOwner {
+func walkerOwner(authority *movement.WaterValidator, at pose, owner *simulation.NavOwner) *simulation.NavOwner {
 	if owner == nil || !owner.Resolved() {
+		return nil
+	}
+	here := spawn(at)
+	report := authority.ClipMovementPathFrom(here, *owner, here)
+	if report.Outcome == movement.ClipNoCoverage || simulation.WorldDistance2D(report.Rest, here) > staleOwnerUnits {
 		return nil
 	}
 	return owner

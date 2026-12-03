@@ -11,6 +11,10 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 
 ## 0.7.8 - 2026-12-03
 
+- AI không mua giáp sắp phải thay: bậc kế tiếp chỉ còn trong 4 cấp thì nó chờ, để dành vàng.
+- Khổng lồ đã đánh máu xuống dưới 25% thì AI bỏ hẳn, không uống bình xong lại quay vào đánh.
+- AI không còn đứng kẹt mấy phút vì nhớ nhầm chỗ đang đứng (gặp ở bắc Hoà Điền khi cưỡi ngựa).
+- Chuyến đi vừa bắt đầu không còn bị hủy nhầm vì trước đó nhân vật đứng lâu.
 - Mastery trở lại thấp hơn cấp nhân vật 5: để 1 thì EXP nhanh hơn nhưng SP chỉ đủ cho mastery vũ khí, hai hệ kia tụt lại rất xa.
 - Hỏi bãi săn từ một nơi xa luôn có trả lời trong khoảng 25 giây; bãi nào chưa kịp tính đường thì được ghi rõ.
 

@@ -29,7 +29,6 @@ import { applyBuild, planFor, savedBuild } from "./growth";
 import { lineGeneration } from "./guide";
 import { skillGearFits } from "./gear";
 import {
-	buyUpgrades,
 	junkNow,
 	petSupplies,
 	keptGear,
@@ -54,6 +53,7 @@ import {
 	summoners,
 	summonPickupPet
 } from "./pets";
+import { buyUpgrades } from "./shop-gear";
 import { stableVisit } from "./attack-pet";
 import { controlSkillKind, nameForCodename, nameForSkill } from "./names";
 import { pickupFilter } from "./loot";

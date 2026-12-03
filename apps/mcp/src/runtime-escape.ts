@@ -14,15 +14,13 @@ runs with the Runtime as its this, and the class binds it by name.
 
 ===========================================================================
 */
-import { nearestPlace, recallToTown } from "./actions";
 import type { TrackedEntity } from "./client";
 import { distance, distanceToSegment, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { fightsGiants, sturdy } from "./builds";
 import { savedBuild } from "./growth";
-import { walkTo } from "./nav";
 import type { Runtime } from "./runtime";
 import { wornGearCasts } from "./runtime-control";
-import { type HuntState, type Kite, SNOW_SHIELD, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
+import { type HuntState, type Kite, SNOW_SHIELD, workingPlan } from "./runtime-shared";
 import type { TroubleSpot } from "./store";
 
 // A far stronger attacker is kited from this share of HP, and fought again
@@ -120,8 +118,6 @@ const TURNS_DEG = [ 0, 35, -35, 70, -70, 110, -110 ];
 const DASH_RAY = 900;
 const DASH_RAY_HEIGHT = 10000;
 const ESCAPE_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant", "unique", "titan" ] );
-// Runs toward town while something still strikes.
-const ESCAPE_RUNS = 6;
 const DANGER_KEPT_MS = 6 * 60 * 60000;
 const DANGERS_KEPT = 12;
 const SHUN_AFTER = 2;
@@ -142,15 +138,14 @@ const hpSeen = new WeakMap<Runtime, { at: number; hp: number; }[]>();
 // minutes later (playtest, 2026-11-30).
 const STRUCK_LATELY_MS = 10000;
 const struckAt = new WeakMap<Runtime, Map<number, number>>();
-// Struck at the start of a getaway, the character runs this long before
-// the return scroll: a hit cancels the teleport (playtest, 2026-11-30).
-const RUN_FIRST_MS = 6000;
 // A death within DIED_AGAIN_NEAR of another of the last DEATHS_RECENT_MS,
 // anyone's, on the way to a pinned area: that way kills (diedNear).
 const DIED_AGAIN_NEAR = 150;
 // A unique's region centre in its local decimetres (geo.ts toWorld; the
 // feed gives only the region, tools-uniques.ts).
 const REGION_CENTRE = 960;
+
+export { getAway } from "./runtime-getaway";
 
 type Position = NonNullable<ReturnType<Runtime["client"]["localPosition"]>>;
 
@@ -750,7 +745,8 @@ export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: numbe
 	const rounds = last && !gained ? last.rounds + 1 : 1;
 	h.kites.set( attacker.gid, { rounds, hp: attacker.hp } );
 	const leaving = !followed &&
-		(rounds > KITE_ROUNDS || h.skipped.has( attacker.gid ) || leftAtOnce( h, attacker, fightsGiants( build ) ));
+		(rounds > KITE_ROUNDS || h.skipped.has( attacker.gid ) ||
+			leftAtOnce( h, attacker, fightsGiants( build ) ));
 	h.kite = {
 		gid: attacker.gid,
 		since: Date.now(),
@@ -774,8 +770,28 @@ export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: numbe
 			Math.round( pct )
 		}% HP: holding it and getting clear`
 	);
+	if ( !leaving && pct < DASH_FIRST_PCT ) leaveForGood( this, h, h.kite, attacker, pct );
 	this.fireBerserk( `getting clear of ${attacker.name}` );
 	return true;
+}
+
+/*
+================
+leaveForGood
+
+Brought this low by it, a foe is not fought again: one potion took a level-82
+archer from 5% to "HP back", straight into the stunning giant that killed it
+(playtest, 2026-11-30). Judged as the kite begins too: at 21% a potion had HP
+over the line by the next look, and the same giant killed (play, 2026-12-03).
+================
+*/
+function leaveForGood( rt: Runtime, h: HuntState, kite: Kite, foe: TrackedEntity, pct: number ): Kite {
+	rememberDanger( rt, foe );
+	h.skipped.add( foe.gid );
+	const left = leftMonsters.get( rt ) ?? new Map<number, Left>();
+	leftMonsters.set( rt, left.set( foe.gid, { at: Date.now(), followed: false, forGood: true } ) );
+	rt.client.note( "hunt", `${foe.name} brought HP to ${Math.round( pct )}%: leaving it for good` );
+	return h.kite = { ...kite, leaving: true };
 }
 
 /*
@@ -903,17 +919,7 @@ export function kiteTick(
 		fleeToTown( this, h, foe );
 		return true;
 	}
-	// Brought this low by it, the foe is left for good: one potion took a
-	// level-82 archer from 5% to "HP back", straight into the stunning giant
-	// that killed it (playtest, 2026-11-30).
-	if ( !kite.leaving && !kite.swarm && pct < STAND_HP_PCT ) {
-		kite = h.kite = { ...kite, leaving: true };
-		rememberDanger( this, foe );
-		h.skipped.add( foe.gid );
-		const left = leftMonsters.get( this ) ?? new Map<number, Left>();
-		leftMonsters.set( this, left.set( foe.gid, { at: now, followed: false, forGood: true } ) );
-		this.client.note( "hunt", `${foe.name} brought HP to ${Math.round( pct )}%: leaving it for good` );
-	}
+	if ( !kite.leaving && !kite.swarm && pct < STAND_HP_PCT ) kite = leaveForGood( this, h, kite, foe, pct );
 	// A crowd still striking is not fought again, however full HP reads, and
 	// one that cannot be shaken off is left by return scroll: five Royal
 	// Guards took an archer from "HP back" to 12% in two seconds, twice, to
@@ -957,42 +963,4 @@ export function kiteTick(
 	}
 	if ( recovered && !crowd ) fightAgain( this, h, foe, now, "HP back" );
 	return true;
-}
-
-/*
-================
-getAway
-
-A return to town, else a run toward it, again while anything still strikes:
-one run of a few steps left the character standing inside the pack (play,
-2026-11-29).
-================
-*/
-export async function getAway( this: Runtime ): Promise<string> {
-	let where = "";
-	const struckNow = () => this.attackers().size > 0 || struckLately( this, Date.now() ).size > 0;
-	for ( let run = 0; run < ESCAPE_RUNS && !this.taskAborted && !this.client.isDead(); run++ ) {
-		// Struck at the start: run first, the scroll after (RUN_FIRST_MS).
-		const struck = run === 0 && struckNow();
-		if ( !struck && await recallToTown( this.client ) ) return "read a return scroll to town";
-		const town = nearestPlace( this.client, "Herbalist" );
-		if ( !town ) return "no town known to run to";
-		// Whatever strikes during the run, asked between its clicks.
-		let hit = false;
-		const r = await walkTo(
-			this.client,
-			this.deps.nav,
-			town.at,
-			struck ? RUN_FIRST_MS : TRIP_TIMEOUT_MS,
-			() => (hit ||= this.attackers().size > 0, this.taskAborted)
-		);
-		if ( r.arrived ) return `ran to ${town.name}`;
-		where = `ran as far as (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})`;
-		// Clear only when nothing struck during the run or lately: between a
-		// giant's swings no cast is open, the run read "clear of them" without
-		// the scroll, and the pinned hunt began again beside the giant, which
-		// killed the archer a minute later (sro-62, 2026-12-01).
-		if ( !hit && !struckNow() ) return `${where}, clear of them`;
-	}
-	return where || "did not get away";
 }

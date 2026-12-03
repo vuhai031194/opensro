@@ -19,6 +19,7 @@ import type { HeadlessClient } from "../src/client";
 import { loadNames } from "../src/names";
 import { repairAll } from "../src/actions";
 import { fitsBody, junkNow, keptGear, petSupplies, sellJunk, storeNow, takeFromPet, unloadPet } from "../src/outfit";
+import { waitsForNext } from "../src/shop-gear";
 import { PICKUP_BAND } from "../src/pets";
 
 // typeFlags of plain rows: an expendable (not equipment) and a weapon.
@@ -311,4 +312,13 @@ test("A refused sale that left no merchant selected selects it again", async () 
 	} as unknown as HeadlessClient;
 	assert.deepEqual( await sellJunk( client, undefined, false ), { count: 1, gold: 10 } );
 	assert.equal( selected, 1 );
+});
+
+test("Armour the next degree replaces within four levels is not bought", () => {
+	// Play, 2026-12-03: a degree 6 set at level 52, degree 7 on half an hour later.
+	const shelf = [ { typeFlags: 100, needs: 44 }, { typeFlags: 100, needs: 54 }, { typeFlags: 200, needs: 60 } ];
+	assert.equal( waitsForNext( shelf, 100, 52 ), true );
+	assert.equal( waitsForNext( shelf, 100, 49 ), false, "five levels of wear" );
+	assert.equal( waitsForNext( shelf, 100, 54 ), false, "the next is the one on the shelf" );
+	assert.equal( waitsForNext( shelf, 200, 52 ), false );
 });

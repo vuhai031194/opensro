@@ -22,7 +22,7 @@ import type { CosRecord, InventoryItem } from "@/engine/contracts/gameplay";
 import { equipmentSocket, itemActivation } from "@/engine/foundation/gameplay/item-activation";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { itemEquipmentOverlay } from "@/engine/foundation/ui/item-equipment-overlay";
-import { BAG_FIRST_SLOT, buy, freeBagSlots, openShop, POTION_KINDS, sell, goToNpc } from "./actions";
+import { BAG_FIRST_SLOT, freeBagSlots, openShop, POTION_KINDS, sell, goToNpc } from "./actions";
 import { scrollSurplus } from "./runtime-scrolls";
 import { surplusSupplies } from "./surplus";
 import type { HeadlessClient } from "./client";
@@ -53,9 +53,6 @@ const SALE_WAIT_MS = 5000;
 const WEAR_ROUNDS = 13;
 // Body armour classes (typeFlags bits 7-10): clothes 1/9, light 2/10, heavy 3/11.
 const BODY_CLASSES: ReadonlySet<number> = new Set( [ 1, 2, 3, 9, 10, 11 ] );
-// The order a shop's upgrades are bought in (owner, 2026-11-27): the weapon,
-// then chest and legs, then the rest of the armour, the shield, jewellery.
-const BUY_ORDER = [ 6, 1, 4, 0, 2, 3, 5, 7, 9, 10, 11, 12 ];
 // What the pet's bag hands over to the character's bag: recovery potions
 // and cures, arrows and bolts, every scroll (return, damage, resurrection,
 // speed). Moved only while the bag keeps PET_UNLOAD_FREE slots for drops.
@@ -319,7 +316,7 @@ A wear or a purchase of refObjId refused: one refused for the character
 itself (FOR_GOOD_REFUSALS) is never bought or worn again (judge).
 ================
 */
-function noteRefusal( refObjId: number, text: string | undefined ) {
+export function noteRefusal( refObjId: number, text: string | undefined ) {
 	const r = text ? parseRefusal( text ) : undefined;
 	if ( r?.family === "inventory" && FOR_GOOD_REFUSALS.has( r.code ) ) refusedForGood.add( refObjId );
 }
@@ -935,61 +932,4 @@ export async function sellJunk(
 		}
 	}
 	return { count, gold, ...(refused ? { refused } : {}) };
-}
-
-/*
-================
-buyUpgrades
-
-At the open shop: buy what beats the worn gear and the character can wear
-now, weapon first (BUY_ORDER), each within the gold above keepGold; wear
-it at once. The notes, one per item bought.
-================
-*/
-export async function buyUpgrades(
-	c: HeadlessClient,
-	build: SavedBuild | undefined,
-	keepGold: number,
-	stop: () => boolean = () => false
-): Promise<string[]> {
-	const notes: string[] = [];
-	const tried = new Set<number>();
-	for ( let round = 0; round < BUY_ORDER.length && !stop(); round++ ) {
-		const shop = c.gameplay?.shop;
-		if ( !shop?.offers.length ) break;
-		const budget = Number( c.gameplay?.progression?.gold ?? 0 ) - keepGold;
-		const goods = shop.offers
-			.filter( o => !tried.has( o.refObjId ) && Number( o.price ) > 0 && Number( o.price ) <= budget )
-			.flatMap( o => (o.items ?? []).slice( 0, 1 ).map( item => ({ o, item }) ) );
-		const j = judge( c, build );
-		const ups = findUpgrades( j.worn, goods.map( x => x.item ), j.style, j.wearable, j.kinds );
-		const pick = BUY_ORDER.map( socket => ups.find( u => u.socket === socket ) ).find( u => !!u );
-		if ( !pick ) break;
-		const offer = goods.find( x => x.item === pick.item )!.o;
-		tried.add( offer.refObjId );
-		const slotsBefore = new Set( (c.gameplay?.inventory ?? []).map( i => i.slot ) );
-		let spent = 0;
-		try {
-			const bought = await buy( c, { tab: offer.tab, slot: offer.slot }, 1, keepGold );
-			if ( !bought.bought ) continue;
-			spent = bought.spent;
-		} catch ( error ) {
-			noteRefusal( offer.refObjId, error instanceof Error ? error.message : String( error ) );
-			continue;
-		}
-		const landed = (c.gameplay?.inventory ?? []).find( i =>
-			i.slot >= BAG_FIRST_SLOT && !slotsBefore.has( i.slot ) && i.refObjId === offer.refObjId
-		);
-		const refused = landed ?
-			await moveAndWait( c, landed.slot, pick.socket === 12 ? 12 : undefined ) :
-			"not in the bag";
-		notes.push(
-			refused ?
-				`Bought ${itemLabel( pick.item )} for ${spent} gold, but could not wear it: ${refused}` :
-				`Bought and equipped ${itemLabel( pick.item )} for ${spent} gold${
-					pick.worn ? ` instead of ${itemLabel( pick.worn )}` : ""
-				} (+${pick.gain.toFixed( 1 )} score)`
-		);
-	}
-	return notes;
 }

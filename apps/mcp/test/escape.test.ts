@@ -235,6 +235,18 @@ test("a monster losing ground each round is fought to the end", () => {
 	}
 });
 
+test("a giant that had HP under a quarter as the kite began is not fought again after a potion", () => {
+	// Play, 2026-12-03: 21% HP, a potion, "HP back: fighting it again", dead 23 s later.
+	const f = fixture( [ NOVA ] );
+	f.vitals.hp = 600;
+	f.rt.escapeFrom( f.giant, 60 );
+	assert.equal( f.h.kite!.leaving, true );
+	const since = f.h.kite!.since;
+	f.vitals.hp = 2900;
+	f.tick( since + 5000 );
+	assert.notEqual( f.h.target, f.giant.gid );
+});
+
 test("a blow just landed starts the kite between two casts", () => {
 	const f = fixture( [ NOVA ] );
 	f.vitals.hp = 2900;
