@@ -25,6 +25,10 @@ The runtime casts skills at game speed. You choose the list once and change it o
    `skills` list does not take a new line: after a "Learned <new skill>" note, restart it with the list
    from `sro_guide topic=skills`. Pass `skills` to
    put area attacks first where monsters come in groups, or single-target ones for lone monsters.
+   A STR build attacks with its weapon's skills only (Bicheon, Heuksal or Pacheon; Warrior or Rogue): its
+   Fire, Cold, Lightning and Force skills serve their buffs (imbue, shields, speed, heals), never as
+   attacks, because their damage on STR stats is tiny (owner's rule). The runtime keeps them out of the
+   attacks by itself; never put one in `skills` for a STR build.
 3. Buffs: leave `buffs` out. The hunt then keeps up the build's imbue (pressed again in the middle of a
    fight, as it lapses after seconds), the learned guard, attack, hit and range buffs and the speed skill.
    An imbue costs MP every few seconds: keep MP potions up. A `buffs` list replaces all of that, so pass one

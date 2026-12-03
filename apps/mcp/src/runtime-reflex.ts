@@ -15,7 +15,7 @@ import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { walkTo } from "./nav";
 import { itemSearch } from "./names";
 import { RULE_COOLDOWN_S, ruleMatches, type Rule, type RuleView } from "./rules";
-import { diedNear, noteTrouble, struckLately } from "./runtime-escape";
+import { deathsAround, diedNear, noteTrouble, sharedTrouble, struckLately } from "./runtime-escape";
 import { TRIP_TIMEOUT_MS, describeGoal, formatDuration } from "./runtime-shared";
 import { crossToward } from "./travel";
 import type { HuntPlan } from "./runtime";
@@ -38,6 +38,55 @@ const DEATH_REVIVE_RETRY_MS = 10000;
 const DEATH_WINDOW_MS = 30 * 60000;
 const DEATHS_BEFORE_EASIER = 2;
 const DEATHS_BEFORE_STOPPING = 5;
+// The journal's lead-up kept with each of the last DEATHS_KEPT deaths in the
+// data folder (keepDeath).
+const DEATH_LEAD_MS = 30000;
+const DEATHS_KEPT = 5;
+
+interface KeptDeath {
+	readonly at: number;
+	readonly where?: { readonly x: number; readonly y: number; };
+	readonly lead: readonly string[];
+}
+
+/*
+================
+keepDeath
+
+The half minute of journal before a death, written to the data folder
+(deaths/<character>.json, the last DEATHS_KEPT): the journal lives in the
+process, and a player's next session started a new one; the 27 s a nuker
+sat at 18% HP before it died could not be read (sro-62, 2026-12-01). Once
+for each death, wherever it came: during a getaway, a walk or in town too
+(recoveryTick, every tick while dead).
+================
+*/
+const keptDeath = new WeakMap<Runtime, number>();
+
+export function keepDeath( rt: Runtime ) {
+	const store = rt.deps.store;
+	if ( !store ) return;
+	const fell = rt.client.eventsSince( 0 ).filter( e => e.kind === "death" ).at( -1 );
+	if ( !fell || keptDeath.get( rt ) === fell.seq ) return;
+	keptDeath.set( rt, fell.seq );
+	const now = fell.at;
+	const at = rt.client.localPosition()?.point;
+	const clock = ( ms: number ) => new Date( ms ).toTimeString().slice( 0, 8 );
+	const lead = rt.client.eventsSince( 0 ).filter( e => now - e.at <= DEATH_LEAD_MS && e.seq <= fell.seq ).map( e =>
+		`#${e.seq} ${clock( e.at )} [${e.kind}] ${e.text}`
+	);
+	const death: KeptDeath = {
+		at: now,
+		...(at ? { where: { x: Math.round( at.x ), y: Math.round( at.y ) } } : {}),
+		lead
+	};
+	try {
+		const kept = store.loadRecord<KeptDeath[]>( "deaths", rt.deps.character ) ?? [];
+		store.saveRecord( "deaths", rt.deps.character, [ ...kept, death ].slice( -DEATHS_KEPT ) );
+	} catch {
+		// A full or locked disk loses this record, never the revival.
+	}
+}
 // Fallen this far past the area's radius: a death on the way there.
 const ON_THE_WAY_SLACK = 60;
 // No revival where the character fell with a live monster this near: it
@@ -60,7 +109,8 @@ deathReflex
 
 A death in the middle of a hunt. Unless the playbook revives on its
 own (a revive rule), the character revives and goes back; the second death
-in DEATH_WINDOW_MS moves the hunt to an easier area, and the third stays in
+in DEATH_WINDOW_MS, or the second in one area within the hour, moves the
+hunt to an easier area, and the third stays in
 town and asks the model for a safer plan.
 ================
 */
@@ -69,6 +119,7 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	// A death lifts what was held against the skills: the refusal may have
 	// come with it, before the client knew the character was dead.
 	this.bench.forget( "skill:" );
+	keepDeath( this );
 	this.deathTimes = [ ...this.deathTimes.filter( t => now - t < DEATH_WINDOW_MS ), now ];
 	if ( this.rules.some( r => r.enabled !== false && r.do.action === "revive" ) ) return;
 	const area = `(${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})`;
@@ -84,6 +135,12 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	// death by it stops the hunt instead of a third walk that way (sro-94,
 	// 2026-11-30: one archer died twice at one dock 26 minutes apart).
 	const sameWay = pinned && away && diedNear( this, away, now ) ? away : undefined;
+	// Died in this area before within the hour, this character: not walked
+	// back to once more. One archer went back to Mt. Roc after each of three
+	// deaths in an evening, more than DEATH_WINDOW_MS apart (sro-94,
+	// 2026-12-01). Asked before this death is noted.
+	const mine = sharedTrouble( this ).filter( s => s.who === this.deps.character );
+	const diedHere = !pinned && !away && deathsAround( mine, plan.center, plan.radius, now ).length > 0;
 	if ( away ) noteTrouble( this, away, "death" );
 	// Fallen in the area: the others' area moves keep away from it for a while,
 	// packs of ordinary monsters too (Earth Ghosts, playtest 2026-11-30).
@@ -94,7 +151,11 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	for ( const e of this.client.tracked() ) {
 		if ( fell && e.rank && striking.has( e.gid ) ) noteTrouble( this, fell, "deadly", e.raw.refObjId );
 	}
-	const again = this.deathTimes.length >= DEATHS_BEFORE_EASIER || onTheWay;
+	// Fallen while leaving the area (a costly one, a stuck one): it is not
+	// gone back to. One was sent back to an area just judged at 9 potions a
+	// minute (playtest, 2026-12-01).
+	const leaving = !pinned && (!!this.unsticking || this.watch.moving);
+	const again = this.deathTimes.length >= DEATHS_BEFORE_EASIER || onTheWay || leaving || diedHere;
 	if ( sameWay ) {
 		this.recovery = { plan: null, diedAt: now, askedAt: 0 };
 		this.client.note(
@@ -152,6 +213,7 @@ the interrupted hunt, if there is one.
 */
 export function recoveryTick( this: Runtime ) {
 	const r = this.recovery, c = this.client, now = Date.now();
+	if ( c.isDead() ) keepDeath( this );
 	if ( !r ) return;
 	if ( c.isDead() ) {
 		if ( now - r.diedAt < DEATH_REVIVE_DELAY_MS ) return;

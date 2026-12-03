@@ -55,7 +55,7 @@ test("A far goal is reached by a gate that still lands far from it", async () =>
 	// Jangan's gate to Donwhang lands 2,030 units from a level-35 field.
 	const point = ( id: number, x: number ): [number, TeleportPoint] => [
 		id,
-		{ id, codename: `G${id}`, ref: id, zoneSymbol: `G${id}`, arrival: at( x, 1000 ) }
+		{ id, codename: `G${id}`, ref: id, zoneSymbol: `G${id}`, arrival: at( x, 1000 ), world: 1 }
 	];
 	const data: TeleportData = {
 		points: new Map( [ point( 1, 6400 ), point( 2, 3500 ) ] ),
@@ -76,7 +76,7 @@ test("A goal only two teleports lead to is reached by the first of them", async 
 	// The walker's side of the map and the goal's meet by a ferry and a gate.
 	const point = ( id: number, x: number, y: number ): [number, TeleportPoint] => [
 		id,
-		{ id, codename: `G${id}`, ref: id, zoneSymbol: `G${id}`, arrival: at( x, y ) }
+		{ id, codename: `G${id}`, ref: id, zoneSymbol: `G${id}`, arrival: at( x, y ), world: 1 }
 	];
 	const data: TeleportData = {
 		points: new Map( [ point( 1, 2600, 0 ), point( 2, 1000, 0 ), point( 3, 1100, 100 ), point( 4, 3500, 2000 ) ] ),
@@ -106,7 +106,7 @@ test("A goal only two teleports lead to is reached by the first of them", async 
 test("A goal no route goes straight to is walked round by a landmark, before any far teleport", async () => {
 	const point = ( id: number, x: number, y: number ): [number, TeleportPoint] => [
 		id,
-		{ id, codename: `G${id}`, ref: id, zoneSymbol: `G${id}`, arrival: at( x, y ) }
+		{ id, codename: `G${id}`, ref: id, zoneSymbol: `G${id}`, arrival: at( x, y ), world: 1 }
 	];
 	const data: TeleportData = {
 		points: new Map( [ point( 1, 1600, 0 ), point( 2, 1000, 0 ) ] ),

@@ -15,8 +15,7 @@ import type { GroundPickQuery } from "@/engine/contracts/navigation";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { skillCooldown } from "@/engine/foundation/gameplay/skill-cooldowns";
 import { BERSERK_FULL, type TrackedEntity } from "./client";
-import { distance, fromWorld, type WorldPoint } from "./geo";
-import { leaveDeadGround } from "./runtime-field";
+import { distance, type WorldPoint } from "./geo";
 import { deadlySpecies } from "./runtime-escape";
 import { dismountSoon } from "./mount";
 import { MODE_EQUIPMENT, ownPets, pickupOn, petLoots } from "./pets";
@@ -24,9 +23,9 @@ import { lineTo, walkTo } from "./nav";
 import { nameForCodename, nameForSkill } from "./names";
 import { GENERIC_BENCH_MS, type Refusal, refusalMeaning, REFUSALS_TO_BENCH } from "./refusals";
 import { pickupFilter, pickupWanted } from "./loot";
-import { drinkForMp, holdFreshSkill, restBeforeNext } from "./runtime-control";
+import { drinkForMp, holdFreshSkill, knockdownRefused, restBeforeNext } from "./runtime-control";
 import { selfHealTick, STRONG_LEVELS, STRONG_RANKS } from "./runtime-control";
-import { type HuntState, PICKUP_TRIES, shootingDry, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
+import { type HuntState, PICKUP_TRIES, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
 import type { Runtime } from "./runtime";
 
 const CAST_GAP_MS = 900;
@@ -42,13 +41,6 @@ const LEFT_TOLD_MAX = 200;
 const DROP_SETTLE_MS = 1500;
 const IMBUE_SKILL = /_GIGONGTA_/;
 const TARGET_TIMEOUT_MS = 45000;
-// A fight with no step taken (STALL_MOVED) and no HP off the target: after
-// STALL_RETRY_MS, a little over one attack's swing, the hunter steps up to
-// it for a clear shot, once per target, and attacks again; a target already
-// stepped to, or still unhurt after STALL_GIVE_UP_MS, is left (stallTick).
-const STALL_RETRY_MS = 2500;
-const STALL_GIVE_UP_MS = 7000;
-const STALL_MOVED = 1;
 // Another player this close to a monster is taken to be fighting it.
 const CONTESTED_RADIUS = 6;
 // A target this close to a ranked monster the plan does not fight counts
@@ -103,7 +95,7 @@ const BLOCKED_SKIP_AFTER = 4;
 // monster striking from behind a wall drew the self-defence back to it
 // after every skip, two minutes of refused casts and no kill (playtest,
 // 2026-11-27, North-Tiger Mt.).
-const WALLED_ATTACKER_MS = 30000;
+export const WALLED_ATTACKER_MS = 30000;
 // Walls between the hunter and its targets (route service clip and route,
 // owner's report 2026-11-27: a bow at the Qin-Shi tomb entrance picked
 // monsters across ledges, one after another). The nearest LINE_CANDIDATES
@@ -114,7 +106,7 @@ const WALLED_ATTACKER_MS = 30000;
 const LINE_CANDIDATES = 5;
 const LINE_FRESH_MS = 5000;
 const LINE_MOVED = 10;
-const LINE_DETOUR_MAX = 3;
+export const LINE_DETOUR_MAX = 3;
 const WALLED_SKIPS = 3;
 const WALLED_WINDOW_MS = 60000;
 // This many within WALLED_MOVE_MS leave the area: the shots kept hitting
@@ -242,60 +234,6 @@ export function huntTick( this: Runtime, h: HuntState ) {
 		c.command( { kind: "attack", gid: target.gid } );
 		h.lastAttackAt = now;
 	}
-}
-
-/*
-================
-stallTick
-
-The hunter neither moves nor hurts its target: something is wrong (owner,
-2026-11-28: standing still without attacking must be seen and handled at
-once; the hunt waited TARGET_TIMEOUT_MS on a target no shot reached).
-Mostly the shot is blocked with no word from the server: 39 stalls of 7 s
-in half an hour (play, 2026-11-29), so the hunter now closes in first, then
-leaves the target and notes it as stuck. True when it stepped or left.
-================
-*/
-export function stallTick(
-	this: Runtime,
-	h: HuntState,
-	target: TrackedEntity,
-	here: WorldPoint,
-	now: number
-): boolean {
-	const s = h.stall;
-	if ( !s || s.gid !== target.gid || s.hp !== target.hp || distance( here, s.at ) > STALL_MOVED ) {
-		h.stall = { gid: target.gid, hp: target.hp, at: here, since: now, retried: false };
-		return false;
-	}
-	const still = now - s.since;
-	// Closed in on it once already and still no hurt: waiting longer is waste.
-	const stepped = h.steppedTo === target.gid;
-	if ( still >= STALL_GIVE_UP_MS || stepped && still >= STALL_RETRY_MS ) {
-		h.skipped.add( target.gid );
-		this.walledUntil.set( target.gid, now + WALLED_ATTACKER_MS );
-		h.target = 0;
-		h.stall = null;
-		this.client.note(
-			"stuck",
-			`No damage on ${target.name} for ${
-				Math.round( still / 1000 )
-			} s while standing still: taking another target`
-		);
-		// Shots missed for want of arrows say nothing about the ground.
-		if ( !shootingDry( this.client.gameplay?.inventory ?? [] ) ) leaveDeadGround( this, h, here, now );
-		return true;
-	}
-	if ( !s.retried && still >= STALL_RETRY_MS ) {
-		h.stall = { gid: target.gid, hp: target.hp, at: here, since: now, retried: true };
-		h.steppedTo = target.gid;
-		// The next stall counts from the step; the attack follows when the
-		// walker stands again (huntTick).
-		h.lastAttackAt = 0;
-		void this.stepAround( h, target );
-		return true;
-	}
-	return false;
 }
 
 /*
@@ -577,6 +515,8 @@ export function skillRefused( this: Runtime, now: number, code: number ) {
 		case BROKEN_WEAPON_REFUSAL:
 			return this.weaponBroken( now );
 		case WRONG_TARGET_REFUSAL:
+			// No lost target when the skill wants a knocked-down one.
+			if ( knockdownRefused( this, row, key, name, now ) ) return;
 			return this.targetLost();
 	}
 	const count = (this.skillRefusals.get( id ) ?? 0) + 1;
@@ -695,17 +635,18 @@ useItem
 
 Use a bag item for the runtime, unless a refusal benched it
 (itemRefused). Potions pass benchable false: the bench never keeps
-one from a character in danger. True when the use was sent.
+one from a character in danger, and the gauge drunk for (noteDrink).
+True when the use was sent.
 ================
 */
-export function useItem( this: Runtime, slot: number, benchable = true ): boolean {
+export function useItem( this: Runtime, slot: number, benchable = true, lane?: "hp" | "mp" ): boolean {
 	const item = (this.client.gameplay?.inventory ?? []).find( i => i.slot === slot );
 	const codename = item?.codename ?? "";
 	if ( benchable && codename && this.bench.benched( `item:${codename}`, Date.now(), this.fingerprint ) ) {
 		return false;
 	}
 	this.client.command( { kind: "item-use", slot } );
-	noteDrink( this.client, codename );
+	noteDrink( this.client, codename, lane );
 	if ( codename ) this.lastItemUse = { codename, at: Date.now() };
 	return true;
 }
@@ -750,32 +691,6 @@ export function lineBlocked( this: Runtime ) {
 		return;
 	}
 	if ( this.blockedCount >= BLOCKED_STEP_AFTER ) void this.stepAround( h, target );
-}
-
-/*
-================
-stepAround
-
-A target behind something: walk the route service's way around (its
-first corner), not a straight click into the wall; leave it at once when
-there is no way or the way is far longer than the line.
-================
-*/
-export async function stepAround( this: Runtime, h: HuntState, target: TrackedEntity ) {
-	const c = this.client, here = c.localPosition();
-	if ( !here ) return;
-	const line = await lineTo( c, this.deps.nav, target.pos ).catch( () => undefined );
-	if ( this.hunt !== h || h.target !== target.gid ) return;
-	const straight = distance( here.point, target.pos );
-	if (
-		line && !line.clear &&
-		(!line.corner || (line.route ?? Infinity) > LINE_DETOUR_MAX * Math.max( straight, 1 ))
-	) {
-		this.wallSkipped( h, target.gid, target.name );
-		return;
-	}
-	const to = line && !line.clear && line.corner ? line.corner : target.pos;
-	c.command( { kind: "move", destination: fromWorld( to.x, to.y, here.height ) } );
 }
 
 /*

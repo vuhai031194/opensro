@@ -15,12 +15,17 @@ import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission
 import type { SkillMetadata } from "@/engine/foundation/gameplay/skill-catalog";
 import { potionCount, potionSlot } from "./actions";
 import type { TrackedEntity } from "./client";
+import { distance, type WorldPoint } from "./geo";
 import { skillGearFits } from "./gear";
+import { WEAPON_MASTERIES } from "./builds";
 import { savedBuild } from "./growth";
 import { type ControlKind, controlSkillKind } from "./names";
+import { chasedNear, struckLately } from "./runtime-escape";
 import type { HuntState } from "./runtime-shared";
 import type { HuntPlan, Runtime } from "./runtime";
 
+// How long a knocked-down-only skill waits (runtime-combat.ts CHANGE_BENCH_MS).
+const KNOCKDOWN_BENCH_MS = 30 * 60000;
 const ANY_WEAPON = 0xff;
 const SHIELD_SOCKET = 7;
 // Strong: one of these ranks, or this many levels above the character.
@@ -102,7 +107,10 @@ export function restBeforeNext( rt: Runtime, h: HuntState, now: number ): boolea
 	const careful = stats === "int" || stats === "hybrid" && level >= REST_HYBRID_LEVEL;
 	const from = fresh ? REST_START_PCT : careful ? REST_FROM_PCT : 0;
 	const resting = since !== undefined ? pct < REST_TO_PCT && now - since < REST_MOST_MS : pct < from;
-	if ( !resting || h.target || rt.underAttack() ) {
+	// A monster that struck lately still near, even one left or walled: a
+	// blade sat down at 58% with the giant it had left behind it, and died
+	// 11 s later (playtest, 2026-11-30).
+	if ( !resting || h.target || rt.underAttack() || chasedNear( rt, struckLately( rt, now ) ) ) {
 		restingSince.delete( rt );
 		return false;
 	}
@@ -192,6 +200,58 @@ export function drinkForMp( rt: Runtime ): boolean {
 
 /*
 ================
+knockdownRefused
+
+A skill that wants a knocked-down target (reqc bit 0; its press admission
+is server-only, skilladmit.go) refuses a standing one with 0x3006. Taken
+for a lost target, it dropped target after target and left fields: a
+quarter of a sword build's events (playtest, 2026-11-30). The client sees
+no knockdown, so such a skill waits until the learned skills change. True
+when the refusal was that.
+================
+*/
+export function knockdownRefused(
+	rt: Runtime,
+	row: SkillMetadata | undefined,
+	key: string,
+	name: string,
+	now: number
+): boolean {
+	if ( !row?.admit?.serverOnly ) return false;
+	rt.benchAction(
+		key,
+		name,
+		"it needs a knocked-down target",
+		now + KNOCKDOWN_BENCH_MS,
+		"skills",
+		"the learned skills change"
+	);
+	return true;
+}
+
+/*
+================
+stallSeen
+
+What a stalled hunter saw of its target, so the cause can be told apart:
+an HP the client never learnt, a target out of reach, or no press at all
+(sro-62, 2026-12-01: a sword build stalled on a third of its targets, on
+a few species).
+================
+*/
+export function stallSeen( h: HuntState, target: TrackedEntity, here: WorldPoint, now: number ): string {
+	const away = target.pos ? `${Math.round( distance( here, target.pos ) )} units away` : "position unknown";
+	const pressed = Math.max( h.lastCastAt ?? 0, h.lastAttackAt ?? 0 );
+	const hp = target.hp === undefined ?
+		"HP unknown" :
+		target.maxHp ?
+		`HP ${Math.round( (target.hp / target.maxHp) * 100 )}%` :
+		`HP ${target.hp}`;
+	return `${hp}, ${away}, last press ${pressed ? `${Math.round( (now - pressed) / 1000 )} s ago` : "never"}`;
+}
+
+/*
+================
 wornGearCasts
 
 Whether the worn weapon, and the item pairs the row asks for (a shield),
@@ -224,9 +284,16 @@ export function attackSkills( this: Runtime, plan: HuntPlan ): readonly number[]
 	const learned = g?.skills ?? [];
 	const weapon = equippedWeaponKind( g?.inventory ?? [] );
 	const shield = g?.inventory?.find( i => i.slot === SHIELD_SOCKET )?.typeFlags ?? 0;
-	const key = `${weapon}|${shield}|${plan.skills.join( "," )}|${learned.join( "," )}`;
+	// A STR build attacks with its weapon's skills only; its force masteries
+	// serve their buffs: an element's nuke does little on STR stats (owner,
+	// 2026-12-01: "Đã chơi str thì chơi full skill của weapon, ko nên dùng các
+	// skill của Force để tấn công, chỉ dùng các skill buff thôi").
+	const str = savedBuild( this.deps.store, this.deps.character )?.stats === "str";
+	const key = `${weapon}|${shield}|${str}|${plan.skills.join( "," )}|${learned.join( "," )}`;
 	if ( key === this.autoRotationKey ) return this.autoRotation;
 	const catalog = g?.skillCatalog ?? [];
+	const forceAttack = ( id: number ) =>
+		str && !!catalog.find( s => s.id === id )?.masteries?.some( m => !WEAPON_MASTERIES.has( m.ID ) );
 	// Only skills the worn weapon can cast, by the rule the client's own
 	// basic-attack pick uses (weapon kinds against the primary weapon):
 	// a new Heuksal still holding the starter sword had every spear skill
@@ -257,8 +324,14 @@ export function attackSkills( this: Runtime, plan: HuntPlan ): readonly number[]
 			.map( s => s.id );
 	// Each line once, at the level learned.
 	// Slow and freeze skills wait for self-defence (controlTick).
-	const wanted = [ ...new Set( named.map( id => this.currentSkill( id ) ) ) ]
-		.filter( id => !controlSkillKind( id ) );
+	const lines = [ ...new Set( named.map( id => this.currentSkill( id ) ) ) ].filter( id => !controlSkillKind( id ) );
+	const wanted = lines.filter( id => !forceAttack( id ) ), forced = lines.filter( forceAttack );
+	if ( forced.length && plan.skills.length ) {
+		this.client.note(
+			"hunt",
+			`A STR build attacks with its weapon's skills: ${forced.length} force skill(s) kept for their buffs only`
+		);
+	}
 	this.autoRotation = wanted.filter( fits );
 	const dropped = wanted.filter( id => !fits( id ) );
 	if ( dropped.length && plan.skills.length ) {

@@ -16,8 +16,10 @@ import type { HeadlessClient } from "../src/client";
 import { fromWorld, toWorld, type WirePose } from "../src/geo";
 import { walkTo, type NavQuery, newGround } from "../src/nav";
 import { ChatGuard } from "../src/policy";
+import { crossToward } from "../src/travel";
 import { Runtime, type HuntPlan } from "../src/runtime";
 import { holdFreshSkill, restBeforeNext, restingLine, selfHealTick } from "../src/runtime-control";
+import { PLAN, scriptedCharacter } from "./reflex-fixture";
 
 // A click carries the mover this share of the way, then it stops.
 const CLICK_REACH = 0.8;
@@ -379,6 +381,8 @@ test("A spot with no route is stepped off, then the walk goes on", async () => {
 		available: () => true,
 		async ask( request: { op: string; to?: { region: number; x: number; y: number; z: number; }; } ) {
 			if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
+			// Walls all round: no step reaches the ground beside it.
+			if ( request.op === "clip" ) return { id: 0, ok: true, clear: false };
 			if ( asked++ === 0 ) return { id: 0, ok: false, status: "blocked" };
 			return { id: 0, ok: true, status: "ready", points: [ request.to ] };
 		}
@@ -387,6 +391,79 @@ test("A spot with no route is stepped off, then the walk goes on", async () => {
 	assert.equal( result.arrived, true );
 	assert.equal( asked, 2 );
 	assert.ok( clicks() >= 2, "one click off the spot, then the walk" );
+});
+
+test("A walker in a pocket no route leaves goes out by ground a step reaches", async () => {
+	// sro-94, 2026-12-01: by Hotan's fortress walls every route from (-125, 772) read blocked, while routes went
+	// from open ground 6 units south-west, the pocket's one open side.
+	const start = { x: 6300, y: 1140 };
+	const { client } = scriptedMover( start );
+	const aims: { x: number; y: number; }[] = [];
+	const command = client.command.bind( client );
+	client.command = (c => {
+		const destination = (c as { destination?: WirePose; }).destination;
+		if ( destination ) aims.push( toWorld( destination.regionId, destination.x, destination.z ) );
+		return command( c );
+	}) as typeof client.command;
+	type Pose = { region: number; x: number; y: number; z: number; };
+	const nav = {
+		available: () => true,
+		async ask( request: { op: string; from?: Pose; to?: Pose; } ) {
+			if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
+			const from = toWorld( request.from!.region, request.from!.x, request.from!.z );
+			const to = toWorld( request.to!.region, request.to!.x, request.to!.z );
+			if ( request.op === "clip" ) return { id: 0, ok: true, clear: to.x < start.x - 1 && to.y < start.y - 1 };
+			if ( Math.hypot( from.x - start.x, from.y - start.y ) < 1 ) return { id: 0, ok: false, status: "blocked" };
+			return { id: 0, ok: true, status: "ready", points: [ request.to ] };
+		}
+	} as unknown as NavQuery;
+	const result = await walkTo( client, nav, { x: 6340, y: 1140 }, 30000 );
+	assert.equal( result.arrived, true, result.note ?? "arrived" );
+	const out = aims[0]!;
+	assert.ok( Math.hypot( out.x - (start.x - 4.24), out.y - (start.y - 4.24) ) < 0.5, JSON.stringify( out ) );
+});
+
+test("A walk round by a landmark that is shut sets the landmark aside; one out of time does not", async () => {
+	// sro-94, 2026-12-01: the walk round by Hotan's fortress gate stuck seven times, planned the same each time.
+	const mark = { id: 151, codename: "GATE_KT_FORT_GATE2", ref: 1, zoneSymbol: "", arrival: { x: 6250, y: 1140 } };
+	const run = async ( walkMs: number ) => {
+		const { client } = scriptedMover( { x: 6300, y: 1140 } );
+		const aside: unknown[] = [], notes: string[] = [];
+		Object.assign( client, {
+			journeys: {
+				plan: async () => ({ walk: 50, round: mark }),
+				setAside: ( way: unknown ) => aside.push( way ),
+				holdRound: () => undefined,
+				dropRound: () => undefined
+			},
+			note: ( kind: string, words: string ) => notes.push( `${kind}: ${words}` ),
+			sleepUntil: async ( predicate: () => boolean, ms: number ) => {
+				for ( let waited = 0; waited < ms && !predicate(); waited += 5 ) {
+					await new Promise( resolve => setTimeout( resolve, 5 ) );
+				}
+				return predicate();
+			}
+		} );
+		const nav = {
+			available: () => true,
+			async ask( request: { op: string; } ) {
+				if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
+				return request.op === "clip" ?
+					{ id: 0, ok: true, clear: false } :
+					{ id: 0, ok: false, status: "blocked" };
+			}
+		} as unknown as NavQuery;
+		const why = await crossToward( client, nav, { x: 5000, y: 1140, dungeon: false }, walkMs );
+		return { why, aside, notes };
+	};
+	const shut = await run( 30000 );
+	assert.match( shut.why ?? "", /walking round by GATE_KT_FORT_GATE2/ );
+	assert.equal( shut.aside.length, 1 );
+	assert.ok(
+		shut.notes.some( n => /^route: GATE_KT_FORT_GATE2 left out of the way plans for 60 minutes/.test( n ) )
+	);
+	const late = await run( 1 );
+	assert.equal( late.aside.length, 0, "a walk out of time goes on the same way" );
 });
 
 test("A walk to and fro finds no new ground; one that goes on does", () => {
@@ -415,6 +492,27 @@ test("A walk the planner calls blocked from the walker's height is asked again f
 	const result = await walkTo( client, nav as unknown as NavQuery, { x: 6250, y: 1140 }, 30000 );
 	assert.equal( result.arrived, true );
 	assert.deepEqual( asked, [ 0, 5 ] );
+});
+
+test("A walker on a deck well above the ground is not sent a route from the ground below it", async () => {
+	// sro-62, 2026-12-01: an archer on a flat 166 over the ground, and a nuker on a deck 6 over it, got routes from the
+	// ground below, and every click toward them stayed on the deck.
+	const { client } = scriptedMover( { x: 6300, y: 1140 } );
+	const routesFrom: number[] = [];
+	const nav = {
+		available: () => true,
+		async ask( request: { op: string; from?: { y: number; }; to?: object; } ) {
+			if ( request.op === "height" ) return { id: 0, ok: true, height: -10 };
+			if ( request.op === "clip" ) return { id: 0, ok: true, clear: false };
+			routesFrom.push( request.from!.y );
+			return request.from!.y === -10 ?
+				{ id: 0, ok: true, status: "ready", points: [ request.to ] } :
+				{ id: 0, ok: false, status: "blocked" };
+		}
+	};
+	const result = await walkTo( client, nav as unknown as NavQuery, { x: 6250, y: 1140 }, 30000 );
+	assert.equal( result.arrived, false );
+	assert.ok( !routesFrom.includes( -10 ), "no route from beneath the deck" );
 });
 
 test("A walker where the map has no ground walks to the nearest ground with a route first", async () => {
@@ -590,4 +688,63 @@ test("Resting with plenty of HP potions drinks them up to three quarters; with f
 	assert.equal( restingLine( rt ), 75 );
 	held = 10;
 	assert.equal( restingLine( rt ), 0, "few potions: they are kept" );
+});
+
+test("After a fight on the way, the walk on waits for HP to come back", () => {
+	// sro-94, 2026-12-01: clear of a pack at 9% HP, an archer walked straight back into it and died.
+	const { client, runtime, notes } = scriptedCharacter();
+	let hp = 300;
+	(client as unknown as Record<string, unknown>).localVitals = () => ({ hp, maxHp: 1000 });
+	const inner = runtime as unknown as {
+		startDefence( plan: HuntPlan ): void;
+		hunt: { idleSince: number; } | null;
+		patrolTick( h: object, here: object, height: number, now: number ): void;
+	};
+	(runtime as unknown as { hitAt: number; }).hitAt = Date.now();
+	(client as unknown as Record<string, unknown>).tracked = () => [];
+	const far = { ...PLAN, center: { x: 7000, y: 1500, dungeon: false } };
+	inner.startDefence( far );
+	inner.hunt!.idleSince = Date.now() - 10000;
+	inner.patrolTick( inner.hunt!, { x: 6540, y: 1510, dungeon: false }, 0, Date.now() );
+	assert.ok( notes.some( n => /HP at 30%: recovering to 70% before walking on/.test( n.words ) ) );
+	assert.equal( runtime.task, null, "no walk yet" );
+	hp = 800;
+	inner.patrolTick( inner.hunt!, { x: 6540, y: 1510, dungeon: false }, 0, Date.now() );
+	const task = runtime.task as { name: string; } | null;
+	assert.match( task?.name ?? "", /walk to the hunting area/ );
+	runtime.stop();
+});
+
+test("A pinned plan struck three times on the way by its own target species hunts where it stands", () => {
+	// sro-94, 2026-12-01: a pinned archer walked 45 minutes through its own plan's species to reach the centre.
+	const { client, runtime, notes, state } = scriptedCharacter();
+	(client.gameplay as Record<string, unknown>).progression = { level: 80 };
+	const monster = ( search: string ) => ({
+		gid: 7,
+		kind: "monster",
+		level: 79,
+		hp: 100,
+		search,
+		pos: { x: 6545, y: 1512, dungeon: false },
+		raw: {}
+	});
+	let striking = monster( "niya shaman" );
+	(client as unknown as Record<string, unknown>).tracked = () => [ striking ];
+	(runtime as unknown as Record<string, unknown>).attackers = () => new Set( [ 7 ] );
+	const inner = runtime as unknown as { startDefence( plan: HuntPlan ): void; hunt: { plan: HuntPlan; } | null; };
+	const pinned = { ...PLAN, stay: true, targets: [ "Shaman" ], center: { x: 7000, y: 1500, dungeon: false } };
+	striking = monster( "niya royal guard" );
+	for ( const x of [ 6340, 6540, 6740 ] ) {
+		state.at = { x, y: 1510 };
+		inner.startDefence( pinned );
+	}
+	assert.ok( !notes.some( n => /hunting here/.test( n.words ) ), "another species: the pin holds" );
+	striking = monster( "niya shaman" );
+	for ( const x of [ 6340, 6540, 6740 ] ) {
+		state.at = { x, y: 1510 };
+		inner.startDefence( pinned );
+	}
+	assert.ok( notes.some( n => /struck 3 times on the way .*hunting here/.test( n.words ) ) );
+	assert.deepEqual( [ inner.hunt?.plan.center.x, inner.hunt?.plan.stay ], [ 6740, true ] );
+	runtime.stop();
 });

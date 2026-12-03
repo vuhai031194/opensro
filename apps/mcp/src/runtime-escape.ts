@@ -16,7 +16,7 @@ runs with the Runtime as its this, and the class binds it by name.
 */
 import { nearestPlace, recallToTown } from "./actions";
 import type { TrackedEntity } from "./client";
-import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
+import { distance, distanceToSegment, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { fightsGiants, sturdy } from "./builds";
 import { savedBuild } from "./growth";
 import { walkTo } from "./nav";
@@ -29,6 +29,10 @@ import type { TroubleSpot } from "./store";
 // from RECOVERED_HP_PCT.
 const KITE_HP_PCT = 50;
 const RECOVERED_HP_PCT = 85;
+// A kite lasts this long at least before HP back ends it: a level-58 nuker's
+// kites of a giant ended in "HP back" 0 to 1 s after each began, at 32%,
+// 61% and 26% HP, and the giant killed it (sro-62, 2026-12-01).
+const KITE_SETTLE_MS = 3000;
 // Under this the dash goes before the freeze, and under LAST_RESORT_PCT
 // with neither ready only the return to town is left.
 const DASH_FIRST_PCT = 25;
@@ -47,7 +51,10 @@ const STAND_HP_PCT = 35;
 // A kite still under STAND_HP_PCT this long is not working: the return to
 // town, before it is a death. The count is the character's (a kite begun
 // again, or a new hunt, does not restart it) and lapses after
-// KITE_UNSEEN_MS without a kite looking.
+// KITE_UNSEEN_MS without a kite looking. Once begun, only HP back over
+// KITE_HP_PCT ends it, not a potion's lift over STAND_HP_PCT for a moment:
+// a level-86 nuker leaving a giant went from 19% to dead in 18 s, HP
+// bobbing with the potions, and no flee to town began (sro-94, 2026-12-01).
 const KITE_FAILING_MS = 10000;
 const KITE_UNSEEN_MS = 5000;
 const kiteLow = new WeakMap<Runtime, { readonly since: number; readonly seen: number; }>();
@@ -57,16 +64,17 @@ const kiteLow = new WeakMap<Runtime, { readonly since: number; readonly seen: nu
 kiteFailing
 
 Whether the kites of this character have held HP under STAND_HP_PCT for
-KITE_FAILING_MS.
+KITE_FAILING_MS, not counting a lift short of KITE_HP_PCT.
 ================
 */
-function kiteFailing( rt: Runtime, low: boolean, now: number ): boolean {
-	if ( !low ) {
+export function kiteFailing( rt: Runtime, pct: number, now: number ): boolean {
+	const held = kiteLow.get( rt );
+	const live = held && now - held.seen <= KITE_UNSEEN_MS ? held : undefined;
+	if ( pct >= (live ? KITE_HP_PCT : STAND_HP_PCT) ) {
 		kiteLow.delete( rt );
 		return false;
 	}
-	const held = kiteLow.get( rt );
-	const since = held && now - held.seen <= KITE_UNSEEN_MS ? held.since : now;
+	const since = live?.since ?? now;
 	kiteLow.set( rt, { since, seen: now } );
 	return now - since >= KITE_FAILING_MS;
 }
@@ -77,12 +85,20 @@ const LEFT_MEMORY_MS = 10 * 60000;
 interface Left {
 	readonly at: number;
 	followed: boolean;
+	// Left because it brought HP low: never fought again (escapeFrom).
+	forGood?: boolean;
 }
+// A monster that struck lately this near keeps a rest from starting
+// (chasedNear).
+const CHASER_NEAR = 60;
 const leftMonsters = new WeakMap<Runtime, Map<number, Left>>();
 const GIANT_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant" ] );
 // HP under this share for this long while struck: a retreat (swarmed).
 const SWARM_HP_PCT = 35;
 const SWARM_LOW_MS = 6000;
+// Getting clear of a crowd, this many still striking: it is not fought
+// again, whatever HP reads (kiteTick).
+const SWARM_CROWD = 2;
 // Since when HP has been that low, across hunts: each fight on the way is a
 // new hunt of a few seconds, and a count held by the hunt never reached six.
 const lowHpSince = new WeakMap<Runtime, number>();
@@ -353,6 +369,33 @@ export function deadlySpecies( rt: Runtime ): Set<number> {
 	return new Set( sharedTrouble( rt ).filter( s => s.kind === "deadly" && s.species ).map( s => s.species! ) );
 }
 
+/*
+================
+shunnedOnTheWay
+
+Whether a live ranked monster the hunt leaves alone (a rank out of its
+plan, or a deadly species) stands within PATROL_SHUN of the walk from
+from to to: a patrol that walks by one pulls it in. The ring went on
+walking whatever stood on it (sro-94, 2026-12-01, after a level-85 archer
+died on patrol at Mt. Roc with a giant Antelope by).
+================
+*/
+const PATROL_SHUN = 30;
+
+export function shunnedOnTheWay(
+	rt: Runtime,
+	h: HuntState,
+	from: { x: number; y: number; },
+	to: { x: number; y: number; }
+): boolean {
+	const deadly = deadlySpecies( rt );
+	return rt.client.tracked().some( e =>
+		e.kind === "monster" && e.hp !== 0 && !!e.rank &&
+		(!h.plan.ranks.includes( e.rank ) || deadly.has( e.raw.refObjId )) &&
+		distanceToSegment( e.pos, from, to ) <= PATROL_SHUN
+	);
+}
+
 const SHARED_READ_MS = 60000;
 const sharedRead = new WeakMap<Runtime, { at: number; spots: TroubleSpot[]; doubtful: TroubleSpot[]; }>();
 
@@ -509,6 +552,23 @@ export function threatTick(
 	return recent.some( e => this.escapeFrom( e, level, fast ) ) || swarmed( this, h, recent, here, now, fast );
 }
 
+/*
+================
+chasedNear
+
+Whether a live monster of struck (the ones that struck lately) stands
+within CHASER_NEAR: no rest while it does, though it was left or walled.
+================
+*/
+export function chasedNear( rt: Runtime, struck: ReadonlySet<number> ): boolean {
+	if ( !struck.size ) return false;
+	const here = rt.client.localPosition()?.point;
+	return !!here &&
+		rt.client.tracked().some( e =>
+			struck.has( e.gid ) && e.kind === "monster" && e.hp !== 0 && distance( e.pos, here ) <= CHASER_NEAR
+		);
+}
+
 // The monsters that struck within STRUCK_LATELY_MS of now.
 export function struckLately( rt: Runtime, now: number ): Set<number> {
 	return new Set(
@@ -580,11 +640,15 @@ function swarmed(
 	h.patrolling = false;
 	// A scare keeps the hunt off higher monsters for a while (farm.ts).
 	rt.scares.push( Date.now() );
+	// Rushed, the retreat starts at once and at any HP: "under 35% for 6 s"
+	// misread a fall from full HP in six seconds as a slow drain (sro-94,
+	// 2026-12-01).
+	const pct = Math.round( (me.hp / me.maxHp) * 100 ), many = `${foes.length} monster${foes.length > 1 ? "s" : ""}`;
 	rt.client.note(
 		"hunt",
-		`HP under ${SWARM_HP_PCT}% for ${SWARM_LOW_MS / 1000} s with ${foes.length} monster${
-			foes.length > 1 ? "s" : ""
-		} striking: getting clear to recover`
+		now - since < SWARM_LOW_MS ?
+			`HP falling fast (${pct}%) with ${many} striking: getting clear to recover` :
+			`HP under ${SWARM_HP_PCT}% for ${SWARM_LOW_MS / 1000} s with ${many} striking: getting clear to recover`
 	);
 	rt.fireBerserk( "getting clear of a crowd" );
 	return true;
@@ -651,6 +715,15 @@ export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: numbe
 	const h = this.hunt, me = this.client.localVitals(), here = this.client.localPosition();
 	if ( !h || h.kite || !here || !me?.maxHp ) return false;
 	const pct = ((me.hp ?? me.maxHp) / me.maxHp) * 100;
+	// Left for good (it brought HP low) and striking again: no second round,
+	// away to town. A blade fought a giant four levels over it four times,
+	// left it at 18%, sat down to rest with it near, and died (playtest,
+	// 2026-11-30).
+	const row = leftMonsters.get( this )?.get( attacker.gid );
+	if ( row?.forGood && Date.now() - row.at < LEFT_MEMORY_MS && this.attackers().has( attacker.gid ) ) {
+		fleeToTown( this, h, attacker );
+		return true;
+	}
 	// Left once and striking again: it cannot be left, so it is fought.
 	const followed = followedBack( this, h, attacker );
 	const build = savedBuild( this.deps.store, this.deps.character );
@@ -800,7 +873,13 @@ export function kiteTick(
 		return false;
 	}
 	const pct = ((me.hp ?? me.maxHp) / me.maxHp) * 100;
-	const striking = this.attackers();
+	// Struck within STRUCK_MS, by monsters still alive (escapeTick notes each
+	// open cast in h.struck): between its swings a monster has no cast open,
+	// and three bees still on a nuker read as none, "HP back" three seconds
+	// into getting clear, then four struck and it died (sro-62, 2026-12-01).
+	const alive = new Set( all.filter( e => e.hp !== 0 ).map( e => e.gid ) );
+	const struck = [ ...(h.struck ?? []) ].filter( ( [gid, at] ) => now - at < STRUCK_MS && alive.has( gid ) );
+	const striking = new Set( [ ...this.attackers(), ...struck.map( ( [gid] ) => gid ) ] );
 	const chased = (kite.swarm ? striking.size > 0 : striking.has( foe.gid )) ||
 		distance( here.point, foe.pos ) < CLEAR_DISTANCE;
 	const dash = this.readySkill( learnedLines( this, s => !!s.groundTarget ) );
@@ -811,7 +890,7 @@ export function kiteTick(
 	// waited for 15% with nothing ready, or for 45 s (playtest, 2026-11-30).
 	// Chased or not: one held HP at 12 to 30 percent for 77 s, resting and
 	// kiting by turns, to the death.
-	const failing = kiteFailing( this, pct < STAND_HP_PCT, now );
+	const failing = kiteFailing( this, pct, now );
 	if ( cornered || failing || stuckWithIt && pct < STAND_HP_PCT ) {
 		fleeToTown( this, h, foe );
 		return true;
@@ -824,10 +903,20 @@ export function kiteTick(
 		rememberDanger( this, foe );
 		h.skipped.add( foe.gid );
 		const left = leftMonsters.get( this ) ?? new Map<number, Left>();
-		leftMonsters.set( this, left.set( foe.gid, { at: now, followed: false } ) );
+		leftMonsters.set( this, left.set( foe.gid, { at: now, followed: false, forGood: true } ) );
 		this.client.note( "hunt", `${foe.name} brought HP to ${Math.round( pct )}%: leaving it for good` );
 	}
-	if ( stuckWithIt || chased && !kite.leaving && pct >= RECOVERED_HP_PCT ) {
+	// A crowd still striking is not fought again, however full HP reads, and
+	// one that cannot be shaken off is left by return scroll: five Royal
+	// Guards took an archer from "HP back" to 12% in two seconds, twice, to
+	// the death (sro-94, 2026-12-01).
+	const crowd = !!kite.swarm && striking.size >= SWARM_CROWD;
+	if ( crowd && stuckWithIt ) {
+		fleeToTown( this, h, foe );
+		return true;
+	}
+	const recovered = pct >= RECOVERED_HP_PCT && now - kite.since >= KITE_SETTLE_MS;
+	if ( !crowd && (stuckWithIt || chased && !kite.leaving && recovered) ) {
 		fightAgain( this, h, foe, now, stuckWithIt ? `Still on it at ${Math.round( pct )}% HP` : "HP back" );
 		return true;
 	}
@@ -858,7 +947,7 @@ export function kiteTick(
 		this.client.note( "hunt", `Clear of ${foe.name}: leaving it behind` );
 		return false;
 	}
-	if ( pct >= RECOVERED_HP_PCT ) fightAgain( this, h, foe, now, "HP back" );
+	if ( recovered && !crowd ) fightAgain( this, h, foe, now, "HP back" );
 	return true;
 }
 
@@ -873,22 +962,29 @@ one run of a few steps left the character standing inside the pack (play,
 */
 export async function getAway( this: Runtime ): Promise<string> {
 	let where = "";
+	const struckNow = () => this.attackers().size > 0 || struckLately( this, Date.now() ).size > 0;
 	for ( let run = 0; run < ESCAPE_RUNS && !this.taskAborted && !this.client.isDead(); run++ ) {
 		// Struck at the start: run first, the scroll after (RUN_FIRST_MS).
-		const struck = run === 0 && this.attackers().size > 0;
+		const struck = run === 0 && struckNow();
 		if ( !struck && await recallToTown( this.client ) ) return "read a return scroll to town";
 		const town = nearestPlace( this.client, "Herbalist" );
 		if ( !town ) return "no town known to run to";
+		// Whatever strikes during the run, asked between its clicks.
+		let hit = false;
 		const r = await walkTo(
 			this.client,
 			this.deps.nav,
 			town.at,
 			struck ? RUN_FIRST_MS : TRIP_TIMEOUT_MS,
-			() => this.taskAborted
+			() => (hit ||= this.attackers().size > 0, this.taskAborted)
 		);
 		if ( r.arrived ) return `ran to ${town.name}`;
 		where = `ran as far as (${r.at.x.toFixed( 0 )}, ${r.at.y.toFixed( 0 )})`;
-		if ( !this.attackers().size ) return `${where}, clear of them`;
+		// Clear only when nothing struck during the run or lately: between a
+		// giant's swings no cast is open, the run read "clear of them" without
+		// the scroll, and the pinned hunt began again beside the giant, which
+		// killed the archer a minute later (sro-62, 2026-12-01).
+		if ( !hit && !struckNow() ) return `${where}, clear of them`;
 	}
 	return where || "did not get away";
 }

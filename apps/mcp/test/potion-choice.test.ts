@@ -95,3 +95,15 @@ test("A potion of a fixed amount runs four seconds, a grain at once: meanwhile o
 		mock.timers.reset();
 	}
 });
+
+test("A vigor potion drunk for HP holds no MP potion back", () => {
+	// sro-62, 2026-12-01: vigor drunk at the 65% HP line kept MP at 13 of 1,820, 722 X-large MP potions unused.
+	const forHp = {} as Parameters<typeof noteDrink>[0];
+	noteDrink( forHp, "ITEM_ETC_ALL_POTION_02", "hp" );
+	assert.equal( runningPotion( forHp, "ITEM_ETC_HP_POTION_05" ), true );
+	assert.equal( runningPotion( forHp, "ITEM_ETC_MP_POTION_05" ), false );
+	// Drunk by hand or by a rule, for no gauge in particular: both wait.
+	const byHand = {} as Parameters<typeof noteDrink>[0];
+	noteDrink( byHand, "ITEM_ETC_ALL_POTION_02" );
+	assert.equal( runningPotion( byHand, "ITEM_ETC_MP_POTION_05" ), true );
+});

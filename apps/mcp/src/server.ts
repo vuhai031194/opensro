@@ -34,7 +34,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { initAccount } from "./account";
-import type { Ctx } from "./context";
+import { stopTools, type Ctx } from "./context";
 import { KeyPlay } from "./key-play";
 import { loadNames, type Language } from "./names";
 import { Walks } from "./areas";
@@ -125,6 +125,8 @@ const SCOUT_IDLE_MS = 90000;
 // The stop file is looked for this often; the way to town gets this long.
 const STOP_POLL_MS = 2000;
 const STOP_RECALL_MS = 25000;
+// The logout at shutdown gets this long, then the process ends anyway.
+const LEAVE_MOST_MS = 15000;
 const scout = routeService( SCOUT_IDLE_MS );
 const walks = new Walks( scout, path.join( DATA_DIR, "walks.json" ) );
 console.error( `[sro-mcp] routes: ${nav.available() ? "sro-navquery ready" : "sro-navquery missing, walking blind"}` );
@@ -318,8 +320,16 @@ async function main() {
 		// The session's numbers, if they are being sent (bounded by the send's own timeout).
 		await telemetry.flush();
 		try {
-			// A real logout: a character left behind stands in the field.
-			console.error( `[sro-mcp] ${await leave( ctx )}` );
+			// A real logout: a character left behind stands in the field. Bounded:
+			// one that hung kept six processes serving tools after a stop, and
+			// the harness killed them (sro-62, 2026-12-01).
+			const left = await Promise.race( [
+				leave( ctx ),
+				new Promise<string>( done =>
+					setTimeout( () => done( "the logout did not answer: leaving" ), LEAVE_MOST_MS )
+				)
+			] );
+			console.error( `[sro-mcp] ${left}` );
 		} finally {
 			nav.stop();
 			scout.stop();
@@ -341,6 +351,9 @@ async function main() {
 			if ( !existsSync( stopFile ) ) return;
 			clearInterval( poll );
 			console.error( "[sro-mcp] stop file seen: back to town, then logging out" );
+			stopTools(
+				"Stopped by the operator: the character is going to town and logging out. End the session now; do not call sro_connect."
+			);
 			const c = ctx.session.client;
 			ctx.session.runtime?.stop();
 			const town = c?.inWorld() && !inTown( c ) ?

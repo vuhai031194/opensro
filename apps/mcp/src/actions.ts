@@ -82,6 +82,11 @@ const TOWN_RADIUS = 300;
 // silk) is a return scroll too, and the quickest: read first.
 const RETURN_SCROLL = /^(ITEM_ETC_SCROLL_RETURN_(0\d|NEWBIE_\d+)|ITEM_MALL_RETURN_SCROLL_HIGH_SPEED)$/;
 const INSTANT_RETURN = "ITEM_MALL_RETURN_SCROLL_HIGH_SPEED";
+
+// Whether the codename is a return scroll (RETURN_SCROLL).
+export function isReturnScroll( codename: string | undefined ): boolean {
+	return !!codename && RETURN_SCROLL.test( codename );
+}
 // The longest cast plus the travel to town; a refused scroll (a summoned
 // transport, a murderer) gives up after this and walks.
 const RECALL_WAIT_MS = 45000;
@@ -138,17 +143,20 @@ time on each gauge, and every HP drink shares one reuse lane (the server's
 item/recovery/queue.go and itemuse.go): one drunk meanwhile only waits its
 turn. A level-54 hybrid drank twelve to nineteen in 15 s against giants and
 sank to 0 (playtest, 2026-11-30). While one runs, it counts as cooling, so
-only a grain, which heals all at once, is drunk.
+only a grain, which heals all at once, is drunk. A drink for one gauge (lane)
+runs on that gauge only: vigor potions drunk for HP at the 65% line held
+every MP potion back for minutes, MP at 13 of 1,820 with 722 X-large in the
+bag (sro-62, 2026-12-01).
 ================
 */
 const POTION_RUN_MS = 4000;
 const potionRuns = new WeakMap<HeadlessClient, { hp: number; mp: number; }>();
 
-export function noteDrink( c: HeadlessClient, codename: string ) {
+export function noteDrink( c: HeadlessClient, codename: string, lane?: "hp" | "mp" ) {
 	if ( GRAIN.test( codename ) ) return;
 	const runs = potionRuns.get( c ) ?? { hp: 0, mp: 0 }, now = Date.now();
-	if ( HP_POTION.test( codename ) ) runs.hp = now;
-	if ( MP_POTION.test( codename ) ) runs.mp = now;
+	if ( HP_POTION.test( codename ) && lane !== "mp" ) runs.hp = now;
+	if ( MP_POTION.test( codename ) && lane !== "hp" ) runs.mp = now;
 	potionRuns.set( c, runs );
 }
 

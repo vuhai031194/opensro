@@ -61,6 +61,29 @@ const SIGN_IN_LIST_MS = 20000;
 const SIGN_IN_LOGIN_MS = 30000;
 
 const JOURNAL_LIMIT = 400;
+// Events kept apart from the routine ones' turnover, up to KEPT_LIMIT of
+// them: a death fell out of the journal within ten minutes of a busy hunt,
+// and the watching session never heard it (sro-94, 2026-11-30). The way a
+// walk chose (travel.ts) too: why a walk to Niya turned back east from the
+// Karakoram had turned over within eleven minutes (sro-94, 2026-12-01).
+const KEPT_KINDS: ReadonlySet<string> = new Set( [
+	"death",
+	"revived",
+	"hunt-stopped",
+	"level-up",
+	"task-failed",
+	"stuck",
+	"connection",
+	"control",
+	"route"
+] );
+const KEPT_LIMIT = 200;
+// The routine events of the DEATH_LEAD_MS before each of the newest
+// LEAD_DEATHS deaths stay with it: what killed the character is told in
+// the hunt's notes, and they had turned over before the watching session
+// asked (sro-94, 2026-12-01).
+const DEATH_LEAD_MS = 30000;
+const LEAD_DEATHS = 5;
 // The chargen answer for a name the server's filter or roster refuses.
 const NAME_REFUSED_CODE = 12;
 // The gameplay slice a page's Experimental window would send, at the
@@ -129,12 +152,19 @@ export class HeadlessClient {
 	gameplay: GameplayState | null = null;
 	readonly entities = new Map<number, EntityState>();
 	readonly hp = new Map<number, number>();
+	// Hits on each entity (hp-result impacts), anyone's: an HP the server
+	// never sent still shows a target being hurt (runtime-combat.ts
+	// stallTick; sro-62, 2026-12-01).
+	readonly hitsOn = new Map<number, number>();
 	readonly dead = new Set<number>();
 	// Players whose party invitations are accepted at once (lower case;
 	// sro_party allow and invite, client-events.ts noteInvitation).
 	readonly partners = new Set<string>();
 	// This death was told (client-events.ts noteDeath), until alive again.
 	deathTold = false;
+	// Where and when this character last died: the server keeps the spot as
+	// the reverse return's second point (reverse.ts).
+	deathPoint: { readonly point: WorldPoint; readonly at: number; } | undefined;
 	// Monsters that died while they were this character's selected target.
 	kills = 0;
 	// Their levels added up, over the kills whose level was known, and the
@@ -375,7 +405,10 @@ export class HeadlessClient {
 
 	note( kind: string, words: string ) {
 		this.journal.push( { seq: ++this.eventSeq, at: Date.now(), kind, text: words } );
-		if ( this.journal.length > JOURNAL_LIMIT ) this.journal.splice( 0, this.journal.length - JOURNAL_LIMIT );
+		if ( this.journal.length > JOURNAL_LIMIT ) {
+			const kept = trimJournal( this.journal );
+			this.journal.splice( 0, this.journal.length, ...kept );
+		}
 	}
 
 	eventsSince( seq: number ): AiEvent[] {
@@ -808,4 +841,27 @@ function pickServer( servers: readonly ServerRecord[], wanted?: string ): Server
 	const match = wanted ? servers.find( s => s.id === wanted || s.name === wanted ) : usable[0] ?? servers[0];
 	if ( !match ) throw new Error( `No game server${wanted ? ` named ${wanted}` : ""} is listed` );
 	return match;
+}
+
+/*
+================
+trimJournal
+
+The newest JOURNAL_LIMIT routine events, the newest KEPT_LIMIT of the
+KEPT_KINDS and the lead-up to the newest deaths, in their order.
+================
+*/
+export function trimJournal( journal: readonly AiEvent[] ): AiEvent[] {
+	const deaths = journal.filter( e => e.kind === "death" ).slice( -LEAD_DEATHS );
+	const leadsUp = ( e: AiEvent ) => deaths.some( d => e.seq < d.seq && d.at - e.at <= DEATH_LEAD_MS );
+	const keep: AiEvent[] = [];
+	let routine = 0, kept = 0;
+	for ( let i = journal.length - 1; i >= 0; i-- ) {
+		const event = journal[i]!;
+		const wanted = KEPT_KINDS.has( event.kind ) ?
+			kept++ < KEPT_LIMIT :
+			routine++ < JOURNAL_LIMIT || leadsUp( event );
+		if ( wanted ) keep.push( event );
+	}
+	return keep.reverse();
 }

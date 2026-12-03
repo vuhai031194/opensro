@@ -12,12 +12,12 @@ import { distance, type WorldPoint, fromWorld, toWorld } from "../src/geo";
 import type { TeleportData, TeleportLink, TeleportPoint } from "../src/teleports";
 import { nearestPlace, placePoints } from "../src/actions";
 import { places } from "../src/names";
-import { Journeys, planWay, takeLink } from "../src/travel";
+import { Journeys, planWay, SET_ASIDE_MS, takeLink } from "../src/travel";
 
 const at = ( x: number, y: number ): WorldPoint => ({ x, y, dungeon: false });
 
-function point( id: number, x: number, y: number ): [number, TeleportPoint] {
-	return [ id, { id, codename: `P${id}`, ref: 100 + id, zoneSymbol: `P${id}`, arrival: at( x, y ) } ];
+function point( id: number, x: number, y: number, world = 1 ): [number, TeleportPoint] {
+	return [ id, { id, codename: `P${id}`, ref: 100 + id, zoneSymbol: `P${id}`, arrival: at( x, y ), world } ];
 }
 
 function link( source: number, target: number, fee = 500, minLevel?: number ): TeleportLink {
@@ -143,6 +143,60 @@ test("A teleport with more to walk than the straight line is not asked about fir
 	}) );
 	assert.deepEqual( await journeys.plan( at( 0, 0 ), at( 600, 0 ), RICH ), { walk: 700 } );
 	assert.deepEqual( asked, [ "0,0>600,0" ] );
+});
+
+// A goal no route goes straight to from START, with two landmarks to walk round by.
+const START = at( 2581, 622 ), GOAL = at( 2410, 738 );
+const roundWalks = {
+	length: async ( a: WorldPoint, b: WorldPoint ): Promise<Walk> =>
+		distance( a, START ) < 1 && distance( b, GOAL ) < 1 ? null : distance( a, b )
+};
+
+test("A fortress gate leads into the fortress's own world: no landmark and no way by it", async () => {
+	// sro-94, 2026-12-01: from Hotan every plan went round by the fortress's Gate II, and the walk stuck by its walls.
+	const fortress: TeleportData = {
+		points: new Map( [ point( 1, 1600, 0 ), point( 2, 1000, 0, 4 ) ] ),
+		links: [ link( 1, 2 ) ]
+	};
+	assert.equal( await new Journeys( roundWalks, () => fortress ).plan( START, GOAL, RICH ), null );
+	const field = { ...fortress, points: new Map( [ point( 1, 1600, 0 ), point( 2, 1000, 0 ) ] ) };
+	assert.equal( (await new Journeys( roundWalks, () => field ).plan( START, GOAL, RICH ))?.round?.id, 1 );
+});
+
+test("A landmark or a teleport whose walk failed is left out of plans for an hour", async () => {
+	// sro-94, 2026-12-01: the walk round by one gate failed seven times in 52 minutes, planned the same each time.
+	const data: TeleportData = {
+		points: new Map( [ point( 1, 1600, 0 ), point( 2, 1000, 0 ), point( 3, 3500, 1500 ), point( 4, 5000, 3000 ) ] ),
+		links: [ link( 1, 2 ), link( 3, 4 ) ]
+	};
+	const journeys = new Journeys( roundWalks, () => data );
+	const first = await journeys.plan( START, GOAL, RICH );
+	assert.equal( first?.round?.id, 1 );
+	journeys.setAside( first! );
+	assert.equal( (await journeys.plan( START, GOAL, RICH ))?.round?.id, 3, "the other landmark" );
+	journeys.setAside( first!, Date.now() - SET_ASIDE_MS - 1 );
+	assert.equal( (await journeys.plan( START, GOAL, RICH ))?.round?.id, 1, "an hour on, tried again" );
+	const ferry = new Journeys( walker(), () => DATA );
+	const crossing = await ferry.plan( at( 0, 0 ), at( 600, 800 ), RICH );
+	ferry.setAside( crossing! );
+	assert.equal( await ferry.plan( at( 0, 0 ), at( 600, 800 ), RICH ), null, "the ferry that failed" );
+});
+
+test("A walk replanned after a fight keeps to the landmark it set off for", async () => {
+	// sro-62, 2026-12-01: replanned after each fight in a valley, a walk turned between two landmarks three times in
+	// two minutes.
+	const data: TeleportData = {
+		points: new Map( [ point( 1, 1600, 0 ), point( 2, 1000, 0 ), point( 3, 3500, 1500 ), point( 4, 5000, 3000 ) ] ),
+		links: [ link( 1, 2 ), link( 3, 4 ) ]
+	};
+	const journeys = new Journeys( roundWalks, () => data ), [, three] = point( 3, 3500, 1500 );
+	assert.equal( (await journeys.plan( START, GOAL, RICH ))?.round?.id, 1, "the nearer landmark at first" );
+	journeys.holdRound( GOAL, three );
+	assert.equal( (await journeys.plan( START, GOAL, RICH ))?.round?.id, 3, "the one the walk set off for" );
+	journeys.dropRound( GOAL );
+	assert.equal( (await journeys.plan( START, GOAL, RICH ))?.round?.id, 1 );
+	journeys.holdRound( GOAL, three, Date.now() - 16 * 60000 );
+	assert.equal( (await journeys.plan( START, GOAL, RICH ))?.round?.id, 1, "held a quarter of an hour at most" );
 });
 
 test("Every town's potion seller and smith answer to the role's name", () => {

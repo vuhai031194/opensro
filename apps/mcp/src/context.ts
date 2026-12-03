@@ -67,8 +67,19 @@ Every tool answers in words: an exception becomes an error result the
 model can read and recover from.
 ================
 */
+// Set once a harness's stop file ends the session (server.ts): every tool
+// answers it, and none signs in again. Player models called sro_connect
+// over and over after the stop's logout, into 5 to 16 "Too many login
+// attempts" each (sro-62, 2026-12-01).
+let stopped: string | undefined;
+
+export function stopTools( why: string ) {
+	stopped = why;
+}
+
 export function guard<A>( fn: ( args: A ) => Promise<ToolResult> | ToolResult ) {
 	return async ( args: A ): Promise<ToolResult> => {
+		if ( stopped ) return fail( stopped );
 		try {
 			return await fn( args );
 		} catch ( error ) {

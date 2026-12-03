@@ -134,6 +134,7 @@ export function applyWorldEvent( this: HeadlessClient, event: WorldEvent ) {
 		case "despawn":
 			this.entities.delete( event.gid );
 			this.hp.delete( event.gid );
+			this.hitsOn.delete( event.gid );
 			this.dead.delete( event.gid );
 			this.castsOn?.delete( event.gid );
 			break;
@@ -163,6 +164,7 @@ export function applyWorldEvent( this: HeadlessClient, event: WorldEvent ) {
 			break;
 		case "hp-result":
 			{
+				this.hitsOn.set( event.gid, (this.hitsOn.get( event.gid ) ?? 0) + 1 );
 				// The key is cast token:target:stage; a cast's stages are one hit.
 				const cast = event.key?.split( ":", 1 )[0];
 				if ( cast && this.castsOn ) {
@@ -471,6 +473,8 @@ export function noteSpawn( this: HeadlessClient, entity: EntityState ) {
 export function noteDeath( this: HeadlessClient, gid: number ) {
 	this.dead.add( gid );
 	if ( gid === this.localGid() ) {
+		const fell = this.localPosition()?.point;
+		if ( !this.deathTold && fell && !fell.dungeon ) this.deathPoint = { point: fell, at: Date.now() };
 		if ( !this.deathTold ) this.note( "death", "You died." );
 		this.deathTold = true;
 		return;

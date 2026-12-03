@@ -263,6 +263,14 @@ export function sturdy( build: SavedBuild | undefined ): boolean {
 const KIND_ORDER: Record<SkillKind, number> = { attack: 0, buff: 1, passive: 2 };
 // Cold, Lightning and Fire: the masteries with an imbue line (codename GIGONGTA).
 const ELEMENT_MASTERIES: ReadonlySet<number> = new Set( [ MASTERY.cold, MASTERY.lightning, MASTERY.fire ] );
+// The masteries of a weapon: a STR build attacks with these only (runtime-control.ts attackSkills).
+export const WEAPON_MASTERIES: ReadonlySet<number> = new Set( [
+	MASTERY.bicheon,
+	MASTERY.heuksal,
+	MASTERY.pacheon,
+	MASTERY.warrior,
+	MASTERY.rogue
+] );
 const IMBUE_LINE = /GIGONGTA/;
 // A skill line's generation: SKILL_CH_BOW_CRITICAL_A_02 is generation A of
 // BOW_CRITICAL; B opens later (mastery 27) and supersedes it. Chain steps

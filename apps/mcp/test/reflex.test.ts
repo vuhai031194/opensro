@@ -499,46 +499,7 @@ test("Hit on the way to a hunt, the character fights back, then walks on", () =>
 	assert.match( runtime.task?.name ?? "", /walk to the hunting area/ );
 });
 
-test("On a walk, a weaker monster that keeps striking, or HP falling fast, is fought", () => {
-	// sro-94, 2026-11-30: a level-84 archer walked back to its field for 95 s under the hits of monsters under its
-	// level, drank potions at 44% and 47% HP and died: only HP under 40% or a stronger monster stopped a walk.
-	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
-	try {
-		const { client, runtime } = scriptedCharacter();
-		(client.gameplay as Record<string, unknown>).progression = { level: 84 };
-		let hp = 2600, striking = [ 7 ];
-		const c = client as unknown as Record<string, unknown>;
-		c.localVitals = () => ({ hp, maxHp: 5587 });
-		c.tracked = () => [
-			{ gid: 7, kind: "monster", level: 80, hp: 100, pos: { x: 6545, y: 1512, dungeon: false }, raw: {} }
-		];
-		(runtime as unknown as Record<string, unknown>).attackers = () => new Set( striking );
-		const inner = runtime as unknown as { hitAt: number; walkThreat(): boolean; };
-		const struck = () => {
-			inner.hitAt = Date.now();
-			return inner.walkThreat();
-		};
-		assert.equal( struck(), false, "a weaker monster's first hits are walked through" );
-		mock.timers.tick( 3000 );
-		assert.equal( struck(), false );
-		mock.timers.tick( 3500 );
-		assert.equal( struck(), true, "still striking 6 s on: it follows the walk" );
-		// It stopped striking a while: struck again, it starts over.
-		striking = [];
-		inner.walkThreat();
-		mock.timers.tick( 5000 );
-		striking = [ 7 ];
-		hp = 4000;
-		assert.equal( struck(), false );
-		mock.timers.tick( 1000 );
-		hp = 3000;
-		assert.equal( struck(), true, "a quarter of the HP gone in a second: no walking on" );
-	} finally {
-		mock.timers.reset();
-	}
-});
-
-test("Struck three times about one spot on the way, the hunt leaves that way for another area", () => {
+test("Struck three times about one spot on the way, the hunt leaves that way for another area", async () => {
 	// Playtest, 2026-11-30: six fights in two minutes at one ferry dock, then a death there.
 	const { client, runtime, notes } = scriptedCharacter();
 	(client.gameplay as Record<string, unknown>).progression = { level: 39 };
@@ -547,12 +508,15 @@ test("Struck three times about one spot on the way, the hunt leaves that way for
 		{ gid: 7, kind: "monster", level: attacker, hp: 100, pos: { x: 6545, y: 1510, dungeon: false }, raw: {} }
 	];
 	(runtime as unknown as Record<string, unknown>).attackers = () => new Set( [ 7 ] );
+	// The area search is moveOn's own test: here only that it is asked for, from the errand.
+	const moves: unknown[][] = [];
+	(runtime as unknown as Record<string, unknown>).moveOn = async ( ...args: unknown[] ) => void moves.push( args );
 	const inner = runtime as unknown as { startDefence( plan: HuntPlan ): void; dangers: unknown[]; };
 	const far = { ...PLAN, center: { x: 7000, y: 1500, dungeon: false } };
 	// Playtest, 2026-11-30: level 27-30 monsters "held the way" of a level-39 blade, each time a return scroll.
 	for ( let i = 0; i < 3; i++ ) inner.startDefence( far );
 	assert.ok( !notes.some( n => /monsters hold the way/.test( n.words ) ), "11 levels under at full HP: no pack" );
-	attacker = 36;
+	attacker = 35;
 	inner.startDefence( far );
 	inner.startDefence( far );
 	assert.ok( !notes.some( n => /monsters hold the way/.test( n.words ) ), "two fights are no pack yet" );
@@ -562,6 +526,52 @@ test("Struck three times about one spot on the way, the hunt leaves that way for
 	// Packs roam: the spot only makes the fields by it risky (areaCaution).
 	assert.equal( inner.dangers.length, 0, "a pack is no place fled from" );
 	runtime.cancelTask( "test over" );
+	await new Promise( resolve => setImmediate( resolve ) );
+	assert.deepEqual(
+		moves.map( m => m.slice( 1 ) ),
+		[ [ true, true ] ],
+		"another area, its hunt started after the errand"
+	);
+});
+
+test("Monsters of its own level striking an unhurt character three times on one walk are a field: it hunts there", () => {
+	// sro-62, 2026-12-01: a level-38 glaive was stopped 25 times along one way, never three at one spot.
+	const { client, runtime, notes, state } = scriptedCharacter();
+	(client.gameplay as Record<string, unknown>).progression = { level: 38 };
+	(client as unknown as Record<string, unknown>).tracked = () => [
+		{ gid: 7, kind: "monster", level: 39, hp: 100, pos: { x: 6545, y: 1510, dungeon: false }, raw: {} }
+	];
+	(runtime as unknown as Record<string, unknown>).attackers = () => new Set( [ 7 ] );
+	const inner = runtime as unknown as {
+		startDefence( plan: HuntPlan ): void;
+		hunt: { plan: HuntPlan; } | null;
+	};
+	const far = { ...PLAN, center: { x: 7000, y: 1500, dungeon: false } };
+	for ( const x of [ 6340, 6540, 6740 ] ) {
+		state.at = { x, y: 1510 };
+		inner.startDefence( far );
+	}
+	assert.ok( notes.some( n => /Monsters of your level struck 3 times on the way .*hunting here/.test( n.words ) ) );
+	assert.ok( !notes.some( n => /monsters hold the way, so the hunt goes/.test( n.words ) ) );
+	assert.deepEqual( [ inner.hunt?.plan.center.x, inner.hunt?.plan.center.y ], [ 6740, 1510 ] );
+	runtime.stop();
+});
+
+test("A fight on the way whose hit is already over still counts toward the field", () => {
+	// sro-62, 2026-12-01: four fights with Tuyết Yêu in two minutes read no attackers, and no field was counted.
+	const { client, runtime, notes, state } = scriptedCharacter();
+	(client.gameplay as Record<string, unknown>).progression = { level: 38 };
+	(client as unknown as Record<string, unknown>).tracked = () => [
+		{ gid: 7, kind: "monster", level: 39, hp: 100, pos: { x: state.at.x + 5, y: 1510, dungeon: false }, raw: {} }
+	];
+	(runtime as unknown as Record<string, unknown>).attackers = () => new Set();
+	const far = { ...PLAN, center: { x: 7000, y: 1500, dungeon: false } };
+	for ( const x of [ 6340, 6540, 6740 ] ) {
+		state.at = { x, y: 1510 };
+		(runtime as unknown as { startDefence( plan: HuntPlan ): void; }).startDefence( far );
+	}
+	assert.ok( notes.some( n => /Monsters of your level struck 3 times on the way .*hunting here/.test( n.words ) ) );
+	runtime.stop();
 });
 
 test("A death in the area keeps the area as a danger for the others; the first still goes back", () => {

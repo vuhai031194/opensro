@@ -41,7 +41,7 @@ export function drinkPotions( this: Runtime ) {
 		const slot = potionSlot( this.client, "hp", false, s => this.coolingItem( s ) );
 		if ( slot !== undefined ) {
 			if ( !this.coolingItem( slot ) ) {
-				this.useItem( slot, false );
+				this.useItem( slot, false, "hp" );
 				this.lastHpPotionAt = now;
 				this.hpDrinks = [ ...this.hpDrinks.filter( t => now - t < BURN_WINDOW_MS ), now ];
 				// One line a potion: five vanished in three fights with no
@@ -65,7 +65,7 @@ export function drinkPotions( this: Runtime ) {
 		if ( mpPct < rule.mpBelow && now - this.lastMpPotionAt > POTION_GAP_MS ) {
 			const slot = potionSlot( this.client, "mp", zombie, s => this.coolingItem( s ) );
 			if ( slot !== undefined && !this.coolingItem( slot ) ) {
-				this.useItem( slot, false );
+				this.useItem( slot, false, "mp" );
 				this.lastMpPotionAt = now;
 			}
 		}

@@ -12,7 +12,7 @@ are far below the character. No game server needed.
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { recordSpot, spotRate, spotsFor, spotText } from "../src/spots";
+import { knownBetter, recordSpot, spotRate, spotsFor, spotText } from "../src/spots";
 
 const AT = "2026-11-27T18:00:00.000Z";
 const SAMPLE = { radius: 60, deaths: 0, levelSum: 0, levelKills: 0 };
@@ -118,4 +118,41 @@ test("A spot not farmed for two hours is no longer offered", () => {
 	const fresh = spot( "2026-11-30T17:00:00Z" ), stale = spot( "2026-11-30T15:00:00Z" );
 	assert.deepEqual( spotsFor( [ fresh, stale ], 18, now ), [ fresh ] );
 	assert.equal( spotsFor( [ stale ], 18 ).length, 1, "no clock given: every spot" );
+});
+
+test("A spot of its own that paid a quarter more is worth going back to; a near or avoided one is not", () => {
+	// sro-62, 2026-11-30: an INT stayed on a field fallen to 568k EXP a minute with its own spot of 812k a walk away.
+	const spot = ( x: number, exp: number ) => ({
+		x,
+		y: 0,
+		radius: 60,
+		level: 55,
+		minutes: 10,
+		kills: 50,
+		deaths: 0,
+		exp: exp * 10,
+		levelSum: 50 * 51,
+		levelKills: 50,
+		seenAt: new Date( 1_000_000 ).toISOString()
+	});
+	const spots = [ spot( 100, 812_000 ), spot( 3000, 600_000 ), spot( 5000, 900_000 ) ];
+	const q = { level: 55, now: 1_000_000, here: { x: 0, y: 0 }, rate: 568_000, avoid: [ { x: 5000, y: 0 } ] };
+	assert.equal( knownBetter( spots, q )?.x, undefined, "the best is avoided, the next too near or too little" );
+	assert.equal( knownBetter( spots, { ...q, here: { x: -1000, y: 0 } } )?.x, 100 );
+	assert.equal(
+		knownBetter( spots, { ...q, here: { x: -1000, y: 0 }, rate: 700_000 } ),
+		undefined,
+		"not a quarter more"
+	);
+	// sro-62, 2026-12-01: an INT at level 57 had its best spots farmed 5-8 levels under.
+	assert.equal(
+		knownBetter( spots, { ...q, level: 62, here: { x: -1000, y: 0 } } )?.x,
+		100,
+		"farmed 7 levels under"
+	);
+	assert.equal(
+		knownBetter( spots, { ...q, level: 64, here: { x: -1000, y: 0 } } ),
+		undefined,
+		"9 under: too long ago"
+	);
 });

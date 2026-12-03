@@ -13,6 +13,7 @@ facts about this shard rather than from memories of other versions.
 import { z } from "zod";
 import { placePoints, walkOrigin } from "./actions";
 import { reachableAreas, walkScore } from "./areas";
+import { WEAPON_MASTERIES } from "./builds";
 import type { FarmWindow } from "./farm";
 import { Journeys, traveller, viaText } from "./travel";
 import { MODE_GOLD, PICKUP_BAND, pickupOn } from "./pets";
@@ -299,10 +300,12 @@ skillsGuide
 The learned skills sorted for a hunt: attacks (area ones marked, the
 highest level first), buffs to keep up, passives (nothing to do), with
 the hunt call that uses them. With no list given the runtime fights with
-the attacks and keeps up the learned imbue and buffs by itself.
+the attacks and keeps up the learned imbue and buffs by itself. A STR
+build's force attacks are listed apart, never in the hunt call (owner,
+2026-12-01: weapon skills attack, force skills buff).
 ================
 */
-function skillsGuide( c: HeadlessClient ): string {
+function skillsGuide( c: HeadlessClient, str = false ): string {
 	const g = c.gameplay;
 	const learned = new Set( g?.skills ?? [] );
 	const rows = (g?.skillCatalog ?? []).filter( r => learned.has( r.id ) && !r.basicAttack );
@@ -318,9 +321,11 @@ function skillsGuide( c: HeadlessClient ): string {
 	// By level: the catalogue's targets field is a mask of target groups
 	// (SKILL_TARGET_* bits), not a count, and read as one it tagged every
 	// attack "area x14" (sro-94, 2026-11-30).
-	const attacks = list.filter( r => !r.passive && r.targetRequired && !r.targetSelf ).sort( ( a, b ) =>
+	const aimed = list.filter( r => !r.passive && r.targetRequired && !r.targetSelf ).sort( ( a, b ) =>
 		b.level - a.level
 	);
+	const forceAttack = ( r: typeof rows[number] ) => str && !!r.masteries?.some( m => !WEAPON_MASTERIES.has( m.ID ) );
+	const attacks = aimed.filter( r => !forceAttack( r ) ), forced = aimed.filter( forceAttack );
 	const buffs = list.filter( r => !r.passive && !(r.targetRequired && !r.targetSelf) );
 	const passives = list.filter( r => r.passive );
 	const fmt = ( r: typeof rows[number] ) =>
@@ -329,6 +334,12 @@ function skillsGuide( c: HeadlessClient ): string {
 		}`;
 	const lines: string[] = [];
 	if ( attacks.length ) lines.push( "Attacks (by level):", ...attacks.map( r => `  ${fmt( r )}` ) );
+	if ( forced.length ) {
+		lines.push(
+			"Force attacks a STR build does not use (its weapon's skills attack; the force masteries are for their buffs):",
+			...forced.map( r => `  ${fmt( r )}` )
+		);
+	}
 	if ( buffs.length ) {
 		lines.push(
 			"Buffs and other skills (keep buffs up between fights):",
@@ -388,8 +399,8 @@ function buildText( c: HeadlessClient, build: SavedBuild | undefined ): string {
 		const wait = waitFor( c, build );
 		lines.push(
 			wait.next ?
-				"Nothing to spend now. The SP is saved on purpose, and the hunt spends it by itself once it is enough; do not spend it by hand with sro_train." :
-				"Nothing to spend now: no skill or mastery of the build opens at this level. SP builds up until one does, and the hunt spends it by itself; do not spend it by hand with sro_train."
+				"Nothing more to spend now. The SP is saved on purpose, and the hunt spends it by itself once it is enough; do not spend it by hand with sro_train." :
+				"Nothing more to spend now: no further skill or mastery of the build opens at this level. SP builds up until one does, and the hunt spends it by itself; do not spend it by hand with sro_train."
 		);
 		if ( wait.next ) {
 			const { mastery, skill, cost } = wait.next;
@@ -562,7 +573,9 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 					] )
 				);
 			}
-			if ( a.topic === "skills" ) return ok( skillsGuide( c ) );
+			if ( a.topic === "skills" ) {
+				return ok( skillsGuide( c, savedBuild( ctx.store, rt.character )?.stats === "str" ) );
+			}
 			if ( a.topic === "gear" ) return ok( gearGuide( c, savedBuild( ctx.store, rt.character ) ) );
 			if ( a.topic === "quest" ) return ok( await questGuide( c, quests, a.limit ) );
 			return ok( buildText( c, savedBuild( ctx.store, rt.character ) ) );

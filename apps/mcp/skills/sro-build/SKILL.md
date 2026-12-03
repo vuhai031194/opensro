@@ -94,10 +94,10 @@ in Pacheon + Fire + Cold) stops at 88 and the other two still reach 90. The plan
   rising when BOW_CRITICAL_B opens at mastery 27), nor on a second element's imbue.
 - SP sitting at the reserve is right, not waste. Do not spend it by hand on masteries or skills the plan
   left out (`sro_train` / `sro_raise_stat` only when the player asks for something off the plan).
-- "Nothing to spend now" names what the SP is saved for: "Saving for: learn X lv3 (41 SP); SP 15 of 41"
+- "Nothing more to spend now" names what the SP is saved for: "Saving for: learn X lv3 (41 SP); SP 15 of 41"
   and, when the gap holds the first mastery, "Pacheon 19 waits for character level 24". Tell the player
   that line; the hunt buys the step by itself once the SP reaches the price.
-- "Nothing to spend now: no skill or mastery of the build opens at this level" means just that: the SP is
+- "Nothing more to spend now: no further skill or mastery of the build opens at this level" means just that: the SP is
   not being saved for anything. Say which level opens the next thing.
 - A player who asks to raise a secondary mastery anyway: raise it with `sro_train` up to the cap, and say
   truthfully what it opens there (`sro_train` lists the next unlocks). A second element's imbue cannot run
@@ -123,5 +123,5 @@ build. Masteries 0 -> 1 are free: take the build's first mastery at once.
 Levels 1-4 have nothing to learn: every Chinese mastery's first skill opens at mastery 5 (Bicheon's
 Smash, Heuksal's Pierce, Pacheon's Critical shot, each element's imbue, Force's self heal), and a mastery
 cannot pass the character level. Until level 5 the hunt fights with plain weapon hits and `apply` only
-raises masteries ("Nothing to spend now" is expected). At level 5 `apply` learns the first attack (or
+raises masteries ("Nothing more to spend now" is expected). At level 5 `apply` learns the first attack (or
 the Force's heal); a hunt with no `buffs` list keeps the element's imbue up by itself (sro-combat).

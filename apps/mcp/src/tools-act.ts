@@ -15,7 +15,8 @@ import {
 	masteryTrainingReason,
 	skillTrainingReason
 } from "@/engine/foundation/gameplay/skill-catalog";
-import { BAG_FIRST_SLOT } from "./actions";
+import { BAG_FIRST_SLOT, isReturnScroll } from "./actions";
+import { noteRecall, REVERSE_SCROLL, reverseChoiceFor } from "./reverse";
 import { chatChannelName, type HeadlessClient } from "./client";
 import { fail, guard, ok, requireAlive, requireWorld, statusText, type Ctx } from "./context";
 import { distance } from "./geo";
@@ -235,10 +236,15 @@ export function registerActionTools( ctx: Ctx ) {
 		"sro_use_item",
 		{
 			title: "Use an item",
-			description: "Use a bag item by slot or by (part of its) name, e.g. a potion or a return scroll.",
-			inputSchema: { slot: z.number().int().optional(), name: z.string().optional() }
+			description:
+				'Use a bag item by slot or by (part of its) name, e.g. a potion or a return scroll. A Reverse Return Scroll needs reverse: "recall" (back to where the last return scroll was read) or "death" (back to where the character last died).',
+			inputSchema: {
+				slot: z.number().int().optional(),
+				name: z.string().optional(),
+				reverse: z.enum( [ "recall", "death" ] ).optional()
+			}
 		},
-		guard( ( { slot, name }: { slot?: number; name?: string; } ) => {
+		guard( ( { slot, name, reverse }: { slot?: number; name?: string; reverse?: "recall" | "death"; } ) => {
 			const { c } = requireWorld( ctx );
 			const items = c.gameplay?.inventory ?? [];
 			const wanted = (name ?? "").trim().toLowerCase();
@@ -262,6 +268,20 @@ export function registerActionTools( ctx: Ctx ) {
 					} is a riding mount: the AI cannot ride yet (its walks and fights stay on foot), and the mount is spent once summoned. Keep it in the bag.`
 				);
 			}
+			// A return scroll read by hand moves the recall point as the
+			// runtime's own does: unnoted, a reverse return later went to the
+			// old point, a 29-minute walk off (sro-94, 2026-12-01).
+			const from = c.localPosition()?.point;
+			// The reverse return asks for its point: unanswered, the use goes nowhere
+			// (sro-94, 2026-12-01).
+			if ( item.codename === REVERSE_SCROLL ) {
+				if ( !reverse ) return fail( 'Say where it goes: reverse="recall" or reverse="death".' );
+				c.command( { kind: "item-use", slot: item.slot, reverseChoice: reverseChoiceFor( reverse ) } );
+				return ok(
+					`Using ${nameForCodename( item.codename )} (slot ${item.slot}) to the last ${reverse} point.`
+				);
+			}
+			if ( from && isReturnScroll( item.codename ) ) noteRecall( c, from );
 			c.command( { kind: "item-use", slot: item.slot } );
 			return ok( `Using ${nameForCodename( item.codename )} (slot ${item.slot}).` );
 		} )

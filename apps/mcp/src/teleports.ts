@@ -19,6 +19,12 @@ import { join } from "node:path";
 import { toWorld, type WorldPoint } from "./geo";
 import { readUtf16Rows } from "./names";
 
+// teleportdata's world column (portal_catalog.go): 1 is the open field. A
+// fortress's gates lead into its own world (Hotan's is 4), arenas and
+// temples into theirs, and their arrival points are not on the field map.
+export const FIELD_WORLD = 1;
+const WORLD_COLUMN = 12;
+
 export interface TeleportPoint {
 	readonly id: number;
 	readonly codename: string;
@@ -26,6 +32,7 @@ export interface TeleportPoint {
 	readonly ref: number;
 	readonly zoneSymbol: string;
 	readonly arrival: WorldPoint;
+	readonly world: number;
 }
 
 export interface TeleportLink {
@@ -56,11 +63,20 @@ export function parseTeleports( pointRows: readonly string[][], linkRows: readon
 			ref = Number( r[3] ),
 			region = Number( r[5] ),
 			x = Number( r[6] ),
-			z = Number( r[8] );
+			z = Number( r[8] ),
+			world = Number( r[WORLD_COLUMN] );
 		if (
-			!Number.isInteger( id ) || !Number.isFinite( x ) || !Number.isFinite( z ) || !Number.isInteger( region )
+			!Number.isInteger( id ) || !Number.isFinite( x ) || !Number.isFinite( z ) || !Number.isInteger( region ) ||
+			!Number.isInteger( world )
 		) continue;
-		points.set( id, { id, codename: r[2] ?? "", ref, zoneSymbol: r[4] ?? "", arrival: toWorld( region, x, z ) } );
+		points.set( id, {
+			id,
+			codename: r[2] ?? "",
+			ref,
+			zoneSymbol: r[4] ?? "",
+			arrival: toWorld( region, x, z ),
+			world
+		} );
 	}
 	const links: TeleportLink[] = [];
 	for ( const r of linkRows ) {

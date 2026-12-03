@@ -15,6 +15,8 @@ import { ChatGuard } from "../src/policy";
 import { type HuntPlan, Runtime } from "../src/runtime";
 import { recentDangers } from "../src/runtime-escape";
 import type { HuntState } from "../src/runtime-shared";
+import { idleSummary } from "../src/runtime-watchdog";
+import { leaveStuckArea } from "../src/runtime-field";
 
 const PLAN = { center: { x: 100, y: 100, dungeon: false }, radius: 50, targets: [] } as unknown as HuntPlan;
 const MINUTE = 60000;
@@ -248,4 +250,68 @@ test("a shop left open does not keep an errand that changes nothing", () => {
 	rt.watchdogTick( 1000 );
 	rt.watchdogTick( 1000 + 4 * MINUTE );
 	assert.deepEqual( cancelled, [ "no progress" ] );
+});
+
+test("an area search reads as choosing the next area, not idle", () => {
+	// Playtest, 2026-11-30: "idle" during the search sent the model back to the area just left.
+	const { rt } = fixture();
+	assert.equal( idleSummary( rt ), "idle" );
+	rt.watch.moving = true;
+	assert.match( idleSummary( rt ), /choosing the next area/ );
+});
+
+test("an unpinned patrol stuck tries its centre nearby first, and leaves only when stuck there again", async () => {
+	// sro-62, 2026-11-30: a glaive stuck in a valley of its own level was sent 1,600 units off, again and again.
+	const { rt, client } = fixture();
+	const notes: string[] = [];
+	(client as Record<string, unknown>).note = ( _: string, words: string ) => notes.push( words );
+	const h = { plan: { ...PLAN, radius: 60 } } as unknown as HuntState;
+	rt.hunt = h;
+	await leaveStuckArea.call( rt, h );
+	assert.equal( notes.filter( n => /trying nearby first/.test( n ) ).length, 1 );
+	await leaveStuckArea.call( rt, h ).catch( () => undefined );
+	assert.equal(
+		notes.filter( n => /trying nearby first/.test( n ) ).length,
+		1,
+		"stuck there again: no second try nearby"
+	);
+});
+
+test("a target whose HP the server never sent is not stalled while hits land on it", () => {
+	// sro-62, 2026-12-01: a sword build "stalled" on a third of its targets of a few species while killing them.
+	const { rt, client } = fixture();
+	const hits = new Map<number, number>();
+	(client as Record<string, unknown>).hitsOn = hits;
+	(rt as unknown as Record<string, unknown>).stepAround = () => Promise.resolve();
+	const hunt = { skipped: new Set<number>(), target: 7, stall: null } as unknown as HuntState;
+	const target = { gid: 7, name: "Ong bo ve", pos: { x: 5, y: 0, dungeon: false } } as unknown as TrackedEntity;
+	const here = { x: 0, y: 0, dungeon: false };
+	rt.stallTick( hunt, target, here, 1000 );
+	for ( let t = 2000; t <= 12000; t += 1000 ) {
+		hits.set( 7, t );
+		assert.equal( rt.stallTick( hunt, target, here, t ), false, `hit at ${t}` );
+	}
+	assert.equal( hunt.skipped.has( 7 ), false );
+	assert.equal( rt.stallTick( hunt, target, here, 15600 ), true, "no hit for 3.6 s: a stall again" );
+});
+
+test("a costly area is left far at once, never nearby first; a death while leaving goes to an easier area", async () => {
+	// sro-62, 2026-12-01: a nearby move kept a hybrid in an area costing 9 potions a minute; it died there 5 s later
+	// and was sent back.
+	const { rt, client } = fixture();
+	const notes: string[] = [];
+	(client as Record<string, unknown>).note = ( _: string, words: string ) => notes.push( words );
+	const h = { plan: { ...PLAN, radius: 60 } } as unknown as HuntState;
+	rt.hunt = h;
+	await leaveStuckArea.call( rt, h, "this area costs about 9 HP potions a minute" ).catch( () => undefined );
+	assert.ok( !notes.some( n => /trying nearby first/.test( n ) ) );
+	const dying = fixture();
+	Object.assign( dying.client, { tracked: () => [], localGid: () => 1 } );
+	(dying.rt as unknown as { unsticking: unknown; }).unsticking = {};
+	const inner = dying.rt as unknown as {
+		deathReflex( plan: HuntPlan ): void;
+		recovery: { easier?: boolean; } | null;
+	};
+	inner.deathReflex( PLAN );
+	assert.equal( inner.recovery?.easier, true, "not back to the area it was leaving" );
 });

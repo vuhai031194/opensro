@@ -30,7 +30,7 @@ import { Journeys, traveller } from "./travel";
 import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission";
 import { BERSERK_FULL, type HeadlessClient } from "./client";
 import { type WorldPoint } from "./geo";
-import { lastRecall, restoreRecall, recallMoved } from "./reverse";
+import { pointsMoved, restorePoints, savedPoints } from "./reverse";
 import { QuestDuty } from "./quest-duty";
 import type { QuestCatalog } from "./quests";
 import { type NavQuery } from "./nav";
@@ -44,7 +44,7 @@ import { rememberStorage, wardrobeTick, wardrobeTrip } from "./runtime-wardrobe"
 import { appointedPoint, restoreAppointed } from "./recall";
 import { cleanStorage } from "./runtime-clear";
 import { scrollTick } from "./runtime-scrolls";
-import { moveOn, newWatch, noteStop, stalledHunt, watchdogTick } from "./runtime-watchdog";
+import { idleSummary, moveOn, newWatch, noteStop, stalledHunt, watchdogTick } from "./runtime-watchdog";
 import {
 	borrowedFireShield,
 	fireShieldTick,
@@ -155,7 +155,6 @@ import {
 } from "./runtime-reflex";
 import {
 	huntTick,
-	stallTick,
 	buffTick,
 	imbueTick,
 	lootTick,
@@ -170,7 +169,6 @@ import {
 	useItem,
 	targetLost,
 	lineBlocked,
-	stepAround,
 	wallSkipped,
 	checkLines,
 	attackers,
@@ -181,6 +179,7 @@ import {
 	currentSkill,
 	readySkill
 } from "./runtime-combat";
+import { stallTick, stepAround } from "./runtime-stall";
 export { describeGoal, formatDuration } from "./runtime-shared";
 
 // The item refusals that settle a pickup: gone (3), another player's drop
@@ -688,7 +687,7 @@ export class Runtime {
 		this.dangers = recentDangers( saved.dangers ?? [], Date.now() );
 		this.stuckCentres.push( ...this.dangers.map( d => ({ x: d.x, y: d.y, dungeon: false }) ) );
 		this.autoEnhance = saved.enhance !== false;
-		if ( saved.recall ) restoreRecall( this.client, { x: saved.recall.x, y: saved.recall.y, dungeon: false } );
+		restorePoints( this.client, saved );
 		if ( saved.appointed ) restoreAppointed( this.client, { ...saved.appointed, dungeon: false } );
 		// A hunt wanted when the game or this program stopped is wanted still.
 		this.watch.wanted = saved.hunting === true;
@@ -711,14 +710,14 @@ export class Runtime {
 				...(this.lastPlan.stay ? { stay: true } : {})
 			} :
 			undefined;
-		const recall = lastRecall( this.client ), town = appointedPoint( this.client );
+		const town = appointedPoint( this.client );
 		this.deps.store?.savePlaybook( this.deps.character, {
 			rules: this.rules,
 			hunt,
 			potion: this.potion,
 			spots: this.spots,
 			...(this.home ? { home: { x: Math.round( this.home.x ), y: Math.round( this.home.y ) } } : {}),
-			...(recall ? { recall: { x: Math.round( recall.x ), y: Math.round( recall.y ) } } : {}),
+			...savedPoints( this.client ),
 			...(this.watch.wanted ? { hunting: true } : {}),
 			...(this.stored.length ? { stored: this.stored } : {}),
 			...(this.dangers.length ? { dangers: this.dangers } : {}),
@@ -765,7 +764,7 @@ export class Runtime {
 		}
 		if ( this.task ) return `${this.task.name} (${((Date.now() - this.task.startedAt) / 1000).toFixed( 0 )} s)`;
 		const h = this.hunt;
-		if ( !h ) return this.follow ? `following ${this.follow.name}` : "idle";
+		if ( !h ) return idleSummary( this );
 		if ( h.returnTo ) return "fighting back on the way to the hunting area";
 		const minutes = (Date.now() - h.startedAt) / 60000;
 		const target = h.target ? this.client.entities.get( h.target ) : undefined;
@@ -898,7 +897,7 @@ export class Runtime {
 		this.drinkPotions();
 		this.cureTick( Date.now() );
 		this.rememberStorage();
-		if ( recallMoved( c ) ) this.save();
+		if ( pointsMoved( c ) ) this.save();
 		if ( !this.task && this.weaponBackTick( Date.now() ) ) return;
 		if ( this.watchdogTick( Date.now() ) ) return;
 		if ( this.task ) {

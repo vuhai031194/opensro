@@ -130,7 +130,7 @@ export function registerPlanTools( ctx: Ctx ) {
 					"Skip monsters more than this many levels above you"
 				),
 				ranks: z.array( z.enum( RANKS ) ).optional().describe(
-					"Monster ranks allowed besides ordinary ones. Left out: champion, and for a build with STR (str or hybrid) giant and party giant too"
+					'Monster ranks allowed besides ordinary ones. Left out: champion, and giant and party giant too for any character with a saved build (owner, 2026-11-30: giants pay more). Pass ["champion"] to leave giants alone'
 				),
 				avoid_contested: z.boolean().default( true ).describe( "Leave monsters another player is fighting" ),
 				stay: z.boolean().default( false ).describe(
@@ -171,6 +171,14 @@ export function registerPlanTools( ctx: Ctx ) {
 				);
 			}
 			if ( a.resume ) {
+				// The runtime is choosing another area itself: resume went back to
+				// the one it left, into the pack that held the way (playtest,
+				// 2026-11-30).
+				if ( rt.watch.moving && !rt.hunting() ) {
+					return ok(
+						"The runtime is choosing the next area itself (it left the last one for a reason) and starts the hunt there in a few seconds: sro_wait until task,hunt."
+					);
+				}
 				if ( !rt.lastPlan ) return fail( "There is no saved hunt plan yet." );
 				const saved = await resumedPlan( c, rt.lastPlan, c.gameplay?.progression?.level ?? 1 );
 				rt.startHunt( saved.plan );

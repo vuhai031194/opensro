@@ -22,8 +22,8 @@ import { loadAtlas } from "./tools-guide";
 import { distance, fromWorld, type WorldPoint } from "./geo";
 import { autoQuests, questHunt, questMayMove } from "./quest-duty";
 import { walkTo } from "./nav";
-import { recordSpot, SPOT_MONSTERS_BELOW, spotRate, spotsFor, spotText } from "./spots";
-import { deadlySpecies, noteTrouble, seatHunt } from "./runtime-escape";
+import { knownBetter, recordSpot, SPOT_MONSTERS_BELOW, spotRate, spotsFor, spotText } from "./spots";
+import { deadlySpecies, noteTrouble, seatHunt, shunnedOnTheWay } from "./runtime-escape";
 import { TICK_MS, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
 import type { HuntPlan } from "./runtime";
 import type { HuntState, FarmCounters, AreaSample } from "./runtime-shared";
@@ -70,6 +70,14 @@ const WIDEN_MAX_RADIUS = 100;
 // SPOT_BETTER times this hunt's kills a minute.
 const SPOT_SAMPLE_MS = 60000;
 const SPOT_FAR_ENOUGH = 150;
+// A fight on the way walks on only with this much HP (patrolTick).
+const WALK_ON_PCT = 70;
+const walkOnHeld = new WeakSet<HuntState>();
+// An unpinned stuck patrol shifts nearby once; stuck again within
+// SHIFT_AGAIN_MS this many radii from there, it leaves (leaveStuckArea).
+const SHIFT_AGAIN_MS = 15 * 60000;
+const SHIFT_SAME_AREA = 2;
+const shiftedFrom = new WeakMap<Runtime, { from: WorldPoint; at: number; }>();
 const SPOT_MOVE_MAX = 2500;
 const SPOT_BETTER = 1.5;
 // The outgrown-area check (areaTick), and the least time between two moves.
@@ -579,6 +587,26 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		// next picks: one emptied within 5 min was chosen again (playtest,
 		// 2026-11-30).
 		if ( thin || low ) this.stuckCentres.push( h.plan.center );
+		// Nothing new: a spot this character measured paying more (knownBetter).
+		const rate = measuredRate( this, h.plan.center );
+		const known = !found && (thin || low) && rate !== undefined ?
+			knownBetter( this.spots, {
+				level,
+				now: Date.now(),
+				here: h.plan.center,
+				rate,
+				avoid: this.areaCaution().avoid
+			} ) :
+			undefined;
+		if ( known ) {
+			this.client.note( "hunt", `${why}: back to a spot of yours that paid more, ${spotText( known )}` );
+			this.startHunt( {
+				...workingPlan( h ),
+				center: { x: known.x, y: known.y, dungeon: false },
+				radius: known.radius
+			} );
+			return;
+		}
 		if ( !found ) {
 			this.client.note(
 				"hunt",
@@ -681,8 +709,23 @@ export function patrolTick( this: Runtime, h: HuntState, here: WorldPoint, heigh
 	// Before the moving check: a mover that never arrives is frozen too.
 	if ( !h.returnTo && this.patrolFrozen( h, here, now ) ) return;
 	if ( this.client.gameplay?.moving ) return;
-	// Nothing left around after a fight on the way: walk on to the hunt.
+	// Nothing left around after a fight on the way: walk on to the hunt, once
+	// HP is back over WALK_ON_PCT. Clear of a pack at 9%, an archer walked
+	// straight on into it with two potions drunk, and died (sro-94,
+	// 2026-12-01).
 	if ( h.returnTo ) {
+		const me = this.client.localVitals();
+		const pct = me?.maxHp ? ((me.hp ?? me.maxHp) / me.maxHp) * 100 : 100;
+		if ( pct < WALK_ON_PCT ) {
+			if ( !walkOnHeld.has( h ) ) {
+				walkOnHeld.add( h );
+				this.client.note(
+					"hunt",
+					`HP at ${Math.round( pct )}%: recovering to ${WALK_ON_PCT}% before walking on`
+				);
+			}
+			return;
+		}
 		this.startHunt( h.returnTo );
 		return;
 	}
@@ -690,10 +733,21 @@ export function patrolTick( this: Runtime, h: HuntState, here: WorldPoint, heigh
 		h.patrolling = true;
 		this.client.note( "hunt", "No monster in sight: patrolling the hunting area" );
 	}
-	const angle = (h.patrolIndex / PATROL_POINTS) * Math.PI * 2;
-	const ring = h.reach * PATROL_RING;
-	const wp = { x: h.plan.center.x + Math.cos( angle ) * ring, y: h.plan.center.y + Math.sin( angle ) * ring };
-	const left = Math.hypot( wp.x - here.x, wp.y - here.y );
+	const ring = h.reach * PATROL_RING,
+		point = () => {
+			const angle = (h.patrolIndex / PATROL_POINTS) * Math.PI * 2;
+			return { x: h.plan.center.x + Math.cos( angle ) * ring, y: h.plan.center.y + Math.sin( angle ) * ring };
+		};
+	// A ring point past a ranked monster the hunt leaves alone is passed
+	// over; with every one so, the patrol waits where it stands.
+	let tries = 0;
+	for ( ; tries < PATROL_POINTS && shunnedOnTheWay( this, h, here, point() ); tries++ ) {
+		h.patrolIndex = (h.patrolIndex + 1) % PATROL_POINTS;
+		h.patrolBest = Infinity;
+		h.patrolBestAt = now;
+	}
+	if ( tries === PATROL_POINTS ) return;
+	const wp = point(), left = Math.hypot( wp.x - here.x, wp.y - here.y );
 	if ( left < h.patrolBest - 1 ) {
 		h.patrolBest = left;
 		h.patrolBestAt = now;
@@ -758,8 +812,8 @@ export function patrolFrozen( this: Runtime, h: HuntState, here: WorldPoint, now
 			"out of a trap by return scroll",
 			async () => {
 				const back = await recallToTown( c );
-				// Its search ends after this errand does, and starts the hunt then.
-				void this.moveOn( plan, true );
+				// Its search starts the hunt once this errand ends.
+				void this.moveOn( plan, true, true );
 				return back ? "back in town; another area next" : "the scroll did not take; another area next";
 			},
 			false
@@ -881,21 +935,35 @@ export function leaveDeadGround( rt: Runtime, h: HuntState, here: WorldPoint, no
 leaveStuckArea
 
 A patrol frozen twice at one centre: the area walls the character in.
-Move the hunt to another area a walk reaches, away from every centre that
-stuck since the start. A pinned plan (stay, targets), an unknown level or
+The first time in an area its centre only moves nearby (shiftCentre): a
+glaive stuck in a valley of its own level was sent to fields 1,600 units
+off by a detour, again and again (playtest, 2026-11-30). Stuck again there
+within SHIFT_AGAIN_MS, the hunt moves to another area a walk reaches, away
+from every centre that stuck since the start. A pinned plan (stay, targets), an unknown level or
 no area found moves the centre within the area instead (shiftCentre): a
 stopped hunt left the character idle for four hours (play, 2026-11-28),
 and two archers stopped this way within two minutes, waiting for the
 model (playtest, 2026-11-30).
 ================
 */
-export async function leaveStuckArea( this: Runtime, h: HuntState ): Promise<void> {
+// why: the area is left for that (a costly one), at once and far, never
+// nearby first: a nearby move kept a hybrid in an area costing 9 potions a
+// minute, where it died 5 s later (playtest, 2026-12-01).
+export async function leaveStuckArea( this: Runtime, h: HuntState, why?: string ): Promise<void> {
 	const centre = h.plan.center;
-	const stuck = `the patrol around (${centre.x.toFixed( 0 )}, ${centre.y.toFixed( 0 )}) keeps getting stuck`;
+	const stuck = why ?? `the patrol around (${centre.x.toFixed( 0 )}, ${centre.y.toFixed( 0 )}) keeps getting stuck`;
 	const stop = () =>
 		this.stopHunt( `${stuck}: choose another centre on open ground (sro_guide topic=hunt), then sro_hunt_start` );
 	const level = this.client.gameplay?.progression?.level;
 	if ( h.plan.stay || h.plan.targets.length || !level ) return this.shiftCentre( h, stuck );
+	const last = shiftedFrom.get( this ), now = Date.now();
+	const fresh = !last || now - last.at > SHIFT_AGAIN_MS ||
+		distance( last.from, centre ) > h.plan.radius * SHIFT_SAME_AREA;
+	if ( !why && fresh ) {
+		shiftedFrom.set( this, { from: centre, at: now } );
+		return this.shiftCentre( h, `${stuck}, trying nearby first` );
+	}
+	shiftedFrom.delete( this );
 	this.unsticking = h;
 	noteTrouble( this, centre, "stuck" );
 	try {

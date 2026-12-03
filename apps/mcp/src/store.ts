@@ -61,8 +61,10 @@ export interface Playbook {
 	spots?: FarmSpot[];
 	// Where it last stood in town: walks to hunting areas are measured from there.
 	home?: { readonly x: number; readonly y: number; };
-	// Where the last return scroll was read (reverse.ts).
+	// Where the last return scroll was read, and where the character last died
+	// (reverse.ts).
 	recall?: { readonly x: number; readonly y: number; };
+	death?: { readonly x: number; readonly y: number; readonly at: number; };
 	// A full storage's elixirs may enhance the worn gear (runtime-enhance.ts).
 	enhance?: boolean;
 	// Where the character fled from, and when (runtime-escape.ts).
@@ -75,7 +77,7 @@ export interface Playbook {
 	appointed?: { readonly x: number; readonly y: number; };
 }
 
-export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window" | "quests" | "hunts";
+export type RecordKind = "builds" | "notes" | "sessions" | "catalog" | "window" | "quests" | "hunts" | "deaths";
 
 // Where a character hunts now, for the others (otherHunts).
 export interface HuntSeat {

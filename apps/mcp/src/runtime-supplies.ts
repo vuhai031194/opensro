@@ -337,7 +337,10 @@ hunt was handed over.
 export function supplyTick( this: Runtime, h: HuntState, now: number ): boolean {
 	const me = this.client.localVitals();
 	if ( !me?.maxHp ) return false;
-	if ( pillTrip( this, !!h.target, now ) ) return true;
+	// A fight on the way counts as fighting: pills wait for the area. A glaive
+	// with 39 left went back to its town from the middle of a valley it had
+	// walked 14 minutes, and walked it again (sro-62, 2026-12-01).
+	if ( pillTrip( this, !!h.target || !!h.returnTo, now ) ) return true;
 	const left = potionCount( this.client, "hp" ), burn = this.burnPerMinute( now );
 	if ( burn < HEAVY_BURN_PER_MIN / 2 ) this.warnedHeavyBurn = false;
 	if ( burn > HEAVY_BURN_PER_MIN && !this.warnedHeavyBurn ) {
@@ -348,7 +351,7 @@ export function supplyTick( this: Runtime, h: HuntState, now: number ): boolean 
 		const moves = !h.plan.stay && !h.plan.targets.length;
 		if ( moves ) {
 			this.scares.push( now );
-			void this.leaveStuckArea( h );
+			void this.leaveStuckArea( h, `this area costs about ${Math.round( burn )} HP potions a minute` );
 		}
 		this.client.note(
 			"hunt",

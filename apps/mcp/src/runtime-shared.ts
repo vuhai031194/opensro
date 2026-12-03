@@ -127,6 +127,8 @@ export interface HuntState {
 	held?: { readonly gid: number; readonly at: number; };
 	// The target a stall already stepped up to (stallTick).
 	steppedTo?: number;
+	// A step toward the target still walking: presses wait (runtime-stall.ts).
+	stepHold?: { readonly until: number; started: boolean; };
 	// The strong monster being kited (runtime-escape.ts), the rounds each
 	// one has had with its HP then, and when each monster last struck.
 	kite?: Kite;
@@ -191,6 +193,8 @@ export interface Kite {
 export interface Stall {
 	readonly gid: number;
 	readonly hp: number | undefined;
+	// The hits on it counted then (client.ts hitsOn).
+	readonly hits: number;
 	readonly at: WorldPoint;
 	readonly since: number;
 	retried: boolean;

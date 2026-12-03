@@ -51,7 +51,10 @@ left is in use.
 
 With silk to spare (1,000 or more) the hunt keeps up to 5 Reverse Return Scrolls from the Item Mall. A town
 errand that read a return scroll at the farm ends with "Reverse return ... back to the hunting spot" instead of
-the walk (the premium package's daily uses go first). Nothing to do by hand.
+the walk (the premium package's daily uses go first). When the recall point is elsewhere but the character
+last died near the farm (more than 10 minutes ago), it goes "by where the character last died". Nothing to do by
+hand. By hand, say where it goes: `sro_use_item name=reverse reverse=recall` (where the last return scroll was
+read) or `reverse=death` (where the character last died).
 
 ## In town, in this order
 

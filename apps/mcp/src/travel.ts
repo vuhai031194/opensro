@@ -20,7 +20,7 @@ import { distance, toWorld, type WorldPoint } from "./geo";
 import { namesLoaded, places, refForCodename, text } from "./names";
 import { type NavQuery, walkTo } from "./nav";
 import { lastNotice } from "./storage";
-import { loadTeleports, type TeleportData, type TeleportLink, type TeleportPoint } from "./teleports";
+import { FIELD_WORLD, loadTeleports, type TeleportData, type TeleportLink, type TeleportPoint } from "./teleports";
 import { noticeMark } from "./notices";
 import { appointRecall } from "./recall";
 
@@ -65,6 +65,10 @@ const MARKS_ASKED = 6;
 // beyond its fee.
 const VIA_COST = 150;
 const GOLD_KEPT = 5000;
+// A landmark or a teleport whose walk failed is left out of plans this long.
+export const SET_ASIDE_MS = 60 * 60000;
+// A landmark a walk set off for is asked first this long (holdRound).
+const ROUND_HOLD_MS = 15 * 60000;
 
 export interface Via {
 	readonly link: TeleportLink;
@@ -85,6 +89,11 @@ export interface Traveller {
 	readonly gold: number;
 }
 
+// A goal's key for the plans toward it.
+function goalKey( p: { x: number; y: number; } ): string {
+	return `${Math.round( p.x )},${Math.round( p.y )}`;
+}
+
 export function pointName( p: TeleportPoint ): string {
 	return text( p.zoneSymbol ) ?? p.codename;
 }
@@ -94,12 +103,16 @@ export function pointName( p: TeleportPoint ): string {
 linkUsable
 
 Whether who may take l now: level inside its band, the fee paid with gold
-to spare, no instance or dungeon at either end.
+to spare, no instance or dungeon at either end. Hotan's fortress gates lead
+into the fortress's own world, open in a fortress war only; taken as a
+field landmark, a gate's walk stuck by its walls every ten minutes for 52
+minutes (sro-94, 2026-12-01).
 ================
 */
 function linkUsable( data: TeleportData, l: TeleportLink, who: Traveller ): boolean {
 	const from = data.points.get( l.source ), to = data.points.get( l.target );
 	if ( !from?.ref || !to || from.arrival.dungeon || to.arrival.dungeon ) return false;
+	if ( from.world !== FIELD_WORLD || to.world !== FIELD_WORLD ) return false;
 	if ( l.minLevel && who.level < l.minLevel || l.maxLevel && who.level > l.maxLevel ) return false;
 	return l.fee === 0 || who.gold >= l.fee + GOLD_KEPT;
 }
@@ -118,10 +131,57 @@ interface Candidate {
 }
 
 export class Journeys {
+	// Until when each set-aside landmark ("p" id) or teleport ("l" source>target)
+	// is left out of plans.
+	private readonly aside = new Map<string, number>();
+	// The landmark a walk toward each goal (goalKey) set off for, and when.
+	private readonly holding = new Map<string, { id: number; at: number; }>();
+
 	constructor(
 		private readonly walks: Pick<Walks, "length">,
 		private readonly data: () => TeleportData = () => loadTeleports( namesLoaded() )
 	) {}
+
+	/*
+	================
+	setAside
+
+	The landmark or teleport of a way whose walk failed, left out of plans
+	for SET_ASIDE_MS: the walk lengths are kept on disk, so every plan from
+	Hotan took the same fortress gate again, seven times in 52 minutes
+	(sro-94, 2026-12-01).
+	================
+	*/
+	setAside( way: Pick<Journey, "round" | "via">, now = Date.now() ) {
+		if ( way.round ) this.aside.set( `p${way.round.id}`, now + SET_ASIDE_MS );
+		if ( way.via ) this.aside.set( `l${way.via.link.source}>${way.via.link.target}`, now + SET_ASIDE_MS );
+	}
+
+	/*
+	================
+	holdRound / dropRound
+
+	The landmark a walk set off for toward goal is asked first by the plans
+	toward it for ROUND_HOLD_MS, until it is reached or given up: replanned
+	after each fight on the way, a walk turned between two landmarks three
+	times in two minutes (sro-62, 2026-12-01).
+	================
+	*/
+	holdRound( goal: WorldPoint, mark: TeleportPoint, now = Date.now() ) {
+		this.holding.set( goalKey( goal ), { id: mark.id, at: now } );
+	}
+
+	dropRound( goal: WorldPoint ) {
+		this.holding.delete( goalKey( goal ) );
+	}
+
+	private isAside( key: string ): boolean {
+		const until = this.aside.get( key );
+		if ( until === undefined ) return false;
+		if ( until > Date.now() ) return true;
+		this.aside.delete( key );
+		return false;
+	}
 
 	/*
 	================
@@ -136,7 +196,9 @@ export class Journeys {
 	*/
 	async plan( from: WorldPoint, to: WorldPoint, who: Traveller ): Promise<Journey | null | undefined> {
 		const data = this.data(), straight = distance( from, to ), tried = new Set<TeleportLink>();
-		const links = data.links.filter( l => linkUsable( data, l, who ) ).map( link => {
+		const links = data.links.filter( l =>
+			linkUsable( data, l, who ) && !this.isAside( `l${l.source}>${l.target}` )
+		).map( link => {
 			const source = data.points.get( link.source )!, target = data.points.get( link.target )!;
 			return { link, source, target, near: distance( target.arrival, to ) };
 		} ).sort( ( a, b ) =>
@@ -190,14 +252,20 @@ export class Journeys {
 	hunting ground 206 units off on the map lay 128 m below an archer on
 	the Tarim side: no search went there, but one to the North Dock 1,170
 	units off did, and one from the dock on to the ground (playtest,
-	2026-11-30).
+	2026-11-30). The landmark a walk toward the same goal set off for comes
+	first (holdRound).
 	================
 	*/
 	private async roundBy( from: WorldPoint, to: WorldPoint, links: readonly Candidate[] ) {
+		const held = this.holding.get( goalKey( to ) );
+		const hold = held && Date.now() - held.at < ROUND_HOLD_MS ? held.id : undefined;
 		const marks = [ ...new Map( links.map( l => [ l.link.source, l.source ] ) ).values() ]
+			.filter( mark => !this.isAside( `p${mark.id}` ) )
 			.map( mark => ({ mark, off: distance( from, mark.arrival ), on: distance( mark.arrival, to ) }) )
 			.filter( m => m.off >= NO_GATE_NEEDED && m.off <= LAST_WALK_MOST && m.on <= LAST_WALK_MOST )
-			.sort( ( a, b ) => a.off + a.on - b.off - b.on );
+			.sort( ( a, b ) =>
+				Number( b.mark.id === hold ) - Number( a.mark.id === hold ) || a.off + a.on - b.off - b.on
+			);
 		for ( const { mark } of marks.slice( 0, MARKS_ASKED ) ) {
 			const first = await this.walks.length( from, mark.arrival );
 			if ( typeof first !== "number" ) continue;
@@ -340,10 +408,16 @@ export async function crossToward(
 		const journey = await planWay( c, here, goal, abort );
 		if ( journey?.round && !went.has( journey.round.id ) && !abort?.() ) {
 			went.add( journey.round.id );
-			c.note( "task", `No route straight there: going round by ${pointName( journey.round )}` );
+			c.journeys.holdRound( goal, journey.round );
+			c.note( "route", `No route straight there: going round by ${pointName( journey.round )}` );
 			const walked = await walkTo( c, nav, journey.round.arrival, walkMs, abort );
+			// Stopped by a fight (abort) or out of time, the walk on keeps to
+			// this landmark; reached or shut, it is let go.
 			if ( abort?.() ) return undefined;
-			if ( !walked.arrived && distance( walked.at, journey.round.arrival ) > GATE_REACH ) {
+			const reached = walked.arrived || distance( walked.at, journey.round.arrival ) <= GATE_REACH;
+			if ( reached || walked.blocked ) c.journeys.dropRound( goal );
+			if ( !reached ) {
+				if ( walked.blocked ) setAsideNoted( c, journey, pointName( journey.round ) );
 				return `walking round by ${pointName( journey.round )}: stopped at (${walked.at.x.toFixed( 0 )}, ${
 					walked.at.y.toFixed( 0 )
 				})${walked.note ? ` (${walked.note})` : ""}`;
@@ -353,9 +427,13 @@ export async function crossToward(
 		// A teleport back to where one was taken from would go round.
 		if ( !journey?.via || went.has( journey.via.link.target ) || abort?.() ) return undefined;
 		went.add( journey.via.link.source );
-		c.note( "task", `Going by ${viaText( journey.via )}` );
+		c.note( "route", `Going by ${viaText( journey.via )}` );
 		const taken = await takeLink( c, nav, journey.via, walkMs, abort );
-		if ( !taken.arrived || abort?.() ) return abort?.() ? undefined : taken.why;
+		if ( abort?.() ) return undefined;
+		if ( !taken.arrived ) {
+			if ( taken.shut ) setAsideNoted( c, journey, viaText( journey.via ) );
+			return taken.why;
+		}
 		// In the farm's new town the return point moves with it (recall.ts).
 		const set = await appointRecall( c, nav, goal, abort );
 		if ( set ) c.note( "task", set );
@@ -363,10 +441,27 @@ export async function crossToward(
 	return undefined;
 }
 
+/*
+================
+setAsideNoted
+
+The way's landmark or teleport left out of plans, and the journal told: the
+walk's own notes turn over in a busy fight, and why a walk turned back east
+from the Karakoram was lost (sro-94, 2026-12-01).
+================
+*/
+function setAsideNoted( c: HeadlessClient, way: Journey, name: string ) {
+	c.journeys?.setAside( way );
+	c.note( "route", `${name} left out of the way plans for ${SET_ASIDE_MS / 60000} minutes: the way was shut` );
+}
+
 export interface Taken {
 	readonly arrived: boolean;
 	// Why not, in words.
 	readonly why?: string;
+	// The way itself is shut (a walk that kept getting stuck, the gate out of
+	// sight, no live link, a refusal), not merely out of time or interrupted.
+	readonly shut?: boolean;
 	// The walk to the teleport has not got there yet.
 	readonly walking?: boolean;
 }
@@ -441,6 +536,7 @@ export async function takeLink(
 			return {
 				arrived: false,
 				walking: true,
+				shut: walked.blocked,
 				why: `walking to ${pointName( from )}: stopped at (${walked.at.x.toFixed( 0 )}, ${
 					walked.at.y.toFixed( 0 )
 				})${walked.note ? ` (${walked.note})` : ""}`
@@ -462,7 +558,7 @@ export async function takeLink(
 	}
 	if ( abort?.() ) return { arrived: false, walking: true, why: "cancelled" };
 	const gate = seen();
-	if ( !gate ) return { arrived: false, why: `${pointName( from )} is not in sight from here` };
+	if ( !gate ) return { arrived: false, shut: true, why: `${pointName( from )} is not in sight from here` };
 	try {
 		await selectGate( c, nav, gate, abort );
 	} catch ( error ) {
@@ -471,6 +567,7 @@ export async function takeLink(
 	if ( !((c.gameplay?.targetCapabilities ?? 0) & CAPABILITY_TELEPORT) ) {
 		return {
 			arrived: false,
+			shut: true,
 			why: `${pointName( from )} offers no teleport on this shard right now (no live link for it)`
 		};
 	}

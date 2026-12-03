@@ -167,6 +167,8 @@ test("ticks between walk orders do not count as blocked ways", () => {
 test("clear of it, the character rests and fights it again with HP back", () => {
 	const f = fixture( [ NOVA ] );
 	f.rt.escapeFrom( f.giant, 60 );
+	// The kite began on the ticks' clock.
+	f.h.kite = { ...f.h.kite!, since: NOW };
 	f.gameplay.casts = [];
 	f.state.at = { x: 5970, y: 1500 };
 	assert.equal( f.tick( NOW ), true );
@@ -176,6 +178,19 @@ test("clear of it, the character rests and fights it again with HP back", () => 
 	assert.equal( f.h.kite, undefined );
 	assert.equal( f.h.target, 5 );
 	assert.equal( f.commands.at( -1 )!.kind, "attack" );
+});
+
+test("A kite of a giant lasts three seconds at least before HP back ends it", () => {
+	// sro-62, 2026-12-01: a level-58 nuker's kites of a giant ended in "HP back" 0 to 1 s after each began, and it died.
+	const f = fixture( [ NOVA ] );
+	f.rt.escapeFrom( f.giant, 60 );
+	f.h.kite = { ...f.h.kite!, since: NOW };
+	f.vitals.hp = 2900;
+	f.tick( NOW + 1000 );
+	assert.ok( f.h.kite, "one second in: still getting clear" );
+	assert.ok( !f.commands.some( c => c.kind === "attack" ) );
+	f.tick( NOW + 3500 );
+	assert.equal( f.h.kite, undefined, "settled, HP back: fought again" );
 });
 
 test("a giant that brought HP under 35% is left for good, not fought again with HP back", () => {
@@ -355,4 +370,55 @@ test("A saved full-INT build fights a giant it did not choose, kiting it as befo
 	(f.h as unknown as { plan: unknown; }).plan = { ...PLAN, ranks: [ "champion" ] };
 	assert.equal( f.rt.escapeFrom( f.giant, 60 ), true );
 	assert.equal( f.h.kite!.leaving, false );
+});
+
+test("A crowd still striking is not fought again with HP back; one never shaken off is left by return scroll", () => {
+	// sro-94, 2026-12-01: five Royal Guards took an archer from "HP back" to 12% in two seconds, twice, to the death.
+	const f = fixture( [ NOVA ] );
+	const mobs = [ 5, 6, 7 ].map( gid =>
+		({ ...f.giant, gid, rank: undefined, level: 58 }) as unknown as TrackedEntity
+	);
+	f.gameplay.casts = mobs.map( m => ({ caster: m.gid, target: 1 }) );
+	f.h.kite = {
+		gid: 5,
+		since: NOW,
+		leaving: false,
+		actAt: 0,
+		orderAt: 0,
+		from: { x: 6000, y: 1500 },
+		turned: 0,
+		swarm: true
+	} as never;
+	f.vitals.hp = 2900;
+	f.rt.kiteTick( f.h, mobs, f.client.localPosition(), 60, NOW + 1000 );
+	assert.ok( f.h.kite, "still getting clear" );
+	assert.ok( !f.commands.some( c => c.kind === "attack" ), "not fought again" );
+	f.rt.kiteTick( f.h, mobs, f.client.localPosition(), 60, NOW + 46000 );
+	assert.ok( f.calls.some( c => /get away from/.test( c ) ), "not shaken off in 45 s: away to town" );
+});
+
+test("A crowd between its swings is still a crowd: no HP back while it struck a moment ago", () => {
+	// sro-62, 2026-12-01: three bees on a nuker had no cast open; "HP back" three seconds into getting clear, then
+	// four struck and it died.
+	const f = fixture( [ NOVA ] );
+	const mobs = [ 5, 6, 7 ].map( gid =>
+		({ ...f.giant, gid, rank: undefined, level: 43 }) as unknown as TrackedEntity
+	);
+	f.gameplay.casts = [];
+	const h = f.h as unknown as { struck: Map<number, number>; };
+	h.struck = new Map( mobs.map( m => [ m.gid, NOW + 500 ] ) );
+	f.h.kite = {
+		gid: 5,
+		since: NOW,
+		leaving: false,
+		actAt: 0,
+		orderAt: 0,
+		from: { x: 6000, y: 1500 },
+		turned: 0,
+		swarm: true
+	} as never;
+	f.vitals.hp = 2900;
+	f.rt.kiteTick( f.h, mobs, f.client.localPosition(), 46, NOW + 1000 );
+	assert.ok( f.h.kite, "still getting clear" );
+	assert.ok( !f.commands.some( c => c.kind === "attack" ), "not fought again" );
 });

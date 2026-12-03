@@ -10,12 +10,13 @@ runtime's state stays in one place.
 ===========================================================================
 */
 import { closeNpc, holdsReturnScroll, inTown, potionCount, recallToTown } from "./actions";
-import { fallingFast, noteTrouble, seatHunt } from "./runtime-escape";
+import type { TrackedEntity } from "./client";
+import { fallingFast, noteTrouble, seatHunt, struckLately } from "./runtime-escape";
 import { crossToward } from "./travel";
 import { appointRecall } from "./recall";
 import { fmtPoint } from "./context";
 import { distance, type WorldPoint } from "./geo";
-import { reverseToSpot } from "./reverse";
+import { noteTrap, reverseToSpot } from "./reverse";
 import { savedBuild } from "./growth";
 import { RIDE_MIN_WALK, ride, RIDING } from "./mount";
 import { walkTo } from "./nav";
@@ -67,6 +68,12 @@ const PACK_SPAN = 100;
 // moves on from where it stands.
 const PACK_HURT_PCT = 60;
 const PACK_UNDER = 5;
+// Unhurt among unranked monsters this many levels of its own, the way is a
+// field: the hunt stays there (fieldOnTheWay).
+const PACK_FIELD_LEVELS = 3;
+const FIELD_WINDOW_MS = 3 * 60000;
+const FIELD_INT_BELOW = 8;
+const fieldFights = new WeakMap<Runtime, { at: number; to: WorldPoint; }[]>();
 const defencesOf = new WeakMap<Runtime, { at: number; where: WorldPoint; }[]>();
 // A walk to an area that got nowhere goes on in HOPS short walks of HOP map
 // units toward it: by hand such hops passed at once where the one long route
@@ -139,7 +146,12 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 	this.recovery = null;
 	this.watch.wanted = true;
 	const here = this.client.localPosition()?.point;
-	if ( approach && here && distance( here, plan.center ) > plan.radius + APPROACH_SLACK ) {
+	// Walked back to only when well outside: a pinned hunt of radius 111
+	// walked "to the hunting area" from inside its field again and again,
+	// into the guards there (sro-94, 2026-12-01).
+	if (
+		approach && here && distance( here, plan.center ) > plan.radius + Math.max( APPROACH_SLACK, plan.radius / 2 )
+	) {
 		this.lastPlan = plan;
 		this.save();
 		const stock = this.leaveTownStock();
@@ -176,7 +188,7 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 					const set = await appointRecall( this.client, this.deps.nav, plan.center, () => this.taskAborted );
 					if ( set ) this.client.note( "task", set );
 					// Back to a farm the last recall left: by reverse return.
-					if ( !walledIn ) await reverseToSpot( this.client, plan.center, 0 );
+					if ( !walledIn ) await reverseToSpot( this.client, plan.center, 0, this.dangers );
 				}
 				const r = await this.walkToArea( plan );
 				if ( this.taskAborted ) return "cancelled";
@@ -190,6 +202,9 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 					// by hand). The task's retry walks out from town.
 					if ( this.trappedAt( r.at, r.note ) && !inTown( this.client ) ) {
 						walledIn = true;
+						// Before the scroll: a walk started meanwhile reads no
+						// reverse return back in (reverse.ts noteTrap).
+						noteTrap( this.client, r.at );
 						if ( await recallToTown( this.client ) ) {
 							this.client.note( "task", "Walled in: back to town by return scroll" );
 						}
@@ -468,7 +483,7 @@ export function runTask(
 			} else if ( plan && this.client.inWorld() && !this.client.isDead() ) {
 				back = { name: "walk back to the hunting area", startedAt: Date.now() };
 				this.task = back;
-				await reverseToSpot( this.client, plan.center, mine.startedAt );
+				await reverseToSpot( this.client, plan.center, mine.startedAt, this.dangers );
 				let r = await this.walkToArea( plan );
 				if ( !r.reached && !r.attacked && mayRetry( this ) ) {
 					this.client.note( "task", "walk back to the hunting area: trying once more" );
@@ -519,9 +534,12 @@ export function runTask(
 		// the Fire Shield was raised, with no word why (play, 2026-11-29).
 		const lost = !failed && !waits && !this.taskAborted && !this.task && !this.hunt && !this.holds.size &&
 			!this.defendPending && this.client.inWorld() && !this.client.isDead();
-		if ( mine.plan && lost ) {
-			this.client.note( "hunt", `Nothing took the hunt up again after ${name}: starting it` );
-			this.startHunt( mine.plan );
+		// The area the errand's own search chose (moveOn afterTask).
+		const after = this.watch.after;
+		this.watch.after = undefined;
+		if ( lost && (mine.plan || after) ) {
+			if ( mine.plan ) this.client.note( "hunt", `Nothing took the hunt up again after ${name}: starting it` );
+			this.startHunt( after ?? mine.plan! );
 		}
 	})();
 	return true;
@@ -661,8 +679,13 @@ export function walkThreat( this: Runtime ): boolean {
 	if ( !this.underAttack() ) return false;
 	const c = this.client, me = c.localVitals(), level = c.gameplay?.progression?.level;
 	if ( fast || !level || !me?.maxHp || (me.hp ?? me.maxHp) / me.maxHp < WALK_FIGHT_HP ) return true;
-	const striking = this.attackers();
-	if ( !striking.size ) return true;
+	// Who struck: open casts, strikes lately or chasing, else the monsters near
+	// (strikingNow). Stopped whenever no cast was open, a level-25 archer's walk
+	// stopped 21 times for tigers eleven levels under it, HP never under 72%
+	// (sro-62, 2026-12-01).
+	const here = c.localPosition()?.point;
+	if ( !here ) return true;
+	const striking = strikingNow( this, here, now );
 	return c.tracked().some( e => striking.has( e.gid ) && (!!e.rank || (e.level ?? level + 1) > level) );
 }
 
@@ -672,7 +695,12 @@ chasedBy
 
 Whether a live monster within CHASE_RADIUS has struck the character for
 CHASE_MS, its hits no more than CHASE_GAP_MS apart. Each call notes the
-monsters striking now (attackers) and forgets those gone quiet.
+monsters striking now (attackers) and forgets those gone quiet. One of no
+rank PACK_UNDER levels or more under the character is walked away from
+while HP holds at PACK_HURT_PCT: a level-39 glaive stopped 24 times in 14
+minutes for monsters nine levels under it, along 650 units of a valley
+(sro-62, 2026-12-01). Lower HP, HP falling fast or WALK_FIGHT_HP still
+stop the walk (walkThreat).
 ================
 */
 function chasedBy( rt: Runtime, now: number ): boolean {
@@ -684,11 +712,14 @@ function chasedBy( rt: Runtime, now: number ): boolean {
 		if ( s ) s.last = now;
 		else seen.set( gid, { first: now, last: now } );
 	}
-	const here = rt.client.localPosition()?.point;
+	const here = rt.client.localPosition()?.point, level = rt.client.gameplay?.progression?.level;
+	const outrun = ( e: TrackedEntity ) =>
+		!e.rank && !!level && e.level !== undefined && e.level <= level - PACK_UNDER &&
+		hpPercent( rt ) >= PACK_HURT_PCT;
 	return !!here && rt.client.tracked().some( e => {
 		const s = seen.get( e.gid );
 		return !!s && now - s.first >= CHASE_MS && e.kind === "monster" && e.hp !== 0 &&
-			distance( e.pos, here ) <= CHASE_RADIUS && (rt.walledUntil.get( e.gid ) ?? 0) <= now;
+			distance( e.pos, here ) <= CHASE_RADIUS && (rt.walledUntil.get( e.gid ) ?? 0) <= now && !outrun( e );
 	} );
 }
 
@@ -747,8 +778,86 @@ function hpPercent( rt: Runtime ): number {
 	return me?.maxHp ? ((me.hp ?? me.maxHp) / me.maxHp) * 100 : 100;
 }
 
+/*
+================
+fieldOnTheWay
+
+Monsters the plan would hunt anyway (none ranked, of the levels the build
+farms, of its targets when it names any) striking a character still unhurt
+on the way: a field, not a wall. A pinned plan's centre moves there too. PACK_DEFENCES such
+fights on one walk to one area within FIELD_WINDOW_MS, wherever along it,
+and the hunt stays where it stands: a level-38 glaive was stopped 25 times
+in 15 minutes along one way and around a dock, never three at one spot,
+and hunted once in 20 minutes (playtest, 2026-12-01). True when it took
+over; such a fight is never counted toward a pack.
+================
+*/
+function fieldOnTheWay(
+	rt: Runtime,
+	plan: HuntPlan,
+	here: WorldPoint,
+	now: number,
+	level: number,
+	striking: ReadonlySet<number>
+): boolean {
+	// The monsters the plan would hunt anyway: of its named targets when it
+	// names any, and of the levels the build farms (a full INT farms down to
+	// FIELD_INT_BELOW under). A pinned INT archer walked 45 minutes through
+	// its own plan's species, 7 levels under it (sro-94, 2026-12-01).
+	const foes = rt.client.tracked().filter( e => striking.has( e.gid ) );
+	const below = savedBuild( rt.deps.store, rt.deps.character )?.stats === "int" ? FIELD_INT_BELOW : PACK_FIELD_LEVELS;
+	const want = plan.targets.map( t => t.toLowerCase() );
+	const hunted = ( e: TrackedEntity ) =>
+		!e.rank && e.level !== undefined && e.level <= level + PACK_FIELD_LEVELS && e.level >= level - below &&
+		(!want.length || want.some( w => e.search.includes( w ) ));
+	const field = foes.length > 0 && hpPercent( rt ) >= PACK_HURT_PCT && foes.every( hunted );
+	if ( !field || inTown( rt.client ) ) return false;
+	const fights = (fieldFights.get( rt ) ?? []).filter( f =>
+		now - f.at < FIELD_WINDOW_MS && distance( f.to, plan.center ) < 1
+	);
+	fights.push( { at: now, to: plan.center } );
+	fieldFights.set( rt, fights );
+	if ( fights.length < PACK_DEFENCES ) return false;
+	fieldFights.delete( rt );
+	defencesOf.delete( rt );
+	rt.client.note(
+		"hunt",
+		`Monsters of your level struck ${fights.length} times on the way to ${
+			fmtPoint( plan.center )
+		}: hunting here, around ${fmtPoint( here )}, instead`
+	);
+	rt.startHunt( { ...plan, center: here } );
+	return true;
+}
+
+/*
+================
+strikingNow
+
+The monsters behind a fight on the way: open casts at the character, those
+struck lately or chasing the walk, else the live monsters the fight will take
+on. The hit that stops a walk may be over by then (attackers holds open casts
+only), and a walk stops on lost HP with no attacker known: four fights with
+Tuyết Yêu in two minutes read no foes, and a field the plan would hunt never
+counted (sro-62, 2026-12-01).
+================
+*/
+function strikingNow( rt: Runtime, here: WorldPoint, now: number ): Set<number> {
+	const chasing = [ ...(chases.get( rt ) ?? []) ].filter( ( [, s] ) => now - s.last <= CHASE_GAP_MS );
+	const struck = new Set( [ ...rt.attackers(), ...struckLately( rt, now ), ...chasing.map( ( [gid] ) => gid ) ] );
+	if ( struck.size ) return struck;
+	return new Set(
+		rt.client.tracked().filter( e =>
+			e.kind === "monster" && e.hp !== 0 && distance( e.pos, here ) <= DEFEND_RADIUS
+		)
+			.map( e => e.gid )
+	);
+}
+
 function packOnTheWay( rt: Runtime, plan: HuntPlan, here: WorldPoint ): boolean {
-	const now = Date.now(), level = rt.client.gameplay?.progression?.level ?? 0, striking = rt.attackers();
+	const now = Date.now(), level = rt.client.gameplay?.progression?.level ?? 0;
+	const striking = strikingNow( rt, here, now );
+	if ( fieldOnTheWay( rt, plan, here, now, level, striking ) ) return true;
 	const strong = rt.client.tracked().some( e =>
 		striking.has( e.gid ) && (!!e.rank || (e.level ?? level) >= level - PACK_UNDER)
 	);
@@ -774,8 +883,8 @@ function packOnTheWay( rt: Runtime, plan: HuntPlan, here: WorldPoint ): boolean 
 		async () => {
 			const hurt = hpPercent( rt ) < PACK_HURT_PCT;
 			const back = hurt && holdsReturnScroll( rt.client ) && await recallToTown( rt.client );
-			// Its search ends after this errand does, and starts the hunt then.
-			void rt.moveOn( plan, true );
+			// Its search starts the hunt once this errand ends.
+			void rt.moveOn( plan, true, true );
 			return back ?
 				"back in town by return scroll; another area next" :
 				hurt ?

@@ -77,6 +77,9 @@ export interface Watch {
 	// Restarts in a row that brought no gain.
 	tries: number;
 	moving: boolean;
+	// The area an errand's search chose while the errand still ran: its
+	// hunt starts when the errand ends (runtime-walk.ts runTask).
+	after?: HuntPlan;
 }
 
 export function newWatch(): Watch {
@@ -267,14 +270,33 @@ function autoPlan( rt: Runtime, here: WorldPoint ): HuntPlan {
 
 /*
 ================
+idleSummary
+
+What a runtime with no hunt is doing, for the status: an area search
+read "idle", and the model resumed the area just left, into the pack
+that held its way (playtest, 2026-11-30).
+================
+*/
+export function idleSummary( rt: Runtime ): string {
+	if ( rt.follow ) return `following ${rt.follow.name}`;
+	return rt.watch.moving ? "choosing the next area (the hunt starts by itself)" : "idle";
+}
+
+/*
+================
 moveOn
 
 Start the hunt again somewhere else a walk reaches, easier after a death;
-the old plan when no other area is found or the atlas cannot be read, unless
-it must move (mustMove: the old area killed twice), which then waits.
+the old plan when no other area is found or the atlas cannot be read. One
+that must move (mustMove: the old area killed twice) and finds nothing
+easier looks once more at its own level with every trouble spot only
+lowering a field's score; with still nothing, it goes back rather than
+wait: two characters stood in town after a death (playtest, 2026-11-30;
+owner: idle is a fault).
 ================
 */
-export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false ): Promise<void> {
+// afterTask: asked from inside an errand, the hunt starts once it ends.
+export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false, afterTask = false ): Promise<void> {
 	const w = this.watch, level = this.client.gameplay?.progression?.level;
 	w.moving = true;
 	let next = plan;
@@ -282,7 +304,9 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false ):
 		const origin = walkOrigin( this.client, this.home );
 		if ( level && origin && !plan.stay && !plan.targets.length ) {
 			this.stuckCentres.push( plan.center );
-			const found = await betterArea( await loadAtlas( this.client ), {
+			const atlas = await loadAtlas( this.client ), caution = this.areaCaution();
+			const walks = this.journeys.lengthFor( () => traveller( this.client ) );
+			const query = {
 				level: Math.max(
 					1,
 					level -
@@ -291,9 +315,21 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false ):
 				origin,
 				current: plan.center,
 				supply: placePoints( "Herbalist" ),
-				...this.areaCaution(),
+				...caution,
 				window: this.farmWindowNow( level )
-			}, this.journeys.lengthFor( () => traveller( this.client ) ) );
+			};
+			let found = await betterArea( atlas, query, walks );
+			if ( !found && mustMove ) {
+				found = await betterArea( atlas, {
+					...query,
+					level,
+					window: undefined,
+					avoid: [],
+					fled: [],
+					shun: new Set<number>(),
+					risky: [ ...caution.risky, ...caution.avoid, ...caution.fled ]
+				}, walks );
+			}
 			if ( found && distance( found.area.center, plan.center ) > 0 ) {
 				next = { ...plan, center: found.area.center, radius: found.area.radius };
 			}
@@ -302,14 +338,18 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false ):
 		this.client.note( "hunt", `Area check: ${error instanceof Error ? error.message : String( error )}` );
 	} finally {
 		w.moving = false;
+		// The errand that asked for the search (packOnTheWay) still runs:
+		// it starts the hunt as it ends, not never.
+		if ( afterTask && this.task && !this.hunt && w.wanted ) w.after = next;
 		// The search takes a while: the model may have acted meanwhile.
 		if ( w.wanted && !this.hunt && !this.task && !this.held() ) {
 			if ( mustMove && next === plan ) {
 				this.client.note(
-					"hunt-stopped",
-					"No easier area was found within reach, so the character waits in town: choose one (sro_guide topic=hunt)"
+					"hunt",
+					"No other area was found within reach: back to the last one (sro_hunt_start names another)"
 				);
-			} else this.startHunt( next );
+			}
+			this.startHunt( next );
 		}
 	}
 }

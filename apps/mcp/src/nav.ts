@@ -105,6 +105,9 @@ const POCKET_NEAR_STEPS = 8;
 const GROUND_RINGS = [ 6, 12, 20, 30 ] as const;
 const GROUND_TURNS = 8;
 const GROUND_ROUTES = 6;
+// A walker this far above the ground under it stands on something (an
+// object's deck): a route from the ground below is no way for it (fromGround).
+const ON_DECK = 3;
 
 // A walk that sets foot on no new ground (squares of GROUND_CELL) for this
 // long goes nowhere: out of Hotan it paced a corner for its whole time, twice,
@@ -466,15 +469,23 @@ A height 1.5 off the ground under it read as blocked, where the same walk
 from the ground had a route; one stood where the map has no walkable
 ground at all, inside a field 45 units from the hunt's centre, and every
 plan and step out failed until a return scroll (playtest, 2026-11-30):
-there the nearest ground with a route is walked to first.
+there the nearest ground with a route is walked to first. A walker on the
+ground may stand in a pocket the server's clip let it into while every
+route out reads blocked: by Hotan's fortress walls, at (-125, 772), routes
+went from open ground 6 units south-west (sro-94, 2026-12-01). From the
+ground only spots a step reaches are taken. Well above the ground under it
+(ON_DECK), the walker stands on an object: a route from the ground below
+led a nuker 6 units over the ground, and an archer on a flat 166 over it,
+into clicks that never left the deck (sro-62, 2026-12-01); only spots a
+step reaches are taken from there too.
 ================
 */
 async function fromGround( nav: NavQuery, from: NavPose, here: WorldPoint, to: NavPose ) {
 	const under = await nav.ask( { op: "height", at: from } );
-	if ( under.ok && under.height !== undefined ) {
-		if ( under.height === from.y ) return undefined;
-		const r = await nav.ask( { op: "route", smooth: true, from: { ...from, y: under.height }, to } );
-		return r.ok && r.points?.length ? r : undefined;
+	const grounded = under.ok && under.height !== undefined;
+	if ( grounded && under.height !== from.y && from.y - under.height! <= ON_DECK ) {
+		const r = await nav.ask( { op: "route", smooth: true, from: { ...from, y: under.height! }, to } );
+		if ( r.ok && r.points?.length ) return r;
 	}
 	let asked = 0;
 	for ( const ring of GROUND_RINGS ) {
@@ -484,6 +495,7 @@ async function fromGround( nav: NavQuery, from: NavPose, here: WorldPoint, to: N
 			const ground = await nav.ask( { op: "height", at } );
 			if ( !ground.ok || ground.height === undefined ) continue;
 			const start = { ...at, y: ground.height };
+			if ( grounded && !(await nav.ask( { op: "clip", from, to: start } )).clear ) continue;
 			const r = await nav.ask( { op: "route", smooth: true, from: start, to } );
 			if ( r.ok && r.points?.length ) {
 				trace( "ground", ring, "units off at", start );

@@ -2,13 +2,13 @@
 ===========================================================================
 
 dead-ground.test.ts - leaving ground where shots do no damage
-(runtime-combat.ts stallTick). No game server needed.
+(runtime-stall.ts stallTick). No game server needed.
 
 ===========================================================================
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stallTick } from "../src/runtime-combat";
+import { stallTick, stepAround } from "../src/runtime-stall";
 
 test("Three targets that take no damage about one place make the hunt leave it", () => {
 	const left: unknown[] = [], excluded: unknown[] = [];
@@ -40,4 +40,31 @@ test("Three targets that take no damage about one place make the hunt leave it",
 	giveUp( 3 );
 	assert.equal( left.length, 1 );
 	assert.equal( excluded.length, 3 );
+});
+
+test("A step toward the target walks before the hunt presses again", async () => {
+	// sro-62, 2026-12-01: a press sent at once replaced the step's move; 331 "no damage while standing still" in a round.
+	const moves: unknown[] = [];
+	const gameplay = { moving: false };
+	const runtime = {
+		walledUntil: new Map<number, number>(),
+		deps: { nav: null },
+		client: {
+			gameplay,
+			note: () => {},
+			localPosition: () => ({ point: { x: 7100, y: 1600, dungeon: false }, height: 0 }),
+			command: ( c: unknown ) => moves.push( c )
+		}
+	} as unknown as ThisParameterType<typeof stallTick>;
+	const target = { gid: 9, hp: 50, name: "Bee", pos: { x: 7130, y: 1600, dungeon: false } };
+	const h = { skipped: new Set<number>(), stall: null, target: 9 } as unknown as Parameters<typeof stallTick>[0];
+	(runtime as unknown as { hunt: unknown; }).hunt = h;
+	await stepAround.call( runtime, h, target as never );
+	assert.equal( moves.length, 1, "the step's move went out" );
+	const here = { x: 7100, y: 1600, dungeon: false }, now = Date.now();
+	assert.equal( stallTick.call( runtime, h, target as never, here, now ), true, "held: no press yet" );
+	gameplay.moving = true;
+	assert.equal( stallTick.call( runtime, h, target as never, here, now + 500 ), true, "walking" );
+	gameplay.moving = false;
+	assert.equal( stallTick.call( runtime, h, target as never, here, now + 1500 ), false, "walked: the presses go on" );
 });

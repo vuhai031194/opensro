@@ -30,15 +30,14 @@ test("The board's ages are read against its own clock; it names no one; rows not
 			{ x: 7, y: 8, layer: 0, radius: 80, mine: true, at: 999_000 }
 		]
 	};
-	const board = readBoard( body, 5_000_000, "Zin" );
-	assert.deepEqual( board.spots.map( s => [ s.x, s.at, s.species, s.who ] ), [ [ 10, 4_940_000, undefined, "Zin" ], [
-		1,
-		4_990_000,
-		1977,
-		"~b2"
-	] ], "its own spots under its own name, the others' under their tag" );
+	const board = readBoard( body, 5_000_000 );
+	assert.deepEqual(
+		board.spots.map( s => [ s.x, s.at, s.species, s.who ] ),
+		[ [ 1, 4_990_000, 1977, "~b2" ] ],
+		"its own spots are left to its own file (read twice, one death counted two); the others' under their tag"
+	);
 	assert.deepEqual( board.seats.map( s => [ s.x, s.at ] ), [ [ 5, 4_999_000 ] ], "its own seat is no crowd" );
-	assert.deepEqual( readBoard( { spots: [] }, 0, "Zin" ), { spots: [], seats: [] }, "no clock, nothing" );
+	assert.deepEqual( readBoard( { spots: [] }, 0 ), { spots: [], seats: [] }, "no clock, nothing" );
 });
 
 test("A remote spot is trusted when a second account or this machine agrees; alone it only lowers a score", () => {

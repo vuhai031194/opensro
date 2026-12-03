@@ -76,6 +76,23 @@ export function distance( a: WorldPoint, b: WorldPoint ): number {
 	return Math.hypot( a.x - b.x, a.y - b.y );
 }
 
+/*
+================
+distanceToSegment
+
+How near p comes to the straight walk from a to b.
+================
+*/
+export function distanceToSegment(
+	p: { x: number; y: number; },
+	a: { x: number; y: number; },
+	b: { x: number; y: number; }
+): number {
+	const dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy;
+	const t = length ? Math.max( 0, Math.min( 1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / length ) ) : 0;
+	return Math.hypot( p.x - (a.x + t * dx), p.y - (a.y + t * dy) );
+}
+
 const COMPASS = [ "E", "NE", "N", "NW", "W", "SW", "S", "SE" ];
 
 /*

@@ -66,6 +66,13 @@ export const SPOT_MIN_MINUTES = 5;
 // others come, and one listed at 669,000 EXP a minute gave no kill in 2.5
 // minutes (playtest, 2026-11-30).
 const SPOT_FRESH_MS = 2 * 60 * 60000;
+// A known spot paying this share more than here is worth the move
+// (knownBetter), this far from here and from places to avoid.
+const KNOWN_BETTER = 1.25;
+// Farmed at up to this many levels under the character: an INT farms 1-8
+// under, and its best spots were 5-8 under at level 57 (sro-62, 2026-12-01).
+const KNOWN_LEVELS_BELOW = 8;
+const KNOWN_AWAY = 150;
 // Monsters this many levels or more under the character: the spot is
 // left (guide.ts DEFAULT_BELOW is 2).
 export const SPOT_MONSTERS_BELOW = 3;
@@ -169,6 +176,40 @@ export function spotsFor( spots: readonly FarmSpot[], level: number, now?: numbe
 		return p.exp !== undefined && p.minutes >= SPOT_MIN_MINUTES && Math.abs( p.level - level ) <= SPOT_LEVEL_BAND &&
 			(monsters === undefined || level - monsters < SPOT_MONSTERS_BELOW);
 	} ).sort( ( a, b ) => spotRate( b ) - spotRate( a ) );
+}
+
+/*
+================
+knownBetter
+
+The best spot this character measured lately, farmed at up to
+KNOWN_LEVELS_BELOW levels under its level or SPOT_LEVEL_BAND over, that
+paid KNOWN_BETTER times the rate here or more, away from here and from
+avoid; undefined when none. An INT character stayed on a field fallen to
+568k EXP a minute with its own spot of 812k a walk away (playtest,
+2026-11-30).
+================
+*/
+export function knownBetter(
+	spots: readonly FarmSpot[],
+	q: {
+		readonly level: number;
+		readonly now: number;
+		readonly here: { readonly x: number; readonly y: number; };
+		readonly rate: number;
+		readonly avoid: readonly { readonly x: number; readonly y: number; }[];
+	}
+): FarmSpot | undefined {
+	const away = ( p: FarmSpot, o: { readonly x: number; readonly y: number; } ) =>
+		Math.hypot( p.x - o.x, p.y - o.y ) > KNOWN_AWAY;
+	// Its measured pay says what its monsters' levels would guess
+	// (spotsFor leaves out the ones far under the character).
+	return spots.filter( p =>
+		p.exp !== undefined && p.minutes >= SPOT_MIN_MINUTES && p.level >= q.level - KNOWN_LEVELS_BELOW &&
+		p.level <= q.level + SPOT_LEVEL_BAND &&
+		Date.parse( p.seenAt ) >= q.now - SPOT_FRESH_MS && spotRate( p ) >= q.rate * KNOWN_BETTER &&
+		away( p, q.here ) && q.avoid.every( o => away( p, o ) )
+	).sort( ( a, b ) => spotRate( b ) - spotRate( a ) )[0];
 }
 
 /*

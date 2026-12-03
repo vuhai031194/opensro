@@ -25,6 +25,7 @@ const NEWS_KINDS: ReadonlySet<string> = new Set( [
 	"level-up",
 	"goal",
 	"task",
+	"route",
 	"task-done",
 	"task-failed",
 	"death",

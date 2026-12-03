@@ -71,8 +71,12 @@ export async function strideToward(
 }
 
 // Strides one measured walk may take, and the time it may spend on them.
+// From Hotan to the Karakoram tunnel, the way to Niya, the first stride
+// took 30 s to plan and the whole walk 34 s: at 20 s it read as no walk,
+// and the planner sent the walk round by a fortress gate (sro-94,
+// 2026-12-01).
 const MEASURE_STRIDES = 12;
-const MEASURE_MS = 20000;
+const MEASURE_MS = 45000;
 
 /*
 ================

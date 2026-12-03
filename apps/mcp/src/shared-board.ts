@@ -34,8 +34,7 @@ const OFF_CODES: ReadonlySet<string> = new Set( [ "AI_SHARED_DISABLED", "NO_KEY"
 
 // A spot as the board shares it: by is the reporter's account as this
 // reader sees it (two tags agreeing make a spot trusted). The board names
-// no one: who is this character's own name for its own spots, else the
-// tag, so no two accounts read as one.
+// no one: who is the tag, so no two accounts read as one.
 export type SharedSpot = TroubleSpot & { readonly by: string; };
 // A seat carries no name or tag (the board tells no one where a player
 // hunts): who only keeps the seats apart.
@@ -51,17 +50,13 @@ type BoardAnswer = {
 ================
 readBoard
 
-The board's answer as local entries for character own: ages measured
-against the board's own clock (now), so another machine's clock does not
-shift them; own seats left out. Rows that are not the board's shape are
+The board's answer as local entries: ages measured against the board's
+own clock (now), so another machine's clock does not shift them; this
+character's own spots and seat left out. Rows that are not the board's shape are
 left out.
 ================
 */
-export function readBoard(
-	body: unknown,
-	localNow: number,
-	own: string
-): { spots: SharedSpot[]; seats: SharedSeat[]; } {
+export function readBoard( body: unknown, localNow: number ): { spots: SharedSpot[]; seats: SharedSeat[]; } {
 	const answer = (body ?? {}) as BoardAnswer;
 	if ( typeof answer.now !== "number" ) return { spots: [], seats: [] };
 	const shift = localNow - answer.now;
@@ -71,13 +66,15 @@ export function readBoard(
 	for ( const value of (Array.isArray( answer.spots ) ? answer.spots : []).slice( 0, SPOTS_MOST ) ) {
 		const s = row( value );
 		if ( !num( s.x ) || !num( s.y ) || !num( s.at ) || s.layer !== 0 ) continue;
-		if ( typeof s.kind !== "string" || typeof s.by !== "string" ) continue;
+		// Its own spots are in this machine's file already: read twice, one
+		// death counted as two and refused a pin (sro-94, 2026-11-30).
+		if ( typeof s.kind !== "string" || typeof s.by !== "string" || s.mine === true ) continue;
 		spots.push( {
 			x: s.x as number,
 			y: s.y as number,
 			at: (s.at as number) + shift,
 			kind: s.kind,
-			who: s.mine === true ? own : `~${s.by}`,
+			who: `~${s.by}`,
 			by: s.by,
 			...(num( s.species ) && (s.species as number) > 0 ? { species: s.species as number } : {})
 		} );
@@ -215,7 +212,7 @@ export class SharedBoard {
 		try {
 			const answer = await c.aiShared( entry );
 			if ( answer.ok ) {
-				const board = readBoard( answer.body, Date.now(), c.session?.character ?? "" );
+				const board = readBoard( answer.body, Date.now() );
 				this.spots = board.spots;
 				this.seats = board.seats;
 				this.readOk = true;

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { HeadlessClient } from "../src/client";
 import { ChatGuard } from "../src/policy";
 import { Runtime } from "../src/runtime";
-import { deadlySpecies, deathsAround, fallingFast, noteTrouble, seatHunt } from "../src/runtime-escape";
+import { deadlySpecies, deathsAround, fallingFast, kiteFailing, noteTrouble, seatHunt } from "../src/runtime-escape";
 import { Store } from "../src/store";
 import { toWorld } from "../src/geo";
 import type { HuntPlan } from "../src/runtime";
@@ -174,6 +174,71 @@ test("A second death by one spot on the way to a pinned area stops the hunt; the
 	}
 });
 
+test("A kite held low counts on through a potion's lift short of half HP; half HP ends the count", () => {
+	// sro-94, 2026-12-01: a level-86 nuker leaving a giant went from 19% to dead in 18 s, and no flee to town began.
+	const rt = {} as Runtime;
+	assert.equal( kiteFailing( rt, 19, 0 ), false );
+	assert.equal( kiteFailing( rt, 40, 3000 ), false, "a lift to 40%" );
+	assert.equal( kiteFailing( rt, 11, 6000 ), false );
+	assert.equal( kiteFailing( rt, 19, 10000 ), true, "ten seconds since 19%: to town" );
+	const back = {} as Runtime;
+	kiteFailing( back, 19, 0 );
+	kiteFailing( back, 55, 3000 );
+	assert.equal( kiteFailing( back, 30, 10000 ), false, "HP back over half began a new count" );
+});
+
+test("A second death in one area within the hour goes to an easier area, though past the half hour", () => {
+	// sro-94, 2026-12-01: a level-85 archer went back to its Mt. Roc field after each of three deaths that evening.
+	const dir = mkdtempSync( join( tmpdir(), "sro-again-" ) );
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const store = new Store( dir );
+		const { runtime, notes } = scriptedCharacter( store );
+		const inner = runtime as unknown as {
+			deathReflex( plan: HuntPlan ): void;
+			recovery: { plan: unknown; easier?: boolean; } | null;
+		};
+		const plan = { ...PLAN, ranks: [ "champion" ] };
+		// Another character's death there is its own.
+		noteTrouble( character( store, "AI_Other" ), plan.center, "death" );
+		inner.deathReflex( plan );
+		assert.equal( inner.recovery?.plan, plan );
+		assert.ok( !inner.recovery?.easier, "the first death goes back" );
+		mock.timers.tick( 40 * 60000 );
+		inner.deathReflex( plan );
+		assert.equal( inner.recovery?.easier, true, "the second, 40 minutes on, does not" );
+		assert.ok( notes.some( n => /Died again hunting around \(6543, 1513\): .*an easier area/.test( n.words ) ) );
+	} finally {
+		mock.timers.reset();
+		rmSync( dir, { recursive: true, force: true } );
+	}
+});
+
+test("A patrol passes over ring points past a ranked monster the hunt leaves alone", () => {
+	// sro-94, 2026-12-01: an archer on a champion hunt died on patrol at Mt. Roc with a giant Antelope by.
+	const { client, runtime } = scriptedCharacter();
+	const inner = runtime as unknown as {
+		hunt: { idleSince: number; patrolIndex: number; } | null;
+		patrolTick( h: object, here: object, height: number, now: number ): void;
+	};
+	// Ring point 0 lies east of the centre, point 1 north-east: both walks pass the monster.
+	let rank = "giant";
+	(client as unknown as Record<string, unknown>).tracked = () => [
+		{ gid: 9, kind: "monster", name: "Antelope", rank, hp: 900, pos: { x: 6575, y: 1513 }, raw: { refObjId: 5 } }
+	];
+	const here = { x: 6540, y: 1510, dungeon: false };
+	runtime.startHunt( { ...PLAN, ranks: [ "champion" ] }, false );
+	inner.hunt!.idleSince = Date.now() - 10000;
+	inner.patrolTick( inner.hunt!, here, 0, Date.now() );
+	assert.equal( inner.hunt?.patrolIndex, 2 );
+	rank = "champion";
+	runtime.startHunt( { ...PLAN, ranks: [ "champion" ] }, false );
+	inner.hunt!.idleSince = Date.now() - 10000;
+	inner.patrolTick( inner.hunt!, here, 0, Date.now() );
+	assert.equal( inner.hunt?.patrolIndex, 0, "a rank the hunt fights is no reason" );
+	runtime.stop();
+});
+
 test("An alive unique of the character's level or above makes the fields by it places fled from", () => {
 	// sro-94, 2026-11-30: Demon Shaitan (level 90) was alive in Mt. Roc when a level-84 archer died there twice.
 	const dir = mkdtempSync( join( tmpdir(), "sro-unique-" ) );
@@ -215,6 +280,58 @@ test("An alive unique of the character's level or above makes the fields by it p
 		] ] );
 		level = 91;
 		assert.equal( rt.areaCaution().fled.length, 0, "a unique under the character is sro-elite's call" );
+	} finally {
+		rmSync( dir, { recursive: true, force: true } );
+	}
+});
+
+test("A death writes the half minute of journal before it to the data folder, the last five kept", () => {
+	// sro-62, 2026-12-01: a nuker sat 27 s at 18% HP before it died; its next session's new process had no journal.
+	const dir = mkdtempSync( join( tmpdir(), "sro-deaths-" ) );
+	mock.timers.enable( { apis: [ "Date" ], now: 1_000_000 } );
+	try {
+		const store = new Store( dir );
+		const { client, runtime } = scriptedCharacter( store );
+		const events = client.events as { seq: number; at: number; kind: string; text: string; }[];
+		events.push(
+			{ seq: 1, at: 1_000_000 - 40000, kind: "hunt", text: "too early" },
+			{ seq: 2, at: 1_000_000 - 20000, kind: "hunt", text: "HP falling fast (52%) with 4 monsters striking" },
+			{ seq: 3, at: 1_000_000, kind: "death", text: "You died." }
+		);
+		const inner = runtime as unknown as { deathReflex( plan: HuntPlan ): void; };
+		// Each a death of its own; asked twice, one is kept once.
+		for ( let n = 0; n < 6; n++ ) {
+			if ( n ) events.push( { seq: 3 + n, at: 1_000_000, kind: "death", text: "You died." } );
+			inner.deathReflex( PLAN );
+			inner.deathReflex( PLAN );
+		}
+		const kept = store.loadRecord<{ at: number; where: { x: number; y: number; }; lead: string[]; }[]>(
+			"deaths",
+			"Tester"
+		)!;
+		assert.equal( kept.length, 5, "the last five" );
+		assert.deepEqual( kept[0]!.where, { x: 6540, y: 1510 } );
+		assert.ok( !kept[0]!.lead.some( l => l.startsWith( "#1 " ) ), "30 s back, not 40" );
+		assert.match( kept[0]!.lead[0]!, /^#2 \d\d:\d\d:\d\d \[hunt\] HP falling fast/ );
+	} finally {
+		mock.timers.reset();
+		rmSync( dir, { recursive: true, force: true } );
+	}
+});
+
+test("A death outside a hunt, during a getaway, is written too", () => {
+	// sro-62, 2026-12-01: a nuker died while getting away, the hunt already stopped, and no record was written.
+	const dir = mkdtempSync( join( tmpdir(), "sro-deaths-" ) );
+	try {
+		const store = new Store( dir );
+		const { client, runtime, state } = scriptedCharacter( store );
+		const events = client.events as { seq: number; at: number; kind: string; text: string; }[];
+		events.push( { seq: 1, at: Date.now(), kind: "death", text: "You died." } );
+		state.dead = true;
+		const inner = runtime as unknown as { recoveryTick(): void; };
+		inner.recoveryTick();
+		inner.recoveryTick();
+		assert.equal( store.loadRecord<unknown[]>( "deaths", "Tester" )?.length, 1, "once" );
 	} finally {
 		rmSync( dir, { recursive: true, force: true } );
 	}
