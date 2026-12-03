@@ -9,6 +9,11 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.5 - 2026-12-03
+
+- Từ cấp 64, mastery chỉ thấp hơn cấp nhân vật 3 (trước là 7): mỗi con quái cho 70% EXP thay vì 30%, SP vẫn đủ cho các chiêu.
+- AI không còn bỏ bãi tốt chỉ vì uống nhiều bình: nó chỉ rời khi bình còn dưới 30 phút hoặc máu từng xuống dưới 35%.
+
 ## 0.7.4 - 2026-12-03
 
 - Lên cấp nhanh thì AI đổi bãi nhanh: quái yếu hơn 2 cấp là tìm bãi mới ngay, nhắm bãi cao hơn vài cấp, tính cả cổng sang vùng khác.

@@ -464,8 +464,10 @@ LATE_GAP_FROM, LATE_GAP from there. Gap 5 (2026-11-29) was the narrowest
 whose kill SP buys every mastery and skill up to 64, at twice the kills of
 no gap, and left thousands of SP unspent; gap 1 (2026-12-03) takes 1.1 times
 the kills, and 6-9% of the SP the build would spend waits: a tier or two of
-some lines come a few levels late. A raise already allowed stays allowed. A
-build with a gap of its own (fixed) holds that one throughout.
+some lines come a few levels late. From 64, gap 3 (2026-12-03, 7 before it)
+pays for what waited and for every skill to 90; gap 7 gave 30% of the EXP and
+left 500,000 SP unspent. A raise already allowed stays allowed. A build with a
+gap of its own (fixed) holds that one throughout.
 ================
 */
 export function masteryCap( level: number, fixed?: number ): number {
@@ -760,7 +762,7 @@ const DASH_LIGHTNING_LEVEL = 32;
 const SHARD_LEVEL_CAP = 90;
 // The owner's gap schedule (masteryCap).
 export const EARLY_GAP = 1;
-export const LATE_GAP = 7;
+export const LATE_GAP = 3;
 export const LATE_GAP_FROM = 64;
 const HELD_GAP_FROM_LEVEL = 9;
 

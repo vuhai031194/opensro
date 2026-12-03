@@ -612,7 +612,7 @@ export function registerGuideTools( ctx: Ctx, quests: QuestCatalog ) {
 					"set: false stops the runtime buying gear at the shops (only when the player asks); alone it changes the saved build"
 				),
 				gap: z.number().int().min( 0 ).max( 9 ).optional().describe(
-					"set: only when the player asks for one fixed mastery gap; leave out for the owner's schedule (1 below level 64, 7 from there)"
+					"set: only when the player asks for one fixed mastery gap; leave out for the owner's schedule (1 below level 64, 3 from there)"
 				)
 			}
 		},

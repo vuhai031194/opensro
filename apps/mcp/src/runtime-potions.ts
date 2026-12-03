@@ -15,7 +15,7 @@ import type { Runtime } from "./runtime";
 import { restingLine } from "./runtime-control";
 import { zombied } from "./runtime-cure";
 import { hpLine } from "./runtime-shared";
-import { BURN_WINDOW_MS } from "./runtime-supplies";
+import { noteDrink } from "./runtime-supplies";
 
 const POTION_GAP_MS = 1500;
 
@@ -43,7 +43,7 @@ export function drinkPotions( this: Runtime ) {
 			if ( !this.coolingItem( slot ) ) {
 				this.useItem( slot, false, "hp" );
 				this.lastHpPotionAt = now;
-				this.hpDrinks = [ ...this.hpDrinks.filter( t => now - t < BURN_WINDOW_MS ), now ];
+				noteDrink( this, hpPct, now );
 				// One line a potion: five vanished in three fights with no
 				// trace of where they went (playtest, 2026-11-27).
 				const item = this.client.gameplay?.inventory?.find( i => i.slot === slot );

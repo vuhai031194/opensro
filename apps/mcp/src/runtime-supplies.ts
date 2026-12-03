@@ -69,8 +69,21 @@ const SUPPLY_TRIP_MIN_BATCH = 10;
 const BROKE_HUNT_MAX_BURN = 2;
 const SUPPLY_LEAVE_NOW_PCT = 50;
 export const BURN_WINDOW_MS = 120000;
-// Burning more than this many potions a minute: the area is too hard.
+// Burning more than this many potions a minute: the area is too hard, when
+// the potions held do not last LASTS_MIN at that rate or a drink came with HP
+// already under DEEP_PCT. An archer with 4,679 potions, good for eight hours,
+// left the field that paid it best, 2.15 million EXP a minute (play,
+// 2026-12-03).
 const HEAVY_BURN_PER_MIN = 8;
+const LASTS_MIN = 30;
+const DEEP_PCT = 35;
+const deepDrinkAt = new WeakMap<Runtime, number>();
+
+// A potion drunk at hpPct: deep ones tell a dangerous area from a dear one.
+export function noteDrink( rt: Runtime, hpPct: number, now: number ) {
+	rt.hpDrinks = [ ...rt.hpDrinks.filter( t => now - t < BURN_WINDOW_MS ), now ];
+	if ( hpPct < DEEP_PCT ) deepDrinkAt.set( rt, now );
+}
 // What one of each supply costs, for "can the purse buy even one": the
 // base item of each kind (itemdata price; the Herbalist asks the same 60).
 // A level-1 character with 43 gold walked to town for nothing, over and
@@ -345,7 +358,8 @@ export function supplyTick( this: Runtime, h: HuntState, now: number ): boolean 
 	if ( pillTrip( this, !!h.target || !!h.returnTo, now ) ) return true;
 	const left = potionCount( this.client, "hp" ), burn = this.burnPerMinute( now );
 	if ( burn < HEAVY_BURN_PER_MIN / 2 ) this.warnedHeavyBurn = false;
-	if ( burn > HEAVY_BURN_PER_MIN && !this.warnedHeavyBurn ) {
+	const hurt = now - (deepDrinkAt.get( this ) ?? -Infinity) < BURN_WINDOW_MS;
+	if ( burn > HEAVY_BURN_PER_MIN && !this.warnedHeavyBurn && (hurt || left < burn * LASTS_MIN) ) {
 		this.warnedHeavyBurn = true;
 		// At this price any free hunt narrows its window and moves: advice
 		// alone left a level-43 blade on the field where a giant had killed
