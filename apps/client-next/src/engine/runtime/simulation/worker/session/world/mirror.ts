@@ -16,6 +16,7 @@ snapshot.
 ===========================================================================
 */
 import type { MirrorCommand, MirrorRole, MirrorState } from "@/engine/contracts/session";
+import type { GameplayCommand } from "@/engine/contracts/gameplay";
 import type { WireFrame } from "@/engine/contracts/network";
 import {
 	MIRROR_END_OPCODE,
@@ -29,6 +30,18 @@ import {
 	MIRROR_VIEWERS_FULL_CODE
 } from "@/engine/contracts/opcodes";
 
+// What a viewer's client may still do: the commands that change its own
+// screen and send the server nothing. With every command dropped, a click on
+// the pick-up pet kept showing the attack pet (owner, 2026-12-03). "navigation"
+// is the client telling the server of its own loading.
+const VIEWER_COMMANDS: ReadonlySet<GameplayCommand["kind"]> = new Set<GameplayCommand["kind"]>( [
+	"navigation",
+	"cos-select",
+	"minimap-floors",
+	"local-notice",
+	"arena-dismiss",
+	"compensation-dismiss"
+] );
 const ROLES: readonly MirrorRole[] = [ "alone", "shared", "cooperator", "viewer" ];
 const REFRESH_SPACING_MS = 5000;
 // The server's own (transport/mirror.go viewerRefreshSpacing).
@@ -100,6 +113,8 @@ export function createMirror( send: ( frame: WireFrame ) => void ) {
 		tolerant: () => role !== "alone",
 		// A view code: this client only watches.
 		watching: () => role === "viewer",
+		// Whether a command of this client is run at all.
+		admits: ( kind: GameplayCommand["kind"] ) => role !== "viewer" || VIEWER_COMMANDS.has( kind ),
 		/*
 		================
 		missed

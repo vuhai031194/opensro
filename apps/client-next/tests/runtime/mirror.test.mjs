@@ -54,6 +54,30 @@ test("a co-operator takes the controls and a viewer cannot", () => {
 	assert.equal( sent.length, 1 );
 });
 
+test("a viewer looks at either pet and acts on neither", () => {
+	// Owner, 2026-12-03: a click on the pick-up pet kept showing the attack pet.
+	const { mirror } = harness();
+	assert.ok( mirror.admits( "cos-behavior" ) );
+	mirror.receive( { opcode: ROLE, payload: Uint8Array.of( 3 ) } );
+	for ( const kind of [ "cos-select", "minimap-floors", "local-notice", "navigation" ] ) {
+		assert.equal( mirror.admits( kind ), true, kind );
+	}
+	const acts = [
+		"move",
+		"ground-move",
+		"attack",
+		"skill",
+		"select",
+		"cos-behavior",
+		"cos-pet-attack",
+		"cos-cancel",
+		"item-use"
+	];
+	for ( const kind of acts ) assert.equal( mirror.admits( kind ), false, kind );
+	mirror.receive( { opcode: ROLE, payload: Uint8Array.of( 2 ) } );
+	assert.ok( mirror.admits( "attack" ), "a co-operator plays" );
+});
+
 test("the playing client sends its status line and is asked to enter again", () => {
 	const { mirror, sent } = harness();
 	mirror.receive( { opcode: ROLE, payload: Uint8Array.of( 1 ) } );

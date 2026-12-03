@@ -939,8 +939,9 @@ command
 			}
 			// Port-only (SRO_CHARACTER_KEYS): a viewer only watches. The server
 			// drops its requests, and a click predicted here walked the character
-			// on this screen alone (owner, 2026-11-29).
-			if ( mirror.watching() && command.kind !== "navigation" ) return;
+			// on this screen alone (owner, 2026-11-29). What only changes this
+			// screen still runs.
+			if ( !mirror.admits( command.kind ) ) return;
 			// The countdown belongs to this session; a ground click cancels it
 			// (CGInterface_MoveToWorldPoint sends 0x731F while +0x39C is set).
 			const admitted = command.kind === "ground-move" && departure.pending() ?

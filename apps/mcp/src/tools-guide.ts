@@ -13,7 +13,7 @@ facts about this shard rather than from memories of other versions.
 import { z } from "zod";
 import { placePoints, walkOrigin } from "./actions";
 import { RIDE_MIN_WALK, RIDING } from "./mount";
-import { reachableAreas, walkScore } from "./areas";
+import { reachableAreas, walkScore, within } from "./areas";
 import { EARLY_GAP, LATE_GAP, LATE_GAP_FROM, WEAPON_MASTERIES } from "./builds";
 import type { FarmWindow } from "./farm";
 import { Journeys, traveller, viaText } from "./travel";
@@ -52,6 +52,11 @@ const FAILED_NEAR = 30;
 // long one guide call waits for those answers: a tool answers within 50 s.
 const GUIDE_CANDIDATES = 12;
 const GUIDE_ROUTE_MS = 25000;
+// All of a call's questions share that time; past it a part still gets this
+// little, for what is already known. Asked from a far point the walls, two
+// rounds of walks and each area's way took two minutes together, and the
+// model's call timed out (play, 2026-12-03).
+const GUIDE_LEAST_MS = 300;
 // The wall check: a straight line from an area's centre to each of its spawn
 // points, through the route service's clip. An area whose monsters stand
 // behind walls or ledges keeps the hunt shooting at what it cannot reach
@@ -182,10 +187,11 @@ async function huntGuide(
 		},
 		skipped
 	);
+	const until = Date.now() + GUIDE_ROUTE_MS, left = () => Math.max( GUIDE_LEAST_MS, until - Date.now() );
 	const walls = new Map<HuntArea, number>();
 	if ( ctx.nav.available() ) {
 		for ( const area of ranked.slice( 0, WALL_CHECKS ) ) {
-			const share = await wallShare( ctx, area );
+			const share = await within( wallShare( ctx, area ), left() / WALL_CHECKS );
 			if ( share !== undefined ) walls.set( area, share );
 		}
 	}
@@ -197,7 +203,7 @@ async function huntGuide(
 	const reachFrom = ( start: WorldPoint ) =>
 		reachableAreas( sorted, start, journeys!.lengthFor( () => traveller( c ) ), {
 			want: a.limit,
-			budgetMs: GUIDE_ROUTE_MS
+			budgetMs: left()
 		} );
 	let reach = a.check_routes && journeys ? await reachFrom( origin ) : undefined;
 	// Nothing a walk reaches from the town last stood in: from here, then.
@@ -255,7 +261,9 @@ async function huntGuide(
 		const time = `about ${seconds < 90 ? `${seconds} s` : `${Math.round( seconds / 60 )} min`}${
 			ridden ? " riding" : ""
 		}`;
-		const journey = walk !== undefined ? await journeys?.plan( origin, area.center, traveller( c ) ) : undefined;
+		const journey = walk !== undefined && journeys ?
+			await within( journeys.plan( origin, area.center, traveller( c ) ), left() ) :
+			undefined;
 		const by = journey?.via ? ` by ${viaText( journey.via )}` : "";
 		const way = walk !== undefined ?
 			`a walk of ${Math.round( walk )} units from ${fmtPoint( origin )}${by}, ${time}` :
