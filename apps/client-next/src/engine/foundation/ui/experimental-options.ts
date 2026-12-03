@@ -704,6 +704,10 @@ export interface ExperimentalGameplay {
 	// (ground-item's pickupTypeKey). No window row sets it: the AI player
 	// (apps/mcp) sends its owner's pickup list. Undefined adds none.
 	readonly petPickupTypes?: readonly number[];
+	// Port-only: the host loads no region navigation, so the local walk
+	// follows the server's legs (movement.ts followServerWalks). No window
+	// row sets it: the AI player (apps/mcp) does.
+	readonly followServerWalks?: boolean;
 }
 
 /*

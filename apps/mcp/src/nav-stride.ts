@@ -34,6 +34,20 @@ export interface Stride {
 
 /*
 ================
+StrideOptions
+
+until (epoch ms) and stop end the search; owner is the surface the walker
+at from stands on (surface.ts), which each route is asked from.
+================
+*/
+export interface StrideOptions {
+	readonly until?: number;
+	readonly stop?: () => boolean;
+	readonly owner?: unknown;
+}
+
+/*
+================
 strideToward
 
 The planned route to the first stride toward goal that has one; undefined
@@ -47,9 +61,9 @@ export async function strideToward(
 	from: NavPose,
 	at: WorldPoint,
 	goal: { x: number; y: number; },
-	until = Infinity,
-	stop?: () => boolean
+	options: StrideOptions = {}
 ): Promise<Stride | undefined> {
+	const { until = Infinity, stop, owner } = options;
 	const left = Math.hypot( goal.x - at.x, goal.y - at.y );
 	const heading = Math.atan2( goal.y - at.y, goal.x - at.x );
 	for ( const { length, turns } of STRIDES ) {
@@ -63,7 +77,13 @@ export async function strideToward(
 			const pose = { region: wire.regionId, x: wire.x, y: from.y, z: wire.z };
 			const ground = await nav.ask( { op: "height", at: pose } );
 			if ( !ground.ok || ground.height === undefined ) continue;
-			const route = await nav.ask( { op: "route", smooth: true, from, to: { ...pose, y: ground.height } } );
+			const route = await nav.ask( {
+				op: "route",
+				smooth: true,
+				from,
+				to: { ...pose, y: ground.height },
+				...(owner === undefined ? {} : { owner })
+			} );
 			if ( route.ok && route.points?.length ) return { route, end };
 		}
 	}
@@ -111,7 +131,7 @@ export async function measureByStrides(
 				return length;
 			}
 		}
-		const next = await strideToward( nav, pose, here, goal, until );
+		const next = await strideToward( nav, pose, here, goal, { until } );
 		if ( !next ) return null;
 		add( next.route );
 	}

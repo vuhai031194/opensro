@@ -36,6 +36,7 @@ import type { QuestCatalog } from "./quests";
 import { type NavQuery } from "./nav";
 import { codenameForRef, nameForCodename, skillSearch } from "./names";
 import { attackSkills, controlSkills, controlTick, strongGap } from "./runtime-control";
+import { keepSurface } from "./surface";
 import { cureTick } from "./runtime-cure";
 import { areaCaution, escapeFrom, getAway, kiteTick, recentDangers, threatTick } from "./runtime-escape";
 import { ammoStatus, premiumStatus } from "./runtime-status";
@@ -834,6 +835,7 @@ export class Runtime {
 
 	tick() {
 		const c = this.client;
+		if ( c.inWorld() ) void keepSurface( c, this.deps.nav ); // every move, the owner's too (surface.ts)
 		if ( this.holds.size ) {
 			// What happened during the hold is not for the rules to act on.
 			this.eventCursor = c.lastEventSeq();

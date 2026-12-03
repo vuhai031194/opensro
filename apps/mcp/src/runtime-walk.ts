@@ -19,7 +19,7 @@ import { distance, type WorldPoint } from "./geo";
 import { noteTrap, reverseToSpot } from "./reverse";
 import { savedBuild } from "./growth";
 import { RIDE_MIN_WALK, ride, RIDING } from "./mount";
-import { walkTo } from "./nav";
+import { SEALED_NOTE, walkTo } from "./nav";
 import { nameForSkill } from "./names";
 import { LEAVE_TOWN_DEFAULT, TRIP_TIMEOUT_MS, WALK_TASK, workingPlan } from "./runtime-shared";
 import type { HuntPlan } from "./runtime";
@@ -200,7 +200,8 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 					// No route leads off this spot: only a return scroll does
 					// (Earth Ghost Canyon, play, 2026-11-29: idle until moved
 					// by hand). The task's retry walks out from town.
-					if ( this.trappedAt( r.at, r.note ) && !inTown( this.client ) ) {
+					// A closed-off floor holds the character in town as well.
+					if ( this.trappedAt( r.at, r.note ) && (r.note === SEALED_NOTE || !inTown( this.client )) ) {
 						walledIn = true;
 						// Before the scroll: a walk started meanwhile reads no
 						// reverse return back in (reverse.ts noteTrap).
@@ -285,8 +286,9 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 // ============================================================================
 // tasks
 
-// The route service's answer for a spot nothing leads off (nav.ts).
-const NO_ROUTE = /^no route \(blocked\)/;
+// The route service's answer for a spot nothing leads off (nav.ts), a
+// closed-off floor (SEALED_NOTE) among them.
+const NO_ROUTE = /^no route \((?:blocked|sealed)\)/;
 // What an errand fails with while the character changes hands (client.ts),
 // and how long it may take to be back.
 const NOT_IN_WORLD = /^Not in the world/;

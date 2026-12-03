@@ -45,6 +45,7 @@ function scriptedMover( start: { x: number; y: number; }, clickMs = CLICK_MS ) {
 		localPosition() {
 			return { point: { ...at, dungeon: false }, regionId: 0, height: 0, wire: fromWorld( at.x, at.y, 0 ) };
 		},
+		travelState: () => ({ revision: 0, settled: true }),
 		command( command: { kind: string; destination?: WirePose; } ) {
 			if ( command.kind !== "move" || !command.destination || client.dead ) return 0;
 			clicks++;
@@ -76,6 +77,8 @@ function oneLegRoutes() {
 	const nav = {
 		available: () => true,
 		async ask( request: { op: string; to?: { region: number; x: number; y: number; z: number; }; } ) {
+			// No surface kept here (surface.ts): routes are asked as before.
+			if ( request.op === "owner" ) return { id: 0, ok: false };
 			if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
 			routes++;
 			return { id: 0, ok: true, status: "ready", points: [ request.to ] };
@@ -92,6 +95,78 @@ test("Clicks that stop short of their aim still walk the leg, with no replanning
 	assert.ok( Math.abs( result.at.x - 6250 ) <= 2.5 );
 	assert.equal( routes(), 1, "one plan: a short click is headway, not a stall" );
 	assert.ok( clicks() >= 3, "the leg took several re-aimed clicks" );
+});
+
+/*
+================
+glider
+
+A client that walks at speed units a second all the way to its click, as
+the server's legs are followed (client.ts followServerWalks).
+================
+*/
+function glider( start: { x: number; y: number; }, speed: number ) {
+	let from = { ...start }, to = { ...start }, since = Date.now();
+	const now = () => {
+		const length = Math.hypot( to.x - from.x, to.y - from.y );
+		const share = length ? Math.min( 1, (Date.now() - since) / 1000 * speed / length ) : 1;
+		return { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share, done: share >= 1 };
+	};
+	const turns: { x: number; y: number; }[] = [];
+	const client = {
+		entities: new Map(),
+		gameplay: {
+			movementSpeed: speed * 10,
+			get moving() {
+				return !now().done;
+			}
+		},
+		simTimeMs: 0,
+		isDead: () => false,
+		localEntity: () => ({ runSpeed: 50 }),
+		localPosition() {
+			const { x, y } = now();
+			return { point: { x, y, dungeon: false }, regionId: 0, height: 0, wire: fromWorld( x, y, 0 ) };
+		},
+		travelState: () => ({ revision: 0, settled: true }),
+		command( command: { kind: string; destination?: WirePose; } ) {
+			if ( command.kind !== "move" || !command.destination ) return 0;
+			const { x, y } = now();
+			turns.push( { x, y } );
+			from = { x, y };
+			to = toWorld( command.destination.regionId, command.destination.x, command.destination.z );
+			since = Date.now();
+			return 1;
+		}
+	};
+	return { client: client as unknown as HeadlessClient, turns };
+}
+
+test("A corner of the route is walked to before the next leg, and a fast walker is not kept waiting", async () => {
+	// A mount's 15 units a second: 20 units to the corner, 20 on.
+	const { client, turns } = glider( { x: 6300, y: 1140 }, 15 );
+	const corner = fromWorld( 6280, 1140, 0 );
+	const nav = {
+		available: () => true,
+		async ask( request: { op: string; to?: unknown; } ) {
+			if ( request.op === "owner" ) return { id: 0, ok: false };
+			if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
+			return {
+				id: 0,
+				ok: true,
+				status: "ready",
+				points: [ { region: corner.regionId, x: corner.x, y: 0, z: corner.z }, request.to ]
+			};
+		}
+	};
+	const began = Date.now();
+	const result = await walkTo( client, nav as unknown as NavQuery, { x: 6280, y: 1160 }, 30000 );
+	const took = Date.now() - began;
+	assert.equal( result.arrived, true );
+	assert.equal( turns.length, 2 );
+	const off = Math.hypot( turns[1]!.x - 6280, turns[1]!.y - 1140 );
+	assert.ok( off <= 0.2, `turned ${off.toFixed( 2 )} units short of the corner` );
+	assert.ok( took < 2667 + 350, `${took} ms for 40 units at 15 a second` );
 });
 
 test("A hunt without a skill list fights with the attack skills learned, strongest first", () => {
@@ -380,6 +455,8 @@ test("A spot with no route is stepped off, then the walk goes on", async () => {
 	const nav = {
 		available: () => true,
 		async ask( request: { op: string; to?: { region: number; x: number; y: number; z: number; }; } ) {
+			// No surface kept here (surface.ts): routes are asked as before.
+			if ( request.op === "owner" ) return { id: 0, ok: false };
 			if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
 			// Walls all round: no step reaches the ground beside it.
 			if ( request.op === "clip" ) return { id: 0, ok: true, clear: false };
@@ -409,6 +486,8 @@ test("A walker in a pocket no route leaves goes out by ground a step reaches", a
 	const nav = {
 		available: () => true,
 		async ask( request: { op: string; from?: Pose; to?: Pose; } ) {
+			// No surface kept here (surface.ts): routes are asked as before.
+			if ( request.op === "owner" ) return { id: 0, ok: false };
 			if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
 			const from = toWorld( request.from!.region, request.from!.x, request.from!.z );
 			const to = toWorld( request.to!.region, request.to!.x, request.to!.z );
@@ -447,6 +526,8 @@ test("A walk round by a landmark that is shut sets the landmark aside; one out o
 		const nav = {
 			available: () => true,
 			async ask( request: { op: string; } ) {
+				// No surface kept here (surface.ts): routes are asked as before.
+				if ( request.op === "owner" ) return { id: 0, ok: false };
 				if ( request.op === "height" ) return { id: 0, ok: true, height: 0 };
 				return request.op === "clip" ?
 					{ id: 0, ok: true, clear: false } :
@@ -482,6 +563,8 @@ test("A walk the planner calls blocked from the walker's height is asked again f
 	const nav = {
 		available: () => true,
 		async ask( request: { op: string; from?: { y: number; }; to?: object; } ) {
+			// No surface kept here (surface.ts): routes are asked as before.
+			if ( request.op === "owner" ) return { id: 0, ok: false };
 			if ( request.op === "height" ) return { id: 0, ok: true, height: 5 };
 			asked.push( request.from!.y );
 			return request.from!.y === 5 ?
@@ -502,6 +585,8 @@ test("A walker on a deck well above the ground is not sent a route from the grou
 	const nav = {
 		available: () => true,
 		async ask( request: { op: string; from?: { y: number; }; to?: object; } ) {
+			// No surface kept here (surface.ts): routes are asked as before.
+			if ( request.op === "owner" ) return { id: 0, ok: false };
 			if ( request.op === "height" ) return { id: 0, ok: true, height: -10 };
 			if ( request.op === "clip" ) return { id: 0, ok: true, clear: false };
 			routesFrom.push( request.from!.y );
@@ -534,6 +619,8 @@ test("A walker where the map has no ground walks to the nearest ground with a ro
 				to?: object;
 			}
 		) {
+			// No surface kept here (surface.ts): routes are asked as before.
+			if ( request.op === "owner" ) return { id: 0, ok: false };
 			if ( request.op === "height" ) {
 				return request.at && off( request.at ) < 3 ?
 					{ id: 0, ok: false, error: "no walkable ground there" } :

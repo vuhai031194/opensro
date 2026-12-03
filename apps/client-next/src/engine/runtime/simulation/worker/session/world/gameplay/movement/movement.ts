@@ -291,6 +291,9 @@ export function createMovement(
 	// (holdPrediction): commands are still sent, nothing walks before the
 	// server's answer.
 	let predictionHeld = false;
+	// Port-only: a host with no navigation walks the server's legs
+	// (followServerWalks).
+	let serverWalks = false;
 	// A walk stopped where a cast command left it (holdForCast): the held
 	// pose, when the hold lapses, and the server walk to follow if it does.
 	let castHold: {
@@ -907,6 +910,15 @@ every high-latency acknowledgement and skill press.
 				// collision candidate, even when its coordinates are unchanged.
 				segment = null;
 				walk = null;
+			} else if ( result.kind === "uncovered" && serverWalks && !segment.direction ) {
+				// Without coverage nothing is predicted (request), so the leg
+				// is the server's own: already clipped, and timed.
+				pose = sampleMovement( segment, now );
+				if ( now >= segment.start + segment.duration ) {
+					authoritative = pose;
+					segment = null;
+					walk = null;
+				}
 			} else if ( result.kind === "uncovered" ) {
 				// Intent is not proof of a traversable step. Keep the accepted
 				// pose until coverage arrives; the step consumed the elapsed time
@@ -1692,7 +1704,10 @@ from the resynced pose.
 			// resynced pose, as entities' source reseed walks every other
 			// character on. The server already walks it there.
 			const distance = travel && pose ? poseDistance( pose, travel ) : 0;
-			if ( travel && !segment && now !== undefined && distance > 0 && navigation.available( pose ) ) {
+			if (
+				travel && !segment && now !== undefined && distance > 0 &&
+				(serverWalks || navigation.available( pose ))
+			) {
 				segment = {
 					from: pose,
 					to: { ...travel, angle: movementHeading( pose, travel ) },
@@ -1817,6 +1832,19 @@ walks, as on the native client.
 		*/
 		holdPrediction( held: boolean ) {
 			predictionHeld = held;
+		},
+		/*
+================
+followServerWalks
+
+Port-only, not native: for a host that loads no region navigation (the AI
+player). Off, a walk without coverage stands where it started until the
+server's next position, up to five seconds later; on, it moves along the
+leg the server answered with and ends when that leg does.
+================
+		*/
+		followServerWalks( on: boolean ) {
+			serverWalks = on;
 		},
 		/*
 ================

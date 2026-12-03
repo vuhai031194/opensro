@@ -2291,6 +2291,7 @@ The Experimental window's gameplay rows (experimentalGameplay).
 			homingProjectiles = value.homingProjectiles === true;
 			petPickupKinds = value.petPickupKinds;
 			petPickupTypes = value.petPickupTypes;
+			movement.followServerWalks( value.followServerWalks === true );
 			sroMacroEnabled = value.sroMacro === true;
 		},
 		/*

@@ -21,9 +21,11 @@ import { nameForRef } from "./names";
 
 // A walk shorter than this is walked (owner, 2026-11-27).
 export const RIDE_MIN_WALK = 400;
-// Off until a ridden walk is proven: a Pegasus stopped answering clicks
-// 90 units out of Jangan (probe, 2026-11-30). SRO_MCP_RIDE=1 turns it on.
-export const RIDING = process.env.SRO_MCP_RIDE === "1";
+// Ridden walks were off from 2026-11-30: a Pegasus seemed to stop answering
+// clicks. It had answered each one; the pose the AI read stood still until
+// the server's next position (client.ts followServerWalks, measured live
+// 2026-12-03: 200 units in 34 s, then in 16 s). SRO_MCP_RIDE=0 turns it off.
+export const RIDING = process.env.SRO_MCP_RIDE !== "0";
 // Riding summons, the mall's first: one summon a ride.
 const RIDE_ITEM = /^ITEM_(?:EVENT_)?COS_C_/;
 const MALL_RIDES = [ "ITEM_COS_C_PEGASUS_SCROLL" ] as const;
@@ -109,12 +111,14 @@ export async function ride( c: HeadlessClient, walk: number, buy: boolean ): Pro
 ================
 dismount
 
-Off the mount; it leaves with the dismount. True when on foot.
+Off the mount once it stands (the server refuses a step down from a running
+one); it leaves with the dismount. True when on foot.
 ================
 */
 export async function dismount( c: HeadlessClient ): Promise<boolean> {
 	const gid = mountOf( c );
 	if ( !gid ) return true;
+	await c.sleepUntil( () => !c.gameplay?.moving, DISMOUNT_WAIT_MS );
 	c.command( { kind: "cos-ride", gid, mounted: false } );
 	dismountAsked.set( c, Date.now() );
 	return await c.sleepUntil( () => !mountOf( c ), DISMOUNT_WAIT_MS );
@@ -124,13 +128,14 @@ export async function dismount( c: HeadlessClient ): Promise<boolean> {
 ================
 dismountSoon
 
-From a tick: ask to get off, not more than once every DISMOUNT_AGAIN_MS.
-True while the character still rides.
+From a tick: ask to get off once the mount stands, not more than once every
+DISMOUNT_AGAIN_MS. True while the character still rides.
 ================
 */
 export function dismountSoon( c: HeadlessClient ): boolean {
 	const gid = mountOf( c );
 	if ( !gid ) return false;
+	if ( c.gameplay?.moving ) return true;
 	if ( Date.now() - (dismountAsked.get( c ) ?? 0) >= DISMOUNT_AGAIN_MS ) {
 		dismountAsked.set( c, Date.now() );
 		c.command( { kind: "cos-ride", gid, mounted: false } );

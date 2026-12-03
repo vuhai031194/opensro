@@ -29,6 +29,11 @@ import { type HuntState, PICKUP_TRIES, TRIP_TIMEOUT_MS, workingPlan } from "./ru
 import type { Runtime } from "./runtime";
 
 const CAST_GAP_MS = 900;
+// A press waiting behind the open cast (gameplay skillQueue) is replaced by
+// any newer press or attack (the server keeps one, actionsession.go), so
+// the fight presses nothing while one waits. A wait longer than this (a
+// cast of about 2.5 s and a run-up) is taken as stale.
+const PRESS_WAIT_MAX_MS = 5000;
 const BUFF_GAP_MS = 2500;
 const REATTACK_MS = 4000;
 // A pickup walks to the item first; give it this long before retrying.
@@ -219,6 +224,10 @@ export function huntTick( this: Runtime, h: HuntState ) {
 
 	if ( this.stallTick( h, target, here.point, now ) ) return;
 	this.berserkTick( target, all );
+	// Pressing every CAST_GAP_MS against 2.5 s casts replaced the waiting
+	// press each time: the first skill of the list never cast (Discord,
+	// 2026-12-02).
+	if ( pressWaiting( this ) ) return;
 	if ( this.imbueTick( h ) ) return;
 	if ( now - h.lastCastAt > CAST_GAP_MS ) {
 		if ( this.controlTick( h, target, level ?? 1, now ) ) return;
@@ -234,6 +243,21 @@ export function huntTick( this: Runtime, h: HuntState ) {
 		c.command( { kind: "attack", gid: target.gid } );
 		h.lastAttackAt = now;
 	}
+}
+
+/*
+================
+pressWaiting
+
+True while a skill press waits to cast: held by the client for its
+cooldown, queued by the server behind the open cast, or run up to its
+target (gameplay skillQueue, skill-queue.ts). Times on the simulation
+clock the queue is stamped with.
+================
+*/
+function pressWaiting( rt: Runtime ): boolean {
+	const queue = rt.client.gameplay?.skillQueue;
+	return !!queue && rt.client.simTimeMs - queue.sinceMs < PRESS_WAIT_MAX_MS;
 }
 
 /*

@@ -9,6 +9,19 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.3 - 2026-12-03
+
+- Chiêu đứng đầu thứ tự skill giờ được tung mỗi lần hồi xong: AI chờ chiêu đang xếp hàng ra tay rồi mới bấm chiêu kế, không bấm đè làm mất chiêu.
+- AI đi không còn khựng: có bùa tăng tốc hay thú cưỡi thì nhanh gấp 2 đến 3 lần (trước đây cứ 22 ô mất 5 giây, dù chạy nhanh cỡ nào).
+- AI cưỡi thú khi đi xa từ 400 ô (Thiên Mã trong Item Mall, 1 silk mỗi lần cưỡi), tới nơi thì tự xuống để đánh quái hay gặp NPC.
+- AI đi qua cổng, cầu và sàn công trình không còn kẹt: AI nhớ mình đang đứng trên sàn hay dưới đất giống máy chủ (ví dụ sàn cổng Hotan).
+- Lỡ đứng vào chỗ kín không có lối ra (như sàn thấp ở cổng Karakoram), AI đọc cuộn về thành ngay thay vì loay hoay đi tới đi lui.
+- Nhân vật STR chỉ tấn công bằng chiêu của vũ khí; chiêu hệ Lửa, Băng, Lôi, Nội Công chỉ dùng để buff.
+- Né quái khổng lồ và đàn quái chắc hơn: còn bị đánh thì chưa quay lại, không cắt đuôi được thì đọc cuộn về thành; đã bỏ chạy thì không đánh lại con đó.
+- Chết hai lần ở một bãi trong một giờ thì sang bãi dễ hơn; cuộn dịch chuyển ngược không đưa về chỗ vừa bỏ chạy hay vừa kẹt.
+- Trên đường đi, quái yếu bám theo không làm AI dừng liên tục; gặp bãi đúng cấp ngay trên đường thì săn luôn ở đó.
+- Đánh mãi không trúng vì bị chắn thì AI bước lại gần cho thoáng rồi đánh tiếp, vẫn không trúng thì đổi con khác.
+
 ## 0.7.2 - 2026-11-30
 
 - AI của mọi người chơi chia sẻ chỗ nguy hiểm và bãi đang có người săn qua máy chủ: chỗ có người chết hay bị kẹt ở máy khác cũng được tránh.

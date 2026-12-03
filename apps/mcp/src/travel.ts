@@ -13,12 +13,12 @@ as sro_teleport does by hand.
 
 ===========================================================================
 */
-import { closeNpc, goToNpc, standDown } from "./actions";
+import { closeNpc, goToNpc, recallToTown, standDown } from "./actions";
 import type { Walk, Walks } from "./areas";
 import type { HeadlessClient, TrackedEntity } from "./client";
 import { distance, toWorld, type WorldPoint } from "./geo";
 import { namesLoaded, places, refForCodename, text } from "./names";
-import { type NavQuery, walkTo } from "./nav";
+import { type NavQuery, SEALED_NOTE, type WalkResult, walkTo } from "./nav";
 import { lastNotice } from "./storage";
 import { FIELD_WORLD, loadTeleports, type TeleportData, type TeleportLink, type TeleportPoint } from "./teleports";
 import { noticeMark } from "./notices";
@@ -411,6 +411,11 @@ export async function crossToward(
 			c.journeys.holdRound( goal, journey.round );
 			c.note( "route", `No route straight there: going round by ${pointName( journey.round )}` );
 			const walked = await walkTo( c, nav, journey.round.arrival, walkMs, abort );
+			const sealed = await sealedOut( c, walked );
+			if ( sealed ) {
+				c.journeys.dropRound( goal );
+				return sealed;
+			}
 			// Stopped by a fight (abort) or out of time, the walk on keeps to
 			// this landmark; reached or shut, it is let go.
 			if ( abort?.() ) return undefined;
@@ -439,6 +444,26 @@ export async function crossToward(
 		if ( set ) c.note( "task", set );
 	}
 	return undefined;
+}
+
+/*
+================
+sealedOut
+
+A walk that found the character on a floor nothing walks off (nav.ts
+SEALED_NOTE): back to town by return scroll at once, and the way is not
+blamed for it (Zin walked at the Karakoram gate's closed-off floor for ten
+minutes, 2026-12-01). The words for the model, or undefined for any other
+walk.
+================
+*/
+async function sealedOut( c: HeadlessClient, walked: WalkResult ): Promise<string | undefined> {
+	if ( walked.note !== SEALED_NOTE ) return undefined;
+	if ( await recallToTown( c ) ) {
+		c.note( "task", "On a closed-off floor nothing walks off: back to town by return scroll" );
+		return "on a closed-off floor nothing walks off: back in town by return scroll, travel again from here";
+	}
+	return "on a closed-off floor nothing walks off, and no return scroll took: read one (sro_use_item) or ask the owner";
 }
 
 /*
@@ -532,6 +557,8 @@ export async function takeLink(
 	const here = c.localPosition()?.point;
 	if ( here && !seen() && distance( here, stand ) > GATE_NEAR ) {
 		const walked = await walkTo( c, nav, stand, walkMs, () => !!abort?.() || !!seen() );
+		const sealed = await sealedOut( c, walked );
+		if ( sealed ) return { arrived: false, why: sealed };
 		if ( !seen() && !walked.arrived && distance( walked.at, stand ) > GATE_REACH ) {
 			return {
 				arrived: false,

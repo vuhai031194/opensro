@@ -87,8 +87,11 @@ const LEAD_DEATHS = 5;
 // The chargen answer for a name the server's filter or roster refuses.
 const NAME_REFUSED_CODE = 12;
 // The gameplay slice a page's Experimental window would send, at the
-// simulation's own defaults (gameplay.ts experimental): the pick-up pet's
-// item list rides on it (petPickupFilter) and changes nothing else.
+// simulation's own defaults (gameplay.ts experimental), but for the walk: this
+// host loads no region navigation, so the character moves along the server's
+// legs. Without it a click's end was heard up to 5 s later, and every 22
+// units took 5 s at any speed, ridden or not (measured live, 2026-12-03).
+// The pick-up pet's item list rides on it too (petPickupFilter).
 const HEADLESS_EXPERIMENTAL: ExperimentalGameplay = {
 	predictedRunUp: false,
 	webTransport: false,
@@ -100,7 +103,8 @@ const HEADLESS_EXPERIMENTAL: ExperimentalGameplay = {
 	sunDropMarker: false,
 	warpArrivalSound: false,
 	christmasCarols: false,
-	sroMacro: false
+	sroMacro: false,
+	followServerWalks: true
 };
 // A filed bug report's answer from the Agent, inside the 50 s tool budget.
 const BUG_REPORT_WAIT_MS = 45000;
@@ -250,6 +254,7 @@ export class HeadlessClient {
 			if ( generation === this.simGeneration ) this.receive( message );
 		} );
 		this.post( { kind: "start", version: 3 } );
+		this.sessionCommand( { kind: "experimental-gameplay", value: HEADLESS_EXPERIMENTAL } );
 	}
 
 	stopLocal() {

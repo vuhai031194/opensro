@@ -15,7 +15,7 @@ import { noteRecall } from "./reverse";
 import { POTION_BAG_SIZES, potionGrowth } from "./surplus";
 import type { HeadlessClient, TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
-import { dismount } from "./mount";
+import { dismount, ride, RIDE_MIN_WALK, RIDING } from "./mount";
 import { closeNpc, type NavQuery, walkTo } from "./nav";
 import { crossToward } from "./travel";
 import {
@@ -428,7 +428,12 @@ export async function goToNpc(
 			const seen = findNpc( c, undefined, query.name ), at = c.localPosition()?.point;
 			return !!seen && !!at && distance( at, seen.pos ) <= NPC_SIGHT_STOP;
 		};
+		// A far NPC is ridden to, on a mount the bag already holds: errands
+		// walked 800 units on foot between two ridden hunts (live, 2026-12-03).
+		const trip = from ? distance( from, place.at ) : 0;
+		if ( RIDING && trip >= RIDE_MIN_WALK ) await ride( c, trip, false );
 		const r = await walkTo( c, nav, goal, timeoutMs, () => !!abort?.() || near() );
+		await dismount( c );
 		if ( c.isDead() ) throw new Error( DIED_ON_THE_WAY );
 		if ( abort?.() ) throw new Error( "cancelled" );
 		npc = findNpc( c, undefined, query.name );

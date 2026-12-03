@@ -22,19 +22,25 @@ import { createInterface } from "node:readline";
 import { npcRefusesWalk } from "@/engine/foundation/gameplay/npc-click-refusal";
 import type { HeadlessClient } from "./client";
 import { distance, fromWorld, toWorld, type WirePose, type WorldPoint } from "./geo";
+import { forgetSurface, keepSurface } from "./surface";
 
 const ARRIVE = 2.5;
-const POLL_MS = 250;
+// A corner of the route is walked to, not cut: the planner passed the two
+// legs, not the way between them. Turned off ARRIVE short of it, a walker met
+// the posts of the Jangan west gate (live, 2026-12-03). The server rounds a
+// click to a tenth of a unit.
+const CORNER = 0.2;
+// How often a click's progress is read: a mount covers ARRIVE in 170 ms, and
+// a click ended unseen is time stood still.
+const POLL_MS = 100;
+const POLL_MIN_MS = 15;
 // A click that gets no closer to its end for this long has stalled. The
 // mover's "moving" flag is not trusted on its own: a walker pressed
 // against a wall or a crowd can report moving without going anywhere.
 const STALL_MS = 1500;
-// A walker that reports moving is given at least this long: a click's end
-// reaches the headless client up to about 5 s later, however short the
-// click, and 4 s read as a stall. The walker stood at the click's end a
-// second after it was called stuck, and the sidesteps that followed sent
-// it round the village chief's platform for minutes (playtest,
-// 2026-11-28).
+// A walker that reports moving is given at least this long: 4 s once read
+// as a stall, and the sidesteps that followed sent it round the village
+// chief's platform for minutes (playtest, 2026-11-28).
 const STUCK_MOVING_MS = 8000;
 // Closer than this by a poll counts as progress (map units).
 const PROGRESS_STEP = 0.3;
@@ -59,16 +65,13 @@ const CLICK_END_MS = 500;
 const CLICK_HEADWAY = 2;
 // A leg whose end comes no nearer for this long has stalled.
 const LEG_NO_HEADWAY_MS = 20000;
-// The headless mover's pose is published when a click starts and ends,
-// not along the way: a walker that reports moving is trusted for as long
-// as the click should take at its run speed (region units a second; 50 is
-// a player's), and a margin beyond.
+// A walker that reports moving is trusted for as long as the click should
+// take at its speed (region units a second; 50 is a player's), and a margin
+// beyond. Its pose follows the server's leg (client.ts followServerWalks).
 const DEFAULT_RUN_SPEED = 50;
 const REGION_UNITS_PER_MAP_UNIT = 10;
 const CLICK_TIME_MARGIN = 1.5;
 const CLICK_TIME_SLACK_MS = 1500;
-// Past the time a ridden click should take, it is sent again (walkLeg).
-const RIDE_RESEND_SLACK_MS = 400;
 // Where a leg ends on an NPC, the click moves this far aside (map units).
 const NPC_NUDGES = [ 3, 4.5 ];
 // The eighth turns off the walker's side, nearest first.
@@ -82,6 +85,15 @@ const QUERY_TIMEOUT_MS = 30000;
 // A walk out of time is not a walk stuck: unsaid, "stopped at" sent the
 // search after walls that were not there (playtest, 2026-11-30).
 const BLOCKED = "blocked";
+// A route's status where the walker stands on an object lane with no way
+// off onto terrain (sro-navquery sealedStatus).
+const SEALED = "sealed";
+// The walk's note there: runtime-walk.ts and travel.ts send the character
+// to town by return scroll on it.
+export const SEALED_NOTE = `no route (${SEALED})`;
+// A walk off a doubted closed-off floor that got no farther than this is
+// still on it.
+const DOUBT_MOVED = 3;
 const TIMED_OUT = "time limit reached while still walking; call again to continue";
 const NAV_DEBUG = process.env.SRO_MCP_NAV_DEBUG === "1";
 
@@ -148,6 +160,9 @@ export interface NavAnswer {
 	// clip: whether a straight click from `from` reaches `to`, and where it stops.
 	readonly clear?: boolean;
 	readonly rest?: NavPose;
+	// clip with an owner, and owner: the surface the click stops on, or the
+	// one at the point (surface.ts keeps it; opaque here).
+	readonly owner?: unknown;
 	// How long the helper worked on it (ms).
 	readonly ms?: number;
 }
@@ -259,6 +274,17 @@ export class NavQuery {
 	}
 }
 
+/*
+================
+ownerField
+
+The surface a request is asked from, when one is kept (surface.ts).
+================
+*/
+function ownerField( owner: unknown ): { owner?: unknown; } {
+	return owner === undefined ? {} : { owner };
+}
+
 function navPose( p: WirePose ): NavPose {
 	return { region: p.regionId, x: p.x, y: p.y, z: p.z };
 }
@@ -283,10 +309,17 @@ export async function lineTo(
 	const target = fromWorld( goal.x, goal.y, here.height );
 	const ground = await nav.ask( { op: "height", at: navPose( target ) } );
 	const to = { ...navPose( target ), y: ground.ok && ground.height !== undefined ? ground.height : here.height };
-	const clip = await nav.ask( { op: "clip", from: navPose( here.wire ), to } );
+	const owner = await keepSurface( c, nav );
+	const clip = await nav.ask( { op: "clip", from: navPose( here.wire ), to, ...ownerField( owner ) } );
 	if ( !clip.ok ) return undefined;
 	if ( clip.clear ) return { clear: true };
-	const route = await nav.ask( { op: "route", smooth: true, from: navPose( here.wire ), to } );
+	const route = await nav.ask( {
+		op: "route",
+		smooth: true,
+		from: navPose( here.wire ),
+		to,
+		...ownerField( owner )
+	} );
 	if ( !route.ok || !route.points?.length ) return { clear: false };
 	let length = 0, at: WorldPoint = here.point;
 	const points = route.points.map( p => toWorld( p.region, p.x, p.z ) );
@@ -338,6 +371,8 @@ export async function walkTo(
 	}
 	let legs = 0, stalls = 0, plans = 0, pocket = 0;
 	let nearest = Infinity;
+	// Where a closed-off floor was doubted (below).
+	let doubted: WorldPoint | undefined;
 	const walked: Ground = { seen: new Set(), at: Date.now() };
 	while ( stalls <= MAX_REPLANS && Date.now() < deadline ) {
 		const here = c.localPosition();
@@ -360,11 +395,34 @@ export async function walkTo(
 		// A long way, and one the search gave up on, is walked a stride at a
 		// time (nav-stride.ts).
 		const from = navPose( here.wire );
-		let stride = left > FAR_PLAN ? await strideToward( nav, from, here.point, goal, deadline, abort ) : undefined;
-		let route = stride?.route ?? await nav.ask( { op: "route", smooth: true, from, to } );
-		if ( !stride && route.status === BLOCKED ) route = await fromGround( nav, from, here.point, to ) ?? route;
+		// Planned from the surface the server keeps the walker on, not one
+		// guessed from its int16 height (surface.ts).
+		const owner = await keepSurface( c, nav );
+		const strides = { until: deadline, stop: abort, owner };
+		let stride = left > FAR_PLAN ? await strideToward( nav, from, here.point, goal, strides ) : undefined;
+		let route = stride?.route ?? await nav.ask( { op: "route", smooth: true, from, to, ...ownerField( owner ) } );
+		if ( route.status === SEALED && !doubted ) {
+			// The surface kept may be the one that is wrong: once, the walk is
+			// tried from the one the height tells.
+			doubted = here.point;
+			forgetSurface( c );
+			continue;
+		}
+		if ( route.status === SEALED || doubted && stalls && distance( doubted, here.point ) <= DOUBT_MOVED ) {
+			// An object lane with no way off (the Karakoram gate's low west
+			// floor): Zin walked at it for ten minutes (2026-12-01). Only a
+			// scroll leaves; the walk says so at once.
+			c.note(
+				"stuck",
+				`No walk leaves (${here.point.x.toFixed( 0 )}, ${here.point.y.toFixed( 0 )}): a closed-off floor`
+			);
+			return { arrived: false, blocked: true, at: here.point, legs, note: SEALED_NOTE };
+		}
+		if ( !stride && route.status === BLOCKED ) {
+			route = await fromGround( nav, from, here.point, to, owner ) ?? route;
+		}
 		if ( !stride && route.status === EXHAUSTED ) {
-			stride = await strideToward( nav, from, here.point, goal, deadline, abort );
+			stride = await strideToward( nav, from, here.point, goal, strides );
 			if ( stride ) route = stride.route;
 		}
 		trace( "plan", plan, "from", from, "to", stride?.end ?? to, "->", route.status, route.points );
@@ -390,7 +448,7 @@ export async function walkTo(
 			return { arrived: false, blocked: true, at: here.point, legs, note: `no route (${route.status})` };
 		}
 		let stalled = false;
-		for ( const leg of route.points ) {
+		for ( const [i, leg] of route.points.entries() ) {
 			if ( abort() ) {
 				return {
 					arrived: false,
@@ -414,7 +472,8 @@ export async function walkTo(
 				{ regionId: leg.region, x: leg.x, y: leg.y, z: leg.z, angle: 0 },
 				deadline,
 				nav,
-				abort
+				abort,
+				stride || i + 1 < route.points.length ? CORNER : ARRIVE
 			);
 			legs++;
 			if ( abort() ) {
@@ -480,7 +539,7 @@ into clicks that never left the deck (sro-62, 2026-12-01); only spots a
 step reaches are taken from there too.
 ================
 */
-async function fromGround( nav: NavQuery, from: NavPose, here: WorldPoint, to: NavPose ) {
+async function fromGround( nav: NavQuery, from: NavPose, here: WorldPoint, to: NavPose, owner?: unknown ) {
 	const under = await nav.ask( { op: "height", at: from } );
 	const grounded = under.ok && under.height !== undefined;
 	if ( grounded && under.height !== from.y && from.y - under.height! <= ON_DECK ) {
@@ -495,7 +554,9 @@ async function fromGround( nav: NavQuery, from: NavPose, here: WorldPoint, to: N
 			const ground = await nav.ask( { op: "height", at } );
 			if ( !ground.ok || ground.height === undefined ) continue;
 			const start = { ...at, y: ground.height };
-			if ( grounded && !(await nav.ask( { op: "clip", from, to: start } )).clear ) continue;
+			if ( grounded && !(await nav.ask( { op: "clip", from, to: start, ...ownerField( owner ) } )).clear ) {
+				continue;
+			}
 			const r = await nav.ask( { op: "route", smooth: true, from: start, to } );
 			if ( r.ok && r.points?.length ) {
 				trace( "ground", ring, "units off at", start );
@@ -589,7 +650,8 @@ async function walkSegments(
 	leg: WirePose,
 	deadline: number,
 	nav: NavQuery | null = null,
-	abort?: () => boolean
+	abort?: () => boolean,
+	arrive = ARRIVE
 ): Promise<boolean> {
 	const end = toWorld( leg.regionId, leg.x, leg.z );
 	const from = c.localPosition();
@@ -601,7 +663,7 @@ async function walkSegments(
 		const here = c.localPosition();
 		if ( !here || abort?.() ) return false;
 		const before = Math.hypot( end.x - here.point.x, end.y - here.point.y );
-		if ( before <= ARRIVE ) return true;
+		if ( before <= arrive ) return true;
 		// Clicks that each move but never bring the leg's end nearer (a
 		// jitter against an NPC or a wall) are a stall too: one such walk
 		// ran out its four-minute deadline with nothing reported (playtest,
@@ -633,7 +695,8 @@ async function walkSegments(
 			}
 			if ( t >= 1 ) aim = leg;
 		}
-		if ( await walkLeg( c, aim, deadline, abort ) ) {
+		// A click short of the leg's end is followed by one on the same line.
+		if ( await walkLeg( c, aim, deadline, abort, aim === leg ? arrive : ARRIVE ) ) {
 			// The leg's own end was clicked and reached: where it lies on an
 			// NPC the click stops beside it (clickable), farther than ARRIVE,
 			// and clicking again went on until the walk read as stuck
@@ -666,7 +729,8 @@ async function walkLeg(
 	c: HeadlessClient,
 	aimed: WirePose,
 	deadline: number,
-	abort?: () => boolean
+	abort?: () => boolean,
+	arrive = ARRIVE
 ): Promise<boolean> {
 	const leg = clickable( c, aimed );
 	const end = toWorld( leg.regionId, leg.x, leg.z );
@@ -674,20 +738,17 @@ async function walkLeg(
 	trace( "click", { to: { x: Math.round( end.x ), y: Math.round( end.y ) } } );
 	const start = c.localPosition()?.point;
 	let best = start ? Math.hypot( end.x - start.x, end.y - start.y ) : Infinity, bestAt = Date.now();
-	let started = false;
-	const speed = (c.localEntity()?.runSpeed || DEFAULT_RUN_SPEED) / REGION_UNITS_PER_MAP_UNIT;
+	let started = false, left = best;
+	// The mount's own speed while riding.
+	const speed = (c.gameplay?.movementSpeed || c.localEntity()?.runSpeed || DEFAULT_RUN_SPEED) /
+		REGION_UNITS_PER_MAP_UNIT;
 	const movingLimit = Math.max(
 		STUCK_MOVING_MS,
 		(best / speed) * 1000 * CLICK_TIME_MARGIN + CLICK_TIME_SLACK_MS
 	);
-	// A rider's pose stops short of the click, still moving, until the
-	// next command: the same click again brings it to where the mount is.
-	// Waiting it out, a Pegasus rode 1 unit a second (probe, 2026-11-30).
-	const riding = !!c.localEntity()?.mountedOn;
-	const resendMs = (best / speed) * 1000 + RIDE_RESEND_SLACK_MS;
-	let sentAt = Date.now();
 	for ( ;; ) {
-		await sleep( POLL_MS );
+		// Looked at again when the click should end.
+		await sleep( Math.min( POLL_MS, Math.max( POLL_MIN_MS, ((left - arrive) / speed) * 1000 ) ) );
 		// Struck or stopped mid-click: the walk answers now, not when the click ends.
 		if ( abort?.() ) return false;
 		const now = c.localPosition();
@@ -695,19 +756,16 @@ async function walkLeg(
 			trace( "leg lost the own position" );
 			return false;
 		}
-		const left = Math.hypot( end.x - now.point.x, end.y - now.point.y );
-		if ( left <= ARRIVE ) return true;
+		left = Math.hypot( end.x - now.point.x, end.y - now.point.y );
+		const moving = c.gameplay?.moving === true;
+		// A click over this near its end is as near as it gets.
+		if ( left <= arrive || started && !moving && left <= ARRIVE ) return true;
 		if ( left < best - PROGRESS_STEP ) {
 			best = left;
 			bestAt = Date.now();
 			started = true;
 		}
-		const idle = Date.now() - bestAt, moving = c.gameplay?.moving === true;
-		if ( riding && moving && Date.now() - sentAt > resendMs && idle > CLICK_END_MS ) {
-			c.command( { kind: "move", destination: leg } );
-			sentAt = Date.now();
-			trace( "click again (riding)", { left: Math.round( left * 10 ) / 10 } );
-		}
+		const idle = Date.now() - bestAt;
 		const limit = moving ? movingLimit : started ? CLICK_END_MS : STALL_MS;
 		if ( idle > limit ) {
 			const me = c.localEntity();

@@ -15,15 +15,28 @@ Protocol: one JSON request per stdin line, one JSON answer per stdout
 line, matched by id: answers come as each search ends, not in order of
 asking (serveAll).
 
-	{"id":1,"op":"route","from":P,"to":P,"smooth":true}
-	{"id":2,"op":"clip","from":P,"to":P}
+	{"id":1,"op":"route","from":P,"to":P,"smooth":true,"owner":O}
+	{"id":2,"op":"clip","from":P,"to":P,"owner":O}
 	{"id":3,"op":"height","at":P}
+	{"id":4,"op":"owner","at":P,"owner":O}
 
 P is a wire pose {"region":25256,"x":960.4,"y":20,"z":458.2}. A route
 answer carries "points" (the walk, goal last) and a "status"; with
 "smooth" only the corners a straight click must turn at remain. A clip
 answer carries "rest" (where a straight click would stop) and "clear".
 Every answer carries "ms", the time it took here.
+
+O, optional, is the surface the walker stands on, as an earlier answer's
+"owner" gave it (opaque to the caller). The server walks a player from the
+surface it keeps, never one guessed from the height (navowner.go), and the
+client hears that height as an int16: on the Hotan gate deck (243.99 over
+terrain at 243.04) the guess is the terrain. A route asked with O plans
+from it (PlanWalkerRouteWithBudget); a clip with O walks from it, and its
+answer's "owner" is the surface where the click stops, so a caller replaying
+its own moves keeps the surface as the server does. "owner" answers the
+surface at a point, the hint O kept while it still covers the point, else
+the teleport rule's. A route's status is "sealed" when the walker stands on
+an object lane with no way off onto terrain (a scroll gets it out).
 
 Usage:
 
@@ -75,6 +88,14 @@ const goalRingSteps = 8
 // wrong end of a walk into a walled town floods the whole budget (262,144
 // probes, 17-20 s) although the other end finds it in a few.
 const quickProbeBudget = 40000
+
+// walkerProbeBudget bounds the walker search from a kept surface once the
+// quick budget runs out (the server's homing budget, monster_route.go).
+const walkerProbeBudget = 262144
+
+// sealedStatus is a route's status when the walker stands on an object
+// lane with no way off (movement.OwnerLaneSealed).
+const sealedStatus = "sealed"
 
 // standInProbeBudget bounds the search from each ground spot around an
 // enclosed goal. With the full budget sixteen of them took 74-144 s for a
@@ -129,6 +150,8 @@ type request struct {
 	At   pose   `json:"at"`
 	// Smooth keeps only the turning points of a route (smoothRoute).
 	Smooth bool `json:"smooth"`
+	// Owner is the walker's surface, when the caller keeps it.
+	Owner *simulation.NavOwner `json:"owner,omitempty"`
 }
 
 /*
@@ -148,6 +171,8 @@ type answer struct {
 	Rest   *pose    `json:"rest,omitempty"`
 	Clear  bool     `json:"clear,omitempty"`
 	Height *float64 `json:"height,omitempty"`
+	// Owner is the surface a clip stops on, or the one at an owner's point.
+	Owner *simulation.NavOwner `json:"owner,omitempty"`
 	// Ms is how long the answer took here, for the caller's trace.
 	Ms int64 `json:"ms"`
 }
@@ -228,21 +253,46 @@ func serve(authority *movement.WaterValidator, req request) answer {
 	reply := answer{ID: req.ID}
 	switch req.Op {
 	case "route":
-		points, status, probes := planRoute(authority, req.From, req.To)
+		owner := walkerOwner(req.Owner)
+		points, status, probes := planRouteFrom(authority, req.From, req.To, owner)
 		reply.Status = routeStatus(status)
 		reply.Probes = probes
 		reply.OK = status == monster.NavigationRouteReady
 		reply.Points = points
 		if req.Smooth && reply.OK {
-			reply.Points = smoothRoute(authority, req.From, reply.Points)
+			reply.Points = smoothRoute(authority, req.From, owner, reply.Points)
+		}
+		if !reply.OK && owner != nil && authority.OwnerLaneSealed(*owner) {
+			reply.Status = sealedStatus
 		}
 	case "clip":
-		report := authority.ClipMovementPath(spawn(req.From), spawn(req.To))
+		var report movement.ClipReport
+		if owner := walkerOwner(req.Owner); owner != nil {
+			report = authority.ClipMovementPathFrom(spawn(req.From), *owner, spawn(req.To))
+		} else {
+			report = authority.ClipMovementPath(spawn(req.From), spawn(req.To))
+		}
 		rest := pose{Region: report.Rest.RegionID, X: report.Rest.X, Y: report.Rest.Y, Z: report.Rest.Z}
 		reply.Rest = &rest
 		reply.Status = string(report.Outcome)
 		reply.Clear = report.NativeResult&(monster.NavResultBlocked|monster.NavResultClipped) == 0
+		if report.RestOwner.Resolved() {
+			reply.Owner = &report.RestOwner
+		}
 		reply.OK = true
+	case "owner":
+		hint := simulation.NavOwner{}
+		if req.Owner != nil {
+			hint = *req.Owner
+		}
+		owner, height, ok := authority.ResolveNavOwner(spawn(req.At), hint)
+		reply.OK = ok && owner.Resolved()
+		if reply.OK {
+			reply.Owner = &owner
+			reply.Height = &height
+		} else {
+			reply.Error = "no walkable surface there"
+		}
 	case "height":
 		height, ok := authority.WalkableTerrainHeightAt(req.At.Region, req.At.X, req.At.Z)
 		reply.Height = &height
@@ -254,6 +304,50 @@ func serve(authority *movement.WaterValidator, req request) answer {
 		reply.Error = "unknown op " + req.Op
 	}
 	return reply
+}
+
+/*
+================
+walkerOwner
+
+The caller's surface, when it names one.
+================
+*/
+func walkerOwner(owner *simulation.NavOwner) *simulation.NavOwner {
+	if owner == nil || !owner.Resolved() {
+		return nil
+	}
+	return owner
+}
+
+/*
+================
+planRouteFrom
+
+A route from the walker's own surface. Where the teleport rule finds the
+same surface at the walker's point, the ordinary search (planRoute) starts
+where the walker stands and is used as before; where it does not (the
+Hotan gate deck heard at an int16 height), the walker search plans from
+the kept surface (PlanWalkerRouteWithBudget), first within the quick
+budget, then the homing one.
+================
+*/
+func planRouteFrom(authority *movement.WaterValidator, from, to pose, owner *simulation.NavOwner) ([]pose, monster.NavigationRouteStatus, int) {
+	if owner == nil {
+		return planRoute(authority, from, to)
+	}
+	if guessed, _, ok := authority.ResolveNavOwner(spawn(from), simulation.NavOwner{}); ok && movement.SameWalkerSurface(guessed, *owner) {
+		return planRoute(authority, from, to)
+	}
+	probes := 0
+	for _, budget := range []int{quickProbeBudget, walkerProbeBudget} {
+		route := authority.PlanWalkerRouteWithBudget(monsterPose(from), *owner, monsterPose(to), budget)
+		probes += route.Probes()
+		if route.Status() != monster.NavigationSearchExhausted {
+			return routePoints(route), route.Status(), probes
+		}
+	}
+	return nil, monster.NavigationSearchExhausted, probes
 }
 
 /*
@@ -489,11 +583,12 @@ next leg. Each candidate takes its height from the surface the walker is
 on (ResolveNavOwner with the walker's owner as the hint: inside a town
 that is the town floor, not the terrain under it), and the clip runs
 from the walker's retained owner (ClipMovementPathFrom), as the server
-clips a player's click. A point no single click reaches is kept as it
+clips a player's click: the caller's surface when it keeps one, else the
+teleport rule's. A point no single click reaches is kept as it
 is, so the result is never worse than the route itself.
 ================
 */
-func smoothRoute(authority *movement.WaterValidator, from pose, points []pose) []pose {
+func smoothRoute(authority *movement.WaterValidator, from pose, owner *simulation.NavOwner, points []pose) []pose {
 	// Dungeon walks keep the planner's own points.
 	if !outdoor(from.Region) {
 		return points
@@ -501,6 +596,9 @@ func smoothRoute(authority *movement.WaterValidator, from pose, points []pose) [
 	var legs []pose
 	at := spawn(from)
 	atOwner, _, _ := authority.ResolveNavOwner(at, simulation.NavOwner{})
+	if owner != nil {
+		atOwner = *owner
+	}
 	for next := 0; next < len(points); {
 		far, farPose, farOwner := -1, spawn(points[next]), atOwner
 		for j := next; j < len(points); j++ {
