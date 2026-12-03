@@ -12,12 +12,13 @@ runtime's state stays in one place.
 import { WALK_ON_PCT, walkOnHeld } from "./runtime-control";
 import { savedBuild } from "./growth";
 import { experienceToLevel } from "./names";
-import { type IntFarm, intWindow, judgeKills, lowPay, newIntFarm } from "./int-farm";
+import { hardPays, tooHard } from "./hard-farm";
+import { lowPay } from "./int-farm";
 import { holdsReturnScroll, inTown, placePoints, recallToTown, walkOrigin } from "./actions";
 import { areaLevel, betterArea, soon, speciesAround } from "./areas";
 import type { HeadlessClient } from "./client";
-import { farmWindow, type FarmWindow } from "./farm";
-import { areaOutgrown, fastWindow, outgrownWalk, stillPays } from "./outgrown";
+import { areaOutgrown, outgrownWalk, stillPays } from "./outgrown";
+import { judgeFarm } from "./runtime-farm";
 import { rideItem, RIDING } from "./mount";
 import { emptyField, patrolPoints } from "./patrol";
 import { noteKept } from "./runtime-stay";
@@ -95,8 +96,6 @@ const SHIFT_LEAST = 30;
 const LEVELS_PER_MOVE = 3;
 // Levelling fast (outgrown.ts), each level is a check and a move waits less.
 const FAST_MOVE_GAP_MS = 15000;
-// After a death or a scare the next areas are no stronger for this long.
-const SHAKEN_MS = 10 * 60000;
 // Give-ups without damage that mean the ground itself blocks the shots.
 const NO_DAMAGE_LEAVE = 3;
 const NO_DAMAGE_WINDOW_MS = 5 * 60000;
@@ -121,48 +120,6 @@ const QUEST_CHECK_MS = 60000;
 const DEEP_UNDER = 7;
 // A patrol frozen again this near where it froze before is trapped there.
 const TRAPPED_NEAR = 20;
-
-const intFarms = new WeakMap<Runtime, IntFarm>();
-
-function intFarmOf( rt: Runtime ): IntFarm {
-	const farm = intFarms.get( rt ) ?? newIntFarm();
-	intFarms.set( rt, farm );
-	return farm;
-}
-
-/*
-================
-judgeIntFarm
-
-A full-INT build's ceiling by its latest kills (int-farm.ts), a change
-told.
-================
-*/
-function judgeIntFarm( rt: Runtime, level: number ) {
-	if ( savedBuild( rt.deps.store, rt.deps.character )?.stats !== "int" ) return;
-	const c = rt.client;
-	const why = judgeKills( intFarmOf( rt ), c.normalKills ?? [], c.normalKillCount ?? 0, level );
-	if ( why ) c.note( "hunt", why );
-}
-
-/*
-================
-farmWindowNow
-
-The monster levels to farm now (farm.ts, int-farm.ts), further up while the
-character levels fast (outgrown.ts).
-================
-*/
-export function farmWindowNow( this: Runtime, level: number ): FarmWindow {
-	if ( savedBuild( this.deps.store, this.deps.character )?.stats === "int" ) {
-		return intWindow( intFarmOf( this ).step );
-	}
-	const now = Date.now();
-	const window = farmWindow( this.client.gameplay?.inventory ?? [], level, this.deathTimes, now, this.scares );
-	// A death or a scare lately: no reaching up.
-	const shaken = [ ...this.deathTimes, ...this.scares ].some( t => now - t < SHAKEN_MS );
-	return shaken ? window : fastWindow( window, this.pace.ahead( now ) );
-}
 
 function sampleRate( samples: readonly AreaSample[] ): number {
 	const minutes = samples.reduce( ( sum, s ) => sum + s.minutes, 0 );
@@ -473,15 +430,15 @@ export function paysStill( this: Runtime, center: WorldPoint, level: number, bel
 leaveArea
 
 Move the hunt to a better area a walk reaches (areas.ts betterArea) when
-its monsters average SPOT_MONSTERS_BELOW or more levels under the
-character, or, with thin, because it gives too little. It stays when the
+its monsters average too far under the character or take it too many
+casts (outgrown.ts areaOutgrown), or, with thin, because it gives too little. It stays when the
 plan says stay or names its targets, when a running quest's monsters
 keep it there, and for AREA_MOVE_GAP_MS after a move.
 ================
 */
 export async function leaveArea( this: Runtime, h: HuntState, level: number, thin?: string ) {
 	const started = Date.now();
-	judgeIntFarm( this, level );
+	judgeFarm( this, level );
 	if ( h.plan.stay ) void this.warnStay( h, level );
 	const outgrown = this.areaMovedLevel > 0 && level - this.areaMovedLevel >= LEVELS_PER_MOVE;
 	const fast = this.pace.fast( started );
@@ -510,8 +467,19 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		if ( !thin && !low && (mean === undefined || !areaOutgrown( level, mean, window )) ) return;
 		// An area above a capped ceiling is left however well it pays.
 		const tooHigh = !!window.capped && mean !== undefined && mean > level + window.above;
+		// Monsters that take many casts are left for easier ones near by, unless
+		// they pay more than every easier field measured (hard-farm.ts).
+		const hard = !thin && mean !== undefined && tooHard( window, level, mean );
 		if (
-			!fast && !thin && !low && !tooHigh && mean !== undefined &&
+			hard &&
+			hardPays(
+				this.spots.filter( p => Math.abs( p.level - level ) <= PAYS_LEVEL_BAND ),
+				measuredRate( this, h.plan.center ),
+				level
+			)
+		) return;
+		if (
+			!fast && !thin && !low && !tooHigh && !hard && mean !== undefined &&
 			this.paysStill( h.plan.center, level, level - mean )
 		) {
 			noteKept( this, h, level - mean, measuredRate( this, h.plan.center ) ?? 0 );
@@ -549,14 +517,15 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 			current: h.plan.center,
 			supply: placePoints( "Herbalist" ),
 			...this.areaCaution(),
-			window,
+			// Capped, the search for an easier field does not end in one as hard.
+			window: hard ? { ...window, capped: true } : window,
 			maxWalk,
 			riding,
 			quick: fast,
 			// Outgrown, the next field must hold stronger monsters: a level-38
 			// INT character left level 33 for 27, a tenth of the EXP a kill
 			// (playtest, 2026-11-30).
-			better: thin || tooHigh ? undefined : mean
+			better: thin || tooHigh || hard ? undefined : mean
 		};
 		// Levelling fast, first a field still right on arrival: the nearest one
 		// of the level now was left again two minutes later (playtest, 2026-12-03).
@@ -578,7 +547,11 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 		}
 		const why = thin ?? low ??
 			`Monsters here average level ${Math.round( mean! )}, you are level ${level}${
-				window.capped ? ` and farm up to ${level + window.above}` : ""
+				window.capped ?
+					` and farm up to ${level + window.above}` :
+					hard ?
+					" and they take many casts each" :
+					""
 			}`;
 		this.areaMovedAt = Date.now();
 		this.areaMovedLevel = level;

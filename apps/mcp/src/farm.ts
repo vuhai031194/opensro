@@ -39,6 +39,8 @@ export interface FarmWindow {
 	readonly capped?: boolean;
 	// Chosen for a character that levels fast (outgrown.ts fastWindow).
 	readonly fast?: boolean;
+	// Monsters near the level take too many casts (hard-farm.ts).
+	readonly easy?: boolean;
 }
 
 export const PLAIN_WINDOW: FarmWindow = { below: 2, above: 2, sweet: 1 };

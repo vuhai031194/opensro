@@ -379,7 +379,9 @@ export async function betterArea(
 	},
 	walks: Pick<Walks, "length">
 ): Promise<{ area: HuntArea; walk: number; } | undefined> {
-	const strong = q.window && (q.window.capped || q.window.above > PLAIN_WINDOW.above) ? q.window : undefined;
+	const strong = q.window && (q.window.capped || q.window.easy || q.window.above > PLAIN_WINDOW.above) ?
+		q.window :
+		undefined;
 	const levels = strong ?
 		{ below: strong.below, above: strong.above, sweet: strong.sweet } :
 		{ above: MOVE_ABOVE };
@@ -428,7 +430,8 @@ export async function betterArea(
 	if ( strong?.capped && strong.below < CAPPED_BELOW_MOST ) {
 		return betterArea( atlas, { ...q, window: { ...strong, below: CAPPED_BELOW_MOST } }, walks );
 	}
-	// Nothing for a strong character within reach: the ordinary window.
+	// Nothing for a strong character within reach, or nothing easier: the
+	// ordinary window.
 	if ( strong && !strong.capped ) return betterArea( atlas, { ...q, window: undefined }, walks );
 	const troubled = [ ...(q.avoid ?? []), ...(q.fled ?? []) ];
 	if ( !troubled.length ) return undefined;

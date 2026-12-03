@@ -134,7 +134,6 @@ import {
 	paysStill,
 	noteAreaRate,
 	fadedArea,
-	farmWindowNow,
 	leaveArea,
 	spotTick,
 	farmCounters,
@@ -143,6 +142,7 @@ import {
 	leaveStuckArea,
 	shiftCentre
 } from "./runtime-field";
+import { farmWindowNow } from "./runtime-farm";
 import { warnStay } from "./runtime-stay";
 import {
 	deathReflex,
