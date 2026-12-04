@@ -21,6 +21,8 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Vừa phải tháo chạy khỏi một bãi thì AI chưa tìm bãi quái mạnh hơn; yên ổn 5 phút rồi mới tính.
 - Đang nghỉ giữa bãi mà bị đánh thì AI đánh trả, máu thấp thì đọc cuộn về thành, rồi nghỉ tiếp; không đứng chịu đòn tới chết.
 - Bảo AI dùng cuộn về thành lúc đang đánh: nó ngừng đòn trước rồi mới đọc, nên cuộn không còn bị từ chối liên tục.
+- Sau khi đã ghé tiệm, AI không còn đứng chờ vài giây trước mỗi chuyến đi, và thoát về thành xong là đi săn lại ngay.
+- Mỗi thành AI xem tiệm giáp của thành đó; trước đây xem ở Đôn Hoàng rồi thì bỏ qua đồ cấp cao hơn ở Hoà Điền.
 
 ## 0.7.10 - 2026-12-04
 

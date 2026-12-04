@@ -14,7 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { HeadlessClient } from "../src/client";
 import { fromWorld, toWorld, type WirePose } from "../src/geo";
-import { walkTo, type NavQuery, newGround } from "../src/nav";
+import { npcOpen, walkTo, type NavQuery, newGround } from "../src/nav";
 import { ChatGuard } from "../src/policy";
 import { crossToward } from "../src/travel";
 import { Runtime, type HuntPlan } from "../src/runtime";
@@ -295,6 +295,18 @@ test("A cancelled walk stops at its next leg, and a walk closes an open NPC firs
 	await walkTo( client, nav, { x: 6290, y: 1140 }, 30000 );
 	assert.equal( sent[0], "npc-close" );
 	assert.ok( sent.includes( "move" ) );
+});
+
+test("A shop that was left is no open one, though the client keeps its goods", () => {
+	// Live, 2026-12-04: after npc-close the shop stayed, the conversation read closed and the target was gone.
+	const at = ( phase: string | undefined, target: number, shop: object | undefined = { npc: 7 } ) =>
+		npcOpen( { gameplay: { npcConversation: phase && { phase }, target, shop } } as never );
+	assert.equal( at( "menu", 7 ), true );
+	assert.equal( at( "closed", 7 ), true, "the close is not answered yet" );
+	assert.equal( at( "closed", 0 ), false );
+	assert.equal( at( "closed", 12 ), false, "fighting since" );
+	assert.equal( at( "menu", 7, undefined ), true );
+	assert.equal( at( undefined, 0 ), true, "no word of the conversation: the shop alone tells" );
 });
 
 test("A walk without the route service stops once cancelled", async () => {

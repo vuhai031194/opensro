@@ -20,6 +20,7 @@ import { betterArea } from "./areas";
 import { fightsGiants } from "./builds";
 import { distance, type WorldPoint } from "./geo";
 import { savedBuild } from "./growth";
+import { npcOpen } from "./nav";
 import { paidMore } from "./runtime-farm";
 import { restDefence } from "./runtime-rest";
 import { type HuntState, WALK_TASK, WALKED_REASON } from "./runtime-shared";
@@ -188,7 +189,7 @@ export function watchdogTick( this: Runtime, now: number ): boolean {
 	// A shop open with no errand: somebody is trading, for a while. A shop
 	// left flagged open after a sale silenced the watch through a walk that
 	// paced a corner for 17 minutes (play, 2026-11-29).
-	if ( c.gameplay?.shop && !this.task && now - w.since < WALKED_ACT_MS ) return false;
+	if ( npcOpen( c ) && !this.task && now - w.since < WALKED_ACT_MS ) return false;
 	if ( this.task ) {
 		if ( now - w.since < TASK_STALL_MS || this.taskAborted ) return false;
 		w.since = now;

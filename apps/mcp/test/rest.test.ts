@@ -93,6 +93,20 @@ test("A fight a reflex ends, or a death in it, leaves the character resting", ()
 	assert.equal( dying.rt.watch.reason, "asked to stop" );
 });
 
+test("A hunt ordered in the middle of the fight is wanted, though it begins with a walk", () => {
+	const { rt } = resting( 90 ), now = Date.now();
+	restDefence( rt, now );
+	restDefence( rt, now + 3 * SECOND );
+	(rt as unknown as { runTask: () => boolean; }).runTask = () => {
+		rt.hunt = null;
+		return true;
+	};
+	rt.startHunt( { ...PLAN, center: { x: 9000, y: 1500, dungeon: false } } );
+	assert.equal( rt.hunt, null, "a walk first" );
+	restDefence( rt, now + 4 * SECOND );
+	assert.equal( rt.watch.wanted, true );
+});
+
 test("Walking, held by its player or only its pet struck, it is left alone", () => {
 	const now = Date.now();
 	const walking = resting( 40 );

@@ -10,6 +10,7 @@ runtime's state stays in one place.
 ===========================================================================
 */
 import { forgetNoWay, noteNoWay, noWayThere } from "./no-way";
+import { endRest } from "./runtime-rest";
 import { closeNpc, holdsReturnScroll, inTown, potionCount, recallToTown } from "./actions";
 import type { TrackedEntity } from "./client";
 import { readyAttackPet } from "./attack-pet";
@@ -153,6 +154,7 @@ the way (startDefence): the plan kept and saved stays returnTo.
 export function startHunt( this: Runtime, request: HuntPlan, approach = true, returnTo: HuntPlan | null = null ) {
 	let plan = this.oneImbue( request );
 	this.recovery = null;
+	endRest( this );
 	this.watch.wanted = true;
 	const here = this.client.localPosition()?.point;
 	// Walked back to only when well outside: a pinned hunt of radius 111

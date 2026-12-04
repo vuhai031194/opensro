@@ -591,9 +591,13 @@ Herbalist until sro_npc_close), so every walk closes it first, as the
 game window does when the player walks away.
 ================
 */
-function npcOpen( c: HeadlessClient ): boolean {
-	const phase = (c.gameplay?.npcConversation as { phase?: string; } | undefined)?.phase;
-	return !!c.gameplay?.shop || (phase !== undefined && phase !== "closed");
+export function npcOpen( c: Pick<HeadlessClient, "gameplay"> ): boolean {
+	const g = c.gameplay, phase = (g?.npcConversation as { phase?: string; } | undefined)?.phase;
+	// The client keeps a shop's goods after it was left: read as a shop still
+	// open, every walk after the first sale waited four seconds for it to close,
+	// each return scroll two, and the watch let a character stand for five
+	// minutes (live, 2026-12-04). Left, the merchant is no longer the target.
+	return phase === undefined ? !!g?.shop : phase !== "closed" || !!g?.shop && g.target === g.shop.npc;
 }
 
 export function closeNpc( c: HeadlessClient ) {

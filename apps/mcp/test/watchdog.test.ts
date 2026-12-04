@@ -267,6 +267,18 @@ test("a shop left open does not keep an errand that changes nothing", () => {
 	assert.deepEqual( cancelled, [ "no progress" ] );
 });
 
+test("a shop left long ago does not hold back the hunt after an escape", () => {
+	// Play, 2026-12-04: three characters stood over a minute in town, the goods of their last sale still listed.
+	const { rt, client, calls } = fixture();
+	Object.assign( client.gameplay, { shop: { npc: 9, offers: [] }, npcConversation: { phase: "menu" }, target: 9 } );
+	rt.stopHunt( "escaping Antlerope: nothing here shakes it off" );
+	rt.watchdogTick( 1000 );
+	assert.equal( rt.watchdogTick( 1000 + MINUTE ), false, "somebody is trading" );
+	Object.assign( client.gameplay, { npcConversation: { phase: "closed" }, target: 0 } );
+	assert.equal( rt.watchdogTick( 1000 + MINUTE ), true );
+	assert.deepEqual( calls, [ "move" ] );
+});
+
 test("an area search reads as choosing the next area, not idle", () => {
 	// Playtest, 2026-11-30: "idle" during the search sent the model back to the area just left.
 	const { rt } = fixture();

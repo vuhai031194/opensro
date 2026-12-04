@@ -59,6 +59,11 @@ function restAs( rt: Runtime, rest: Rest ) {
 	rt.watch.since = 0;
 }
 
+// A hunt is started, by whoever: the rest is over (restDefence notes its own after).
+export function endRest( rt: Runtime ) {
+	rests.delete( rt );
+}
+
 /*
 ================
 restDefence

@@ -14,6 +14,7 @@ import {
 	freeBagSlots,
 	goToNpc,
 	inTown,
+	nearestPlace,
 	openShop,
 	potionBagCount,
 	potionCount,
@@ -255,8 +256,8 @@ townOutfit
 The gear part of a town errand, run after its own business: sell the
 junk (outfit.ts junkNow) at the NPC just visited, then, with gold above
 the supply reserve plus GEAR_KEEP_GOLD, buy each gear shop's upgrades,
-wear them and sell what they replaced. Each gear shop is looked at once
-per character level. Never fails the errand: a refusal is a note.
+wear them and sell what they replaced. Each town's gear shops are looked at
+once per character level. Never fails the errand: a refusal is a note.
 ================
 */
 export async function townOutfit( this: Runtime, at: string | undefined ): Promise<string[]> {
@@ -293,8 +294,13 @@ export async function townOutfit( this: Runtime, at: string | undefined ): Promi
 			GEAR_SHOPS;
 		for ( const npc of build?.shopGear === false ? [] : shops ) {
 			if ( this.taskAborted || Number( c.gameplay?.progression?.gold ?? 0 ) <= keep ) break;
-			if ( this.gearShopLevel.get( npc ) === level ) continue;
-			this.gearShopLevel.set( npc, level );
+			// Each town's own: Donwhang's goods end two degrees under Hotan's, and
+			// having looked there a level-41 bow walked past Hotan's with a
+			// degree 1 cap on and 780,000 gold (play, 2026-12-04).
+			const at = nearestPlace( c, npc )?.at,
+				shop = at ? `${npc} ${Math.round( at.x )},${Math.round( at.y )}` : npc;
+			if ( this.gearShopLevel.get( shop ) === level ) continue;
+			this.gearShopLevel.set( shop, level );
 			await visit( npc );
 			const bought = await buyUpgrades( c, build, keep, () => this.taskAborted );
 			notes.push( ...bought.map( line => `${line}.` ) );

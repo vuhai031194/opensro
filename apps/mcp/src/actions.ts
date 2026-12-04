@@ -16,7 +16,7 @@ import { POTION_BAG_SIZES, potionGrowth } from "./surplus";
 import type { HeadlessClient, TrackedEntity } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { dismount, ride, RIDE_MIN_WALK, RIDING } from "./mount";
-import { closeNpc, type NavQuery, walkTo } from "./nav";
+import { closeNpc, type NavQuery, npcOpen, walkTo } from "./nav";
 import { crossToward } from "./travel";
 import {
 	codenameForRef,
@@ -614,9 +614,9 @@ export async function recallToTown( c: HeadlessClient, slot?: number ): Promise<
 		if ( !scroll && !premium ) return false;
 		// Refused twice ("most often a shop that is no longer open"), the
 		// walk back took five minutes (playtest, 2026-11-30).
-		if ( c.gameplay?.shop ) {
+		if ( npcOpen( c ) ) {
 			closeNpc( c );
-			await c.sleepUntil( () => !c.gameplay?.shop, RECALL_SETTLE_MS );
+			await c.sleepUntil( () => !npcOpen( c ), RECALL_SETTLE_MS );
 		}
 		// The mount goes with the dismount; the town is reached without it.
 		await dismount( c );

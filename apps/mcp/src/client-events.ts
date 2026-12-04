@@ -9,6 +9,7 @@ state stays in one place.
 
 ===========================================================================
 */
+import { npcOpen } from "./nav";
 import type { SystemNotice } from "@/engine/foundation/gameplay/system-notices";
 import { noticeText as formatNotice } from "@/engine/foundation/ui/notice-text";
 import type { GameplayState } from "@/engine/contracts/gameplay";
@@ -257,7 +258,7 @@ export function detectGameplayEvents( this: HeadlessClient, before: GameplayStat
 	}
 	const goldBefore = Number( before?.progression?.gold ?? NaN ),
 		goldAfter = Number( after.progression?.gold ?? NaN );
-	if ( this.lootArmed && goldAfter > goldBefore && after.shop ) {
+	if ( this.lootArmed && goldAfter > goldBefore && npcOpen( { gameplay: after } ) ) {
 		// A shop is open: a sale paid it, not a pickup (live run, 2026-11-27:
 		// a junk sale read as five gold pickups in town).
 		this.note( "shop", `Gold +${goldAfter - goldBefore} from a sale (now ${goldAfter})` );
