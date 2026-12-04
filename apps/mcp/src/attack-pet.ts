@@ -103,9 +103,11 @@ const KEEP = { revival: 2, food: 4, cure: 50, hp: 20 } as const;
 // minutes, the next errand far off (play, 2026-12-03).
 const RICH = 1000000;
 const REVIVAL_RICH = 5;
-// And the largest kits: a level 80 fox drinks about a hundred an hour, 20 lasted
-// 13 minutes and it died four times in the hour (play, 2026-12-04).
-const HP_RICH = 150;
+// And the largest kits: 20 lasted 13 minutes and the fox died four times in the
+// hour. It drinks up to 84 an hour and a bow lasts near two hours between
+// repairs (play, 2026-12-04): under HP_RICH_LEAST, bought up to HP_RICH.
+const HP_RICH = 200;
+const HP_RICH_LEAST = 160;
 // A pet that died DIES_OFTEN times within the hour: more still, and bought again
 // before the last is used. It died six times in half an hour and then lay dead
 // 13 minutes, the Grass of Life gone (play, 2026-12-03).
@@ -468,7 +470,7 @@ stableNeeds
 What a visit to the Stable-Keeper would buy now: nothing while the pet lives,
 eats and the bag holds a Grass of Life (half the stock of them, for one that
 died deaths >= DIES_OFTEN times lately), a pill and, with the gold for them,
-half the kits, else everything up to KEEP the gold share pays. Pills are bought
+HP_RICH_LEAST kits, else everything up to KEEP the gold share pays. Pills are bought
 before the first poison: a fox fell from 24,357 HP to 1 in two minutes with none
 (play, 2026-12-04).
 ================
@@ -487,7 +489,7 @@ export function stableNeeds( c: HeadlessClient, deaths = 0 ): { name: string; qu
 	const often = rich && deaths >= DIES_OFTEN;
 	const keep = { ...KEEP, ...(rich ? { revival: often ? REVIVAL_OFTEN : REVIVAL_RICH, hp: HP_RICH } : {}) };
 	const prices = { ...PRICES, ...(rich ? { hp: PRICE_HP_RICH } : {}) };
-	const kits = !rich || has.hp >= HP_RICH / 2;
+	const kits = !rich || has.hp >= HP_RICH_LEAST;
 	if ( has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry && has.cure && kits ) return [];
 	let purse = gold * GOLD_SHARE;
 	const needs: { name: string; quantity: number; }[] = [];

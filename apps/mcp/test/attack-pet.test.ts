@@ -139,7 +139,7 @@ test("The stable is visited for a Grass of Life and for food, as far as a third 
 	assert.ok( stableNeeds( bare.client as never ).some( n => n.name === "item_cos_p_cure_all_02" ) );
 	// Dying often, with the gold for it: up to ten, from half of that down.
 	const grass = { ...bag( 31, "ITEM_COS_P_REVIVAL" ), quantity: 4 };
-	const kits = bag( 33, "ITEM_ETC_COS_HP_POTION_03", 75 );
+	const kits = bag( 33, "ITEM_ETC_COS_HP_POTION_03", 160 );
 	const often = withPet( PET, [ flute( 2 ), grass, bag( 32, "ITEM_COS_P_HGP_POTION_01", 4 ), cures, kits ] );
 	Object.assign( often.g, { progression: { level: 68, gold: 4000000n } } );
 	assert.deepEqual( stableNeeds( often.client as never, 2 ), [] );
@@ -147,8 +147,8 @@ test("The stable is visited for a Grass of Life and for food, as far as a third 
 	grass.quantity = 5;
 	assert.deepEqual( stableNeeds( often.client as never, 3 ), [] );
 	// Play, 2026-12-04: Grass of Life and pills in the bag, so no kit was bought, and 20 lasted 13 minutes.
-	kits.quantity = 74;
-	assert.deepEqual( stableNeeds( often.client as never ), [ { name: "item_etc_cos_hp_potion_03", quantity: 76 } ] );
+	kits.quantity = 120;
+	assert.deepEqual( stableNeeds( often.client as never ), [ { name: "item_etc_cos_hp_potion_03", quantity: 80 } ] );
 });
 
 test("The switch is used once, in a quiet moment, and never when the player put the pet away", async () => {

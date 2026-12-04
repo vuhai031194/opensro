@@ -16,6 +16,7 @@ short straight steps with detours, which works in the open field only.
 ===========================================================================
 */
 import { EXHAUSTED, FAR_PLAN, roadStride, strideToward } from "./nav-stride";
+import { stepOffWall } from "./nav-wall";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -374,6 +375,8 @@ export async function walkTo(
 	}
 	let legs = 0, stalls = 0, plans = 0, pocket = 0;
 	let nearest = Infinity;
+	// The last leg stopped short: on a bump, whether or not it counts in stalls.
+	let stalled = false;
 	// Where a closed-off floor was doubted (below).
 	let doubted: WorldPoint | undefined;
 	const walked: Ground = { seen: new Set(), at: Date.now() };
@@ -452,8 +455,11 @@ export async function walkTo(
 			}
 			return { arrived: false, blocked: true, at: here.point, legs, note: `no route (${route.status})` };
 		}
-		let stalled = false;
-		for ( const [i, leg] of route.points.entries() ) {
+		const aside = stalled ? await stepOffWall( nav, from, route.points[0]!, owner ) : undefined;
+		if ( aside ) trace( "off the wall at", from, "by", aside );
+		const points = aside ? [ aside, ...route.points ] : route.points;
+		stalled = false;
+		for ( const [i, leg] of points.entries() ) {
 			if ( abort() ) {
 				return {
 					arrived: false,
@@ -478,7 +484,7 @@ export async function walkTo(
 				deadline,
 				nav,
 				abort,
-				stride || i + 1 < route.points.length ? CORNER : ARRIVE
+				stride || i + 1 < points.length ? CORNER : ARRIVE
 			);
 			legs++;
 			if ( abort() ) {
