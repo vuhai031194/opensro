@@ -5,7 +5,8 @@ field-danger.ts - what says that a field is too much for this character
 
 A single strong monster is runtime-escape.ts's: kited, left or fled from. Here
 are the fields whose ordinary monsters do it: the species that killed the
-character or drove it off, and the retreats that follow each other too fast.
+character or drove it off, the retreats that follow each other too fast, and
+how long after one no stronger field is looked for.
 
 ===========================================================================
 */
@@ -66,4 +67,21 @@ export function tooManyRetreats( rt: Runtime, h: HuntState, now: number ): boole
 	}
 	retreats.delete( rt );
 	return true;
+}
+
+/*
+================
+calmAt
+
+When this character has gone CALM_MS without a retreat or a death, 0 once it
+has: till then a field it has outgrown by levels alone is no reason to go to a
+stronger one. Driven off by three monsters of level 83, a level-86 bow was sent
+on to 85-87 twelve seconds later, and off again (play, 2026-12-04).
+================
+*/
+const CALM_MS = 5 * 60000;
+
+export function calmAt( rt: Pick<Runtime, "scares" | "deathTimes">, now: number ): number {
+	const calm = Math.max( 0, ...rt.scares, ...rt.deathTimes ) + CALM_MS;
+	return calm > now ? calm : 0;
 }

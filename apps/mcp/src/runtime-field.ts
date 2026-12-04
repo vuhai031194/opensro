@@ -40,6 +40,7 @@ import { distance, fromWorld, type WorldPoint } from "./geo";
 import { autoQuests, questHunt, questMayMove } from "./quest-duty";
 import { walkTo } from "./nav";
 import { knownBetter, recordSpot, SPOT_MONSTERS_BELOW, spotRate, spotsFor, spotText } from "./spots";
+import { calmAt } from "./field-danger";
 import { deadlySpecies, noteTrouble, seatHunt, shunnedOnTheWay } from "./runtime-escape";
 import { TICK_MS, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
 import type { HuntPlan } from "./runtime";
@@ -483,6 +484,14 @@ export async function leaveArea( this: Runtime, h: HuntState, level: number, thi
 				level
 			)
 		) return;
+		// Driven off a moment ago: no stronger field yet, unless this one is far under it.
+		const calm = thin || low || tooHigh || hard || mean === undefined || level - mean >= DEEP_UNDER ?
+			0 :
+			calmAt( this, Date.now() );
+		if ( calm ) {
+			this.areaCheckAt = calm;
+			return;
+		}
 		if (
 			!fast && !thin && !low && !tooHigh && !hard && mean !== undefined &&
 			this.paysStill( h.plan.center, level, level - mean )

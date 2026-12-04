@@ -11,13 +11,14 @@ seconds into the field it had died in before, it was on its way back there.
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { noteKillers } from "../src/field-danger";
+import { calmAt, noteKillers } from "../src/field-danger";
 import { areaCaution } from "../src/runtime-escape";
 import { easierArea, paidMore } from "../src/runtime-farm";
 import { paysStill } from "../src/runtime-field";
 import type { HuntPlan, Runtime } from "../src/runtime";
+import type { HuntState } from "../src/runtime-shared";
 import type { TrackedEntity } from "../src/client";
-import { toWorld } from "../src/geo";
+import { fromWorld, toWorld } from "../src/geo";
 import type { AtlasEntry } from "../src/guide";
 import { holdField, PLAN, scriptedCharacter } from "./reflex-fixture";
 
@@ -95,4 +96,41 @@ test("From a dear field not measured yet any safe field of its own is better", (
 	assert.equal( paidMore( runtime, here, 22, 0, { most: 30, safe: true } ), runtime.spots[0] );
 	runtime.spots = [ { ...runtime.spots[0]!, deaths: 1 } ];
 	assert.equal( paidMore( runtime, here, 22, 0, { most: 30, safe: true } ), undefined, "it died there" );
+});
+
+test("Driven off a moment ago, no stronger field is looked for; five calm minutes later it is", async () => {
+	const MINUTE = 60000;
+	// Antlerope of level 83 where it hunts, 85 to 87 up the hills: play, 2026-12-04.
+	const rows = [ nest( 1, 83, 0 ), nest( 2, 86, 6000 ), nest( 3, 90, 9000 ) ];
+	const atlas = { format: "sro-hunting-guide", version: 1, rows };
+	const url = `data:application/json,${encodeURIComponent( JSON.stringify( atlas ) )}`;
+	const check = async ( level: number, scares: number[] ) => {
+		const { runtime, client, notes } = atLevel( level );
+		const moved: HuntPlan[] = [], center = AT( 350 );
+		const hunt = { plan: { ...PLAN, center, radius: 60 }, reach: 60 } as unknown as HuntState;
+		client.localPosition = () => ({
+			point: center,
+			regionId: 0,
+			height: 0,
+			wire: fromWorld( center.x, center.y, 0 )
+		});
+		Object.assign( client, { session: { huntingGuide: { url } } } );
+		Object.assign( runtime, {
+			hunt,
+			scares,
+			journeys: { lengthFor: () => ({ length: async () => 300 }), plan: async () => undefined },
+			startHunt: ( plan: HuntPlan ) => moved.push( plan )
+		} );
+		await runtime.leaveArea( hunt, level );
+		return { moved: moved.length, notes, again: (runtime as unknown as { areaCheckAt: number; }).areaCheckAt };
+	};
+	const now = Date.now();
+	const calm = await check( 86, [ now - 6 * MINUTE ] );
+	assert.equal( calm.moved, 1, JSON.stringify( calm.notes ) );
+	const driven = await check( 86, [ now - 12000 ] );
+	assert.equal( driven.moved, 0 );
+	assert.ok( driven.again > now + 4 * MINUTE, "asked again once it is calm" );
+	assert.equal( (await check( 90, [ now - 12000 ] )).moved, 1, "seven levels over the field it goes" );
+	assert.equal( calmAt( { scares: [], deathTimes: [ now - MINUTE ] }, now ), now + 4 * MINUTE, "a death counts too" );
+	assert.equal( calmAt( { scares: [], deathTimes: [] }, now ), 0 );
 });

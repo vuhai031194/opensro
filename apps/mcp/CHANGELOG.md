@@ -14,6 +14,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Thú chiến đấu không còn hết bình máu giữa buổi: dư vàng thì mỗi lần về thành AI mua đủ 200 bình loại lớn nhất.
 - Thú chết được gọi lại sớm hơn nhiều: gọi hụt thì AI thử lại sau vài giây tới vài chục giây, không đợi 4 phút.
 - Bị tường chặn giữa đường, AI bước sang đúng chỗ thoát rồi đi tiếp, không bấm đi bấm lại vào tường.
+- Vừa phải tháo chạy khỏi một bãi thì AI chưa tìm bãi quái mạnh hơn; yên ổn 5 phút rồi mới tính.
 
 ## 0.7.10 - 2026-12-04
 
