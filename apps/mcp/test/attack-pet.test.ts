@@ -149,6 +149,17 @@ test("The stable is visited for a Grass of Life and for food, as far as a third 
 	// Play, 2026-12-04: Grass of Life and pills in the bag, so no kit was bought, and 20 lasted 13 minutes.
 	kits.quantity = 120;
 	assert.deepEqual( stableNeeds( often.client as never ), [ { name: "item_etc_cos_hp_potion_03", quantity: 80 } ] );
+	// Burnt all the way, 50 pills were gone in half an hour: as many as the last hunt took and half more.
+	const pill = ( pills: number ) =>
+		stableNeeds( often.client as never, 0, pills ).find( n => n.name === "item_cos_p_cure_all_02" )?.quantity;
+	kits.quantity = 200;
+	cures.quantity = 45;
+	assert.equal( pill( 5 ), undefined, "few taken, plenty left" );
+	assert.equal( pill( 60 ), 55 );
+	assert.equal( pill( 300 ), 155, "never over 200" );
+	cures.quantity = 0;
+	assert.equal( pill( 50 ), 200, "it ran out" );
+	assert.equal( pill( 0 ), 100, "the field is not known yet" );
 });
 
 test("The switch is used once, in a quiet moment, and never when the player put the pet away", async () => {

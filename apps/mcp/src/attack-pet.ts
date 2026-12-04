@@ -108,6 +108,14 @@ const REVIVAL_RICH = 5;
 // repairs (play, 2026-12-04): under HP_RICH_LEAST, bought up to HP_RICH.
 const HP_RICH = 200;
 const HP_RICH_LEAST = 160;
+// And pills after what it took since the last visit, by stacks: a burn of the
+// Antlerope lasts 140 s at up to 866 HP every 2 s, a pill takes 51 s off it (68
+// points, server abnormal/roll.go), so 50 were gone in half an hour and a pill
+// saves more HP than ten kits (play, 2026-12-04).
+const CURE_STACK = 50;
+const CURE_RICH = 200;
+const CURE_FIRST = 100;
+const CURE_SPARE = 1.5;
 // A pet that died DIES_OFTEN times within the hour: more still, and bought again
 // before the last is used. It died six times in half an hour and then lay dead
 // 13 minutes, the Grass of Life gone (play, 2026-12-03).
@@ -126,6 +134,8 @@ interface PetState {
 	// When a pill was last given, and when its illness was last told.
 	cureAt: number;
 	illToldAt: number;
+	// Pills given since the stable was last visited.
+	pills: number;
 	order: { target: number; at: number; times: number; };
 	// The slot of the summon item whose pet is out, to tell its death; -1 with none.
 	outSlot: number;
@@ -150,6 +160,7 @@ function stateOf( rt: Runtime ): PetState {
 			careAt: 0,
 			cureAt: 0,
 			illToldAt: -Infinity,
+			pills: 0,
 			order: { target: 0, at: 0, times: 0 },
 			outSlot: -1,
 			deaths: [],
@@ -425,7 +436,10 @@ export function careForAttackPet( rt: Runtime, now: number ) {
 	const pill = ill && now - s.cureAt >= CURE_GAP_MS ?
 		held( c, PET_CURE ).sort( ( a, b ) => b.codename!.localeCompare( a.codename! ) )[0] :
 		undefined;
-	if ( pill ) s.cureAt = now;
+	if ( pill ) {
+		s.cureAt = now;
+		s.pills++;
+	}
 	// Told each time it is ill anew: a pet at 1 HP told no one why (play, 2026-12-04).
 	if ( ill && now - s.illToldAt > ILL_TOLD_MS && (pill || !held( c, PET_CURE ).length) ) {
 		s.illToldAt = now;
@@ -470,12 +484,13 @@ stableNeeds
 What a visit to the Stable-Keeper would buy now: nothing while the pet lives,
 eats and the bag holds a Grass of Life (half the stock of them, for one that
 died deaths >= DIES_OFTEN times lately), a pill and, with the gold for them,
-HP_RICH_LEAST kits, else everything up to KEEP the gold share pays. Pills are bought
-before the first poison: a fox fell from 24,357 HP to 1 in two minutes with none
-(play, 2026-12-04).
+HP_RICH_LEAST kits and half the pills its last hunt asks for, else everything up
+to KEEP the gold share pays. Pills are bought before the first poison: a fox fell
+from 24,357 HP to 1 in two minutes with none (play, 2026-12-04). pills is how many
+it was given since the last visit.
 ================
 */
-export function stableNeeds( c: HeadlessClient, deaths = 0 ): { name: string; quantity: number; }[] {
+export function stableNeeds( c: HeadlessClient, deaths = 0, pills = 0 ): { name: string; quantity: number; }[] {
 	const summoners = attackSummoners( c ), pet = attackPet( c );
 	if ( !summoners.length ) return [];
 	const has = {
@@ -487,10 +502,26 @@ export function stableNeeds( c: HeadlessClient, deaths = 0 ): { name: string; qu
 	const hungry = (pet?.satiety ?? HUNGRY) < HUNGRY && !has.food;
 	const gold = Number( c.gameplay?.progression?.gold ?? 0 ), rich = gold >= RICH;
 	const often = rich && deaths >= DIES_OFTEN;
-	const keep = { ...KEEP, ...(rich ? { revival: often ? REVIVAL_OFTEN : REVIVAL_RICH, hp: HP_RICH } : {}) };
+	const cure = !rich ?
+		KEEP.cure :
+		has.cure ?
+		Math.max( KEEP.cure, Math.min( CURE_RICH, Math.ceil( pills * CURE_SPARE / CURE_STACK ) * CURE_STACK ) ) :
+		// Run out of them, it would have taken more; none yet, the field is unknown.
+		pills ?
+		CURE_RICH :
+		CURE_FIRST;
+	const keep = {
+		...KEEP,
+		...(rich ? { revival: often ? REVIVAL_OFTEN : REVIVAL_RICH, hp: HP_RICH, cure } : {})
+	};
 	const prices = { ...PRICES, ...(rich ? { hp: PRICE_HP_RICH } : {}) };
 	const kits = !rich || has.hp >= HP_RICH_LEAST;
-	if ( has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry && has.cure && kits ) return [];
+	if (
+		has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry && has.cure && kits &&
+		(cure === KEEP.cure || has.cure >= cure / 2)
+	) {
+		return [];
+	}
 	let purse = gold * GOLD_SHARE;
 	const needs: { name: string; quantity: number; }[] = [];
 	for (
@@ -519,7 +550,7 @@ the errand: a refusal is a note.
 */
 export async function stableVisit( rt: Runtime, timeoutMs: number ): Promise<string[]> {
 	const now = Date.now(), s = stateOf( rt ), deaths = s.deaths.filter( t => now - t < DEATHS_MS ).length;
-	const c = rt.client, needs = stableNeeds( c, deaths ), notes: string[] = [];
+	const c = rt.client, needs = stableNeeds( c, deaths, s.pills ), notes: string[] = [];
 	if ( !needs.length || !petWanted( rt ) ) return notes;
 	try {
 		await goToNpc( c, rt.deps.nav, { name: STABLE }, timeoutMs, () => rt.taskAborted );
@@ -528,6 +559,7 @@ export async function stableVisit( rt: Runtime, timeoutMs: number ): Promise<str
 			const done = await buy( c, { name: need.name }, need.quantity );
 			notes.push( `Bought ${done.bought} x ${done.name} for the pet.` );
 		}
+		s.pills = 0;
 	} catch ( error ) {
 		notes.push( `Nothing more for the pet: ${error instanceof Error ? error.message : String( error )}` );
 	} finally {
