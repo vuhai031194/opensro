@@ -35,9 +35,16 @@ each resume bringing it back (playtest, 2026-11-30).
 */
 export function stayOutgrown( level: number, mean: number ): string | undefined {
 	if ( level - mean < STAY_OUTGROWN ) return undefined;
+	// Seven levels under, a kill falls from 0.9 of its EXP to 0.4 at one level-up:
+	// from 8.3 million a minute to 1.5 (sro_facts exp.level-gap; play, 2026-12-04).
+	const falls = Math.ceil( mean + STAY_DROPPED_BEHIND );
 	return `This hunt is told to stay, but its monsters average level ${
 		Math.round( mean )
-	} and you are level ${level}: little EXP here. Start another with sro_hunt_start (center from sro_guide topic=hunt), without stay and without resume`;
+	} and you are level ${level}: ${
+		level >= falls ?
+			"a kill here pays 0.4 of its EXP or less" :
+			`from level ${falls} a kill here pays 0.4 of its EXP or less, so have the next field and its gear ready`
+	}. Start another with sro_hunt_start (center from sro_guide topic=hunt), without stay and without resume`;
 }
 
 /*

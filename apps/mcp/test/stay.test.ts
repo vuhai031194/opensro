@@ -16,6 +16,9 @@ import { unreachedWait } from "../src/quest-duty";
 test("A stay hunt is spoken of only when its monsters are far under the character", () => {
 	assert.equal( stayOutgrown( 14, 10 ), undefined );
 	assert.match( stayOutgrown( 14, 2.1 ) ?? "", /average level 2 and you are level 14.*without stay/ );
+	// Told a level ahead: at 90 the field of level 83 fell from 8.3 million a minute to 1.5.
+	assert.match( stayOutgrown( 89, 83 ) ?? "", /from level 90 a kill here pays 0\.4/ );
+	assert.match( stayOutgrown( 90, 83 ) ?? "", /a kill here pays 0\.4 of its EXP or less\. Start/ );
 });
 
 test("A quest NPC not reached twice waits hours, not minutes", () => {
