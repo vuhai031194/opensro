@@ -54,7 +54,7 @@ import {
 	summoners,
 	summonPickupPet
 } from "./pets";
-import { buyUpgrades } from "./shop-gear";
+import { buyUpgrades, jewelleryDue } from "./shop-gear";
 import { stableVisit } from "./attack-pet";
 import { controlSkillKind, nameForCodename, nameForSkill } from "./names";
 import { pickupFilter } from "./loot";
@@ -108,6 +108,10 @@ const OUTFIT_SOON_MS = 5000;
 // once per character level (a new level opens a new degree's goods).
 const GEAR_KEEP_GOLD = 20000;
 const GEAR_SHOPS = [ "Blacksmith", "Protector Trader" ];
+// Jewellery comes from its own shop, asked only when a worn piece is behind
+// (shop-gear.ts jewelleryDue): a level-70 bow wore a degree 4 necklace and
+// rings with 18 million gold (play, 2026-12-03).
+const JEWELLERY_SHOP = "Accessory Trader";
 const QUICKSLOT_PAGES = 3;
 const QUICKSLOT_KEYS = 10;
 const QUICKSLOT_EMPTY = 0;
@@ -284,7 +288,10 @@ export async function townOutfit( this: Runtime, at: string | undefined ): Promi
 		const gold = Number( c.gameplay?.progression?.gold ?? 0 );
 		const keep = Math.floor( gold * SUPPLY_KEEP_GOLD ) + GEAR_KEEP_GOLD;
 		const level = c.gameplay?.progression?.level ?? 0;
-		for ( const npc of build?.shopGear === false ? [] : GEAR_SHOPS ) {
+		const shops = jewelleryDue( c.gameplay?.inventory ?? [], level ) ?
+			[ ...GEAR_SHOPS, JEWELLERY_SHOP ] :
+			GEAR_SHOPS;
+		for ( const npc of build?.shopGear === false ? [] : shops ) {
 			if ( this.taskAborted || Number( c.gameplay?.progression?.gold ?? 0 ) <= keep ) break;
 			if ( this.gearShopLevel.get( npc ) === level ) continue;
 			this.gearShopLevel.set( npc, level );

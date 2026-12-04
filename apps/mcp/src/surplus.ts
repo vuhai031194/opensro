@@ -7,8 +7,9 @@ The bag filled with the small potions the drops paid, long after the
 character drank from the mall's large bags, and the hunt walked to town for
 nothing (play, 2026-11-29; owner: sell what heals too little now, the pills
 likewise, and whatever is far too plentiful). A potion goes once it heals
-little of the pool and enough stronger drinks are held, or in a nearly full
-bag once two stronger kinds are; a pill once enough
+little of the pool and enough stronger drinks are held, in a nearly full
+bag once two stronger kinds are, or once a mall bag as strong holds
+BAGGED_HELD drinks; a pill once enough
 much stronger ones are; arrows beyond ARROWS_KEEP; elixirs beyond
 ELIXIRS_KEEP of each kind (owner, 2026-11-30). Grains and the mall's bags
 are never sold.
@@ -45,6 +46,11 @@ export const STRONGER_HELD = 100;
 // finds them.
 const CROWDED_FREE = 8;
 const KINDS_KEPT = 2;
+// Drinks in mall bags at least as strong as a plain potion that make it
+// needless: a bag takes one slot whatever it holds, and fifteen stacks of fifty
+// large potions lay unused beside 1,358 such drinks, a trip to town each half
+// hour for want of room (play, 2026-12-04).
+const BAGGED_HELD = 300;
 // Universal pills (ITEM_ETC_CURE_ALL_01..05): points each, and how many
 // pills at least twice as strong are held before a weaker tier goes.
 const PILL_POINTS = [ 36, 68, 108, 172, 228 ] as const;
@@ -121,13 +127,20 @@ export function surplusSupplies( c: HeadlessClient ): Surplus[] {
 		const growth = potionGrowth( p?.level ?? 1, (kind === "HP" ? stats?.strength : stats?.intellect) ?? 0 );
 		return !!pool && heals * growth < pool * LOW_HEAL_SHARE && stronger( kind, heals ) >= STRONGER_HELD;
 	};
+	const bagged = ( kind: "HP" | "MP", heals: number ) =>
+		held( codename => {
+			const size = POTION_BAG.exec( codename );
+			return size?.[1] === kind &&
+				(POTION_BAG_SIZES.find( b => b.size === Number( size[2] ) )?.heals ?? 0) >= heals;
+		} ) >= BAGGED_HELD;
 	const useless = ( codename: string ) => {
 		const potion = POTION.exec( codename );
 		if ( potion ) {
 			const heals = TIER_HEALS[Number( potion[2] ) - 1]!;
-			if ( potion[1] === "ALL" ) return outgrown( "HP", heals ) && outgrown( "MP", heals );
+			const needless = ( kind: "HP" | "MP" ) => outgrown( kind, heals ) || bagged( kind, heals );
+			if ( potion[1] === "ALL" ) return needless( "HP" ) && needless( "MP" );
 			const kind = potion[1] as "HP" | "MP";
-			return outgrown( kind, heals ) || pastKept( kind, heals );
+			return needless( kind ) || pastKept( kind, heals );
 		}
 		const pill = PILL.exec( codename );
 		if ( pill ) {

@@ -37,7 +37,7 @@ test("weak potions go once enough stronger drinks are held; grains, bags and eli
 		row( 13, "ITEM_ETC_HP_POTION_01", 50 ),
 		row( 14, "ITEM_ETC_HP_POTION_02", 50 ),
 		row( 15, "ITEM_ETC_HP_POTION_04", 50 ),
-		row( 16, "ITEM_MALL_HP_SUPERSET_5_BAG", 400 ),
+		row( 16, "ITEM_MALL_HP_SUPERSET_5_BAG", 200 ),
 		row( 17, "ITEM_ETC_MP_POTION_02", 50 ),
 		row( 18, "ITEM_ETC_HP_SPOTION_01", 50 ),
 		row( 19, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_B", 1 )
@@ -56,7 +56,7 @@ test("a nearly full bag keeps the two strongest kinds of HP and MP drinks and se
 		row( 13, "ITEM_ETC_HP_POTION_01", 50 ),
 		row( 14, "ITEM_ETC_HP_POTION_02", 50 ),
 		row( 15, "ITEM_ETC_HP_POTION_04", 50 ),
-		row( 16, "ITEM_MALL_HP_SUPERSET_5_BAG", 400 ),
+		row( 16, "ITEM_MALL_HP_SUPERSET_5_BAG", 200 ),
 		row( 17, "ITEM_ETC_MP_POTION_02", 50 ),
 		row( 18, "ITEM_ETC_MP_POTION_03", 50 ),
 		row( 19, "ITEM_ETC_HP_SPOTION_01", 50 )
@@ -68,6 +68,22 @@ test("a nearly full bag keeps the two strongest kinds of HP and MP drinks and se
 	};
 	assert.deepEqual( sized( 13 + 7 + 3 ), [ 13, 14 ], "three free: the HP kinds past the best two go" );
 	assert.deepEqual( sized( 13 + 7 + 30 ), [], "room in the bag: all kept" );
+});
+
+test("plain potions go once a mall bag as strong holds plenty of drinks", () => {
+	// Play, 2026-12-04: fifteen stacks of fifty large potions beside 989 large and 369 X-large drinks.
+	const potions = [
+		row( 13, "ITEM_ETC_HP_POTION_04", 50 ),
+		row( 14, "ITEM_ETC_HP_POTION_05", 50 ),
+		row( 15, "ITEM_ETC_MP_POTION_04", 50 ),
+		row( 16, "ITEM_ETC_ALL_POTION_04", 50 )
+	];
+	const hp = row( 17, "ITEM_MALL_HP_SUPERSET_4_BAG", 989 ), mp = row( 18, "ITEM_MALL_MP_SUPERSET_5_BAG", 977 );
+	const sold = ( ...bags: InventoryItem[] ) =>
+		surplusSupplies( client( [ ...potions, ...bags ] ) ).map( x => x.item.slot );
+	assert.deepEqual( sold( hp ), [ 13 ], "the X-large potion is stronger; MP has no bag" );
+	assert.deepEqual( sold( hp, mp ), [ 13, 15, 16 ] );
+	assert.deepEqual( sold( row( 17, "ITEM_MALL_HP_SUPERSET_4_BAG", 120 ) ), [], "the bag is running out" );
 });
 
 test("weak pills go once enough far stronger ones are held", () => {

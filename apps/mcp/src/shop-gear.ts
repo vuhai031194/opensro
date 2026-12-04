@@ -9,7 +9,8 @@ What counts as an upgrade, and wearing it, is outfit.ts's.
 */
 import { BAG_FIRST_SLOT, buy } from "./actions";
 import type { HeadlessClient } from "./client";
-import { findUpgrades } from "./gear";
+import type { InventoryItem } from "@/engine/contracts/gameplay";
+import { degreeOf, findUpgrades } from "./gear";
 import type { SavedBuild } from "./guide";
 import { codenameForRef, levelForCodename } from "./names";
 import { itemLabel, judge, moveAndWait, noteRefusal } from "./outfit";
@@ -18,6 +19,15 @@ import { itemLabel, judge, moveAndWait, noteRefusal } from "./outfit";
 // then chest and legs, then the rest of the armour, the shield, jewellery.
 const BUY_ORDER = [ 6, 1, 4, 0, 2, 3, 5, 7, 9, 10, 11, 12 ];
 const WEAPON_SOCKET = 6;
+const RING_SOCKETS: ReadonlySet<number> = new Set( [ 11, 12 ] );
+// The jewellery sockets and what their shop rows are called.
+const JEWELLERY: readonly (readonly [number, string])[] = [
+	[ 9, "EARRING" ],
+	[ 10, "NECKLACE" ],
+	[ 11, "RING" ],
+	[ 12, "RING" ]
+];
+const DEGREES = 12;
 // Levels: about a quarter of an hour at this shard's EXP.
 const NEXT_SOON = 4;
 
@@ -43,12 +53,37 @@ export function waitsForNext(
 
 /*
 ================
+jewelleryDue
+
+Whether a jewellery socket is empty or holds a lower degree than the level
+wears, with no next degree opening within NEXT_SOON levels: else the shop is
+not worth the walk. Both races' rows ask the same levels.
+================
+*/
+export function jewelleryDue(
+	inventory: readonly Pick<InventoryItem, "slot" | "tooltip">[],
+	level: number,
+	levelOf: ( codename: string ) => number | undefined = levelForCodename
+): boolean {
+	return JEWELLERY.some( ( [socket, part] ) => {
+		const worn = inventory.find( i => i.slot === socket );
+		if ( !worn ) return true;
+		const opens = ( degree: number ) => levelOf( `ITEM_CH_${part}_${String( degree ).padStart( 2, "0" )}_A` );
+		let best = 1;
+		for ( let d = 2; d <= DEGREES && (opens( d ) ?? Infinity) <= level; d++ ) best = d;
+		return best > (degreeOf( worn ) ?? best) && (opens( best + 1 ) ?? Infinity) > level + NEXT_SOON;
+	} );
+}
+
+/*
+================
 buyUpgrades
 
 At the open shop: buy what beats the worn gear and the character can wear
 now, weapon first (BUY_ORDER), each within the gold above keepGold and none
 but the weapon when the next opens soon (waitsForNext) and something is worn
-there; wear it at once. The notes, one per item bought.
+there; wear it at once. Rings are worn in pairs: the same one is bought
+twice. The notes, one per item bought.
 ================
 */
 export async function buyUpgrades(
@@ -58,7 +93,7 @@ export async function buyUpgrades(
 	stop: () => boolean = () => false
 ): Promise<string[]> {
 	const notes: string[] = [];
-	const tried = new Set<number>();
+	const tried = new Set<number>(), pairs = new Set<number>();
 	for ( let round = 0; round < BUY_ORDER.length && !stop(); round++ ) {
 		const shop = c.gameplay?.shop;
 		if ( !shop?.offers.length ) break;
@@ -98,6 +133,10 @@ export async function buyUpgrades(
 		const refused = landed ?
 			await moveAndWait( c, landed.slot, pick.socket === 12 ? 12 : undefined ) :
 			"not in the bag";
+		if ( !refused && RING_SOCKETS.has( pick.socket ) && !pairs.has( offer.refObjId ) ) {
+			pairs.add( offer.refObjId );
+			tried.delete( offer.refObjId );
+		}
 		notes.push(
 			refused ?
 				`Bought ${itemLabel( pick.item )} for ${spent} gold, but could not wear it: ${refused}` :

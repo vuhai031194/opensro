@@ -297,6 +297,8 @@ export function itemCount( c: HeadlessClient, name: string ): number {
 const TOWN_ROLES: Readonly<Record<string, RegExp>> = {
 	herbalist: /^NPC_[A-Z]+_POTION$/i,
 	blacksmith: /^NPC_[A-Z]+_SMITH$/i,
+	"protector trader": /^NPC_[A-Z]+_ARMOR$/i,
+	"accessory trader": /^NPC_[A-Z]+_ACCESSORY$/i,
 	"stable-keeper": /^NPC_[A-Z]+_HORSE$/i
 };
 
