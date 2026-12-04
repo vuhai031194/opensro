@@ -427,9 +427,9 @@ func (p PlayerSpawnRow) Encode() []byte {
 	// word (the RegisterGID block).
 	w.U32(p.Gid)
 	w.U16(p.RegionID)
-	w.F32(p.X)
+	w.F32(sectorLocal(p.RegionID, p.X))
 	w.F32(p.Y)
-	w.F32(p.Z)
+	w.F32(sectorLocal(p.RegionID, p.Z))
 	w.U16(p.Heading)
 
 	// The client's MovementPayload_ReadFromStream packed movement
