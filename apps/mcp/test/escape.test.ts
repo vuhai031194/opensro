@@ -307,6 +307,46 @@ test("HP held low among ordinary monsters gets the character out", () => {
 	assert.deepEqual( f.calls, [], "the hunt goes on" );
 });
 
+test("A crowd winning fast is left by the instant scroll; without one, or HP holding, it is kited on", () => {
+	// Play, 2026-12-04: four stone soldiers, 77% to 25% in two seconds, dead six later with five such scrolls.
+	const SCROLL = { slot: 20, quantity: 5, codename: "ITEM_MALL_RETURN_SCROLL_HIGH_SPEED" };
+	const crowd = ( scroll: boolean, hp: readonly number[] ) => {
+		const f = fixture( [] );
+		if ( scroll ) Object.assign( f.gameplay, { inventory: [ SCROLL ] } );
+		const mobs = [ 5, 6, 7, 8 ].map( gid =>
+			({ ...f.giant, gid, rank: undefined, level: 60, raw: { refObjId: 100 + gid } }) as unknown as TrackedEntity
+		);
+		f.gameplay.casts = mobs.map( m => ({ caster: m.gid, target: 1 }) );
+		hp.forEach( ( share, i ) => {
+			f.vitals.hp = f.vitals.maxHp * share / 100;
+			f.rt.threatTick( f.h, mobs, f.client.localPosition(), 60, NOW + i * 1000 );
+		} );
+		return f.calls;
+	};
+	assert.deepEqual( crowd( true, [ 77, 52, 25 ] ), [ "stop", "get away from Giant" ] );
+	assert.deepEqual( crowd( false, [ 77, 52, 25 ] ), [] );
+	assert.deepEqual( crowd( true, [ 77, 52, 45 ] ), [], "over a third of its HP it gets clear by itself" );
+});
+
+test("Struck, a getaway reads the instant scroll at once and runs first with a slow one", async () => {
+	const flee = async ( codename: string ) => {
+		const f = fixture( [] ), kinds: string[] = [];
+		Object.assign( f.gameplay, { inventory: [ { slot: 20, quantity: 5, codename } ], target: 0 } );
+		Object.assign( f.client, {
+			command: ( c: Sent ) => kinds.push( c.kind ),
+			travelState: () => ({ revision: kinds.includes( "item-use" ) ? 2 : 1, settled: true }),
+			sleepUntil: async ( p: () => boolean ) => p()
+		} );
+		f.rt.taskAborted = false;
+		void f.rt.getAway();
+		await new Promise( r => setTimeout( r, 50 ) );
+		f.rt.taskAborted = true;
+		return kinds;
+	};
+	assert.ok( (await flee( "ITEM_MALL_RETURN_SCROLL_HIGH_SPEED" )).includes( "item-use" ) );
+	assert.ok( !(await flee( "ITEM_ETC_SCROLL_RETURN_02" )).includes( "item-use" ) );
+});
+
 test("Stunned by a giant in a field not held before, it is left; in one held it is fought on", () => {
 	// Play, 2026-12-04: five seconds of it at full strength, shot on, stunned again and dead.
 	const daze = ( f: ReturnType<typeof fixture> ) => {

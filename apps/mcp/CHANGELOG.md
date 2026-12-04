@@ -14,6 +14,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Đang nghỉ giữa bãi mà bị đánh thì AI đánh trả, máu thấp thì đọc cuộn về thành, rồi nghỉ tiếp; không đứng chịu đòn tới chết.
 - Bảo AI dùng cuộn về thành lúc đang đánh: nó ngừng đòn trước rồi mới đọc, nên cuộn không còn bị từ chối liên tục.
 - Thoát về thành xong là đi săn lại ngay; và không còn đứng chờ vài giây trước mỗi chuyến đi sau khi đã ghé tiệm.
+- Bị cả nhóm đánh dồn, máu tụt nhanh là AI đọc ngay cuộn về thành tức thời, không chờ tới lúc chỉ còn 15% máu.
 - Ở bãi lạ, bị khổng lồ làm choáng là AI rút; vừa tháo chạy thì 5 phút yên ổn mới tìm bãi quái mạnh hơn.
 - AI tránh phiến đá bước lên là bị nhốt, bãi nằm sau vách núi; bị tường chặn thì bước sang đúng chỗ thoát.
 - Đứng trên cầu hay cổng, AI tính đường từ đúng chỗ đang đứng, không còn chạy vòng ra xa để tới tiệm ngay gần.
@@ -21,8 +22,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Thú chết được gọi lại sớm hơn nhiều: gọi hụt thì AI thử lại sau vài giây tới vài chục giây, không đợi 4 phút.
 - Mỗi thành AI xem tiệm giáp của thành đó; trước đây xem ở Đôn Hoàng rồi thì bỏ qua đồ cấp cao hơn ở Hoà Điền.
 - Giữ 30 viên luyện khí mỗi loại tính cả trong kho, phần dư đem bán, nên kho không còn đầy làm dở lượt quay Magic POP.
-- Bãi nhiệm vụ ít quái thì AI sang ổ khác của chính loài quái đó, không chạy về bãi cũ rồi lại quay đi.
-- Nhiều AI cùng chơi thì giữ chỗ bãi ngay khi bắt đầu đi, nên ít dồn vào một bãi.
+- Bãi nhiệm vụ ít quái thì AI sang ổ khác của chính loài đó; nhiều AI cùng chơi thì giữ chỗ bãi ngay khi bắt đầu đi.
 
 ## 0.7.10 - 2026-12-04
 

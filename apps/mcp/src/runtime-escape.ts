@@ -21,6 +21,7 @@ import { fightsGiants, sturdy } from "./builds";
 import { savedBuild } from "./growth";
 import type { Runtime } from "./runtime";
 import { wornGearCasts } from "./runtime-control";
+import { holdsInstantReturn } from "./actions";
 import { noteKillers, RETREATS_MOST, stillKills, tooManyRetreats } from "./field-danger";
 import { type HuntState, type Kite, SNOW_SHIELD, workingPlan } from "./runtime-shared";
 import type { TroubleSpot } from "./store";
@@ -37,6 +38,12 @@ const KITE_SETTLE_MS = 3000;
 // with neither ready only the return to town is left.
 const DASH_FIRST_PCT = 25;
 const LAST_RESORT_PCT = 15;
+// With the instant return scroll the last resort comes sooner, HP falling fast:
+// under CROWD_LOST_PCT with a crowd striking, SINGLE_LOST_PCT with one. Four stone
+// soldiers took a level-90 bow from 77% to 25% in two seconds, and it died six
+// seconds later, two potions and a freeze on, the scroll unread (play, 2026-12-04).
+const CROWD_LOST_PCT = 35;
+const SINGLE_LOST_PCT = 20;
 // A monster fought this many rounds with no ground gained on it is left.
 const KITE_ROUNDS = 3;
 // A blow counts this long: between two casts of its own a monster is in no
@@ -936,7 +943,10 @@ export function kiteTick(
 	// Chased or not: one held HP at 12 to 30 percent for 77 s, resting and
 	// kiting by turns, to the death.
 	const failing = kiteFailing( this, pct, now );
-	if ( cornered || failing || stuckWithIt && pct < STAND_HP_PCT ) {
+	const lost = chased && pct < (striking.size >= SWARM_CROWD ? CROWD_LOST_PCT : SINGLE_LOST_PCT) &&
+		fallingFast( this, now ) && holdsInstantReturn( this.client );
+	if ( lost ) noteKillers( this, here.point, all.filter( e => striking.has( e.gid ) ) );
+	if ( lost || cornered || failing || stuckWithIt && pct < STAND_HP_PCT ) {
 		fleeToTown( this, h, foe );
 		return true;
 	}

@@ -586,6 +586,16 @@ export function walkOrigin( c: HeadlessClient, home: WorldPoint | undefined ): W
 	return here && distance( here, home ) > HOME_NEAR ? here : home;
 }
 
+// The instant return in the bag or left of the premium package's: read in one
+// second (itemdata Param1), and no blow stops it, only death (server returnscroll.go).
+export function holdsInstantReturn( c: HeadlessClient ): boolean {
+	const g = c.gameplay;
+	return (g?.inventory ?? []).some( i =>
+		i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && i.codename === INSTANT_RETURN
+	) ||
+		(g?.countJobs ?? []).some( j => j.uses > 0 && codenameForRef( j.itemRefObjId ) === INSTANT_RETURN );
+}
+
 /*
 ================
 recallToTown

@@ -8,7 +8,7 @@ runtime-escape.ts's.
 
 ===========================================================================
 */
-import { nearestPlace, recallToTown } from "./actions";
+import { holdsInstantReturn, nearestPlace, recallToTown } from "./actions";
 import { walkTo } from "./nav";
 import type { Runtime } from "./runtime";
 import { struckLately } from "./runtime-escape";
@@ -34,7 +34,8 @@ export async function getAway( this: Runtime ): Promise<string> {
 	const struckNow = () => this.attackers().size > 0 || struckLately( this, Date.now() ).size > 0;
 	for ( let run = 0; run < ESCAPE_RUNS && !this.taskAborted && !this.client.isDead(); run++ ) {
 		// Struck at the start: run first, the scroll after (RUN_FIRST_MS).
-		const struck = run === 0 && struckNow();
+		// The instant one is read at once: no blow stops it.
+		const struck = run === 0 && struckNow() && !holdsInstantReturn( this.client );
 		if ( !struck && await recallToTown( this.client ) ) return "read a return scroll to town";
 		const town = nearestPlace( this.client, "Herbalist" );
 		if ( !town ) return "no town known to run to";
