@@ -41,6 +41,7 @@ import { autoQuests, questHunt, questMayMove } from "./quest-duty";
 import { walkTo } from "./nav";
 import { knownBetter, recordSpot, SPOT_MONSTERS_BELOW, spotRate, spotsFor, spotText } from "./spots";
 import { calmAt } from "./field-danger";
+import { restAgain } from "./runtime-rest";
 import { deadlySpecies, noteTrouble, seatHunt, shunnedOnTheWay } from "./runtime-escape";
 import { TICK_MS, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
 import type { HuntPlan } from "./runtime";
@@ -720,7 +721,7 @@ export function patrolTick( this: Runtime, h: HuntState, here: WorldPoint, heigh
 			}
 			return;
 		}
-		this.startHunt( h.returnTo );
+		if ( !restAgain( this, h ) ) this.startHunt( h.returnTo );
 		return;
 	}
 	if ( !h.patrolling ) {

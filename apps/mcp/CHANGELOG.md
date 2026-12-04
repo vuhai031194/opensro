@@ -16,6 +16,8 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Thú chết được gọi lại sớm hơn nhiều: gọi hụt thì AI thử lại sau vài giây tới vài chục giây, không đợi 4 phút.
 - Bị tường chặn giữa đường, AI bước sang đúng chỗ thoát rồi đi tiếp, không bấm đi bấm lại vào tường.
 - Vừa phải tháo chạy khỏi một bãi thì AI chưa tìm bãi quái mạnh hơn; yên ổn 5 phút rồi mới tính.
+- Đang nghỉ giữa bãi mà bị đánh thì AI đánh trả, máu thấp thì đọc cuộn về thành, rồi nghỉ tiếp; không đứng chịu đòn tới chết.
+- Bảo AI dùng cuộn về thành lúc đang đánh: nó ngừng đòn trước rồi mới đọc, nên cuộn không còn bị từ chối liên tục.
 
 ## 0.7.10 - 2026-12-04
 

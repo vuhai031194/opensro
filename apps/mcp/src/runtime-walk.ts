@@ -959,23 +959,24 @@ export function startDefence( this: Runtime, plan: HuntPlan ) {
 	if ( !here || this.client.isDead() ) return;
 	if ( packOnTheWay( this, plan, here ) || tooHurtToFight( this, plan, here ) ) return;
 	this.client.note( "hunt", "Attacked on the way: fighting back, then walking on" );
-	this.startHunt(
-		{
-			...plan,
-			center: here,
-			radius: DEFEND_RADIUS,
-			targets: [],
-			avoid: [],
-			maxLevelAbove: DEFEND_LEVELS,
-			// A plan saved before ranks existed has none.
-			ranks: [
-				...new Set( [ ...(plan.ranks ?? []), "champion", "giant", "elite", "strong elite", "party giant" ] )
-			],
-			avoidContested: false,
-			stopAtLevel: undefined,
-			maxMinutes: undefined
-		},
-		false,
-		plan
-	);
+	this.startHunt( defenceHunt( plan, here ), false, plan );
+}
+
+// The hunt for a moment of whatever is around here.
+export function defenceHunt( plan: HuntPlan, here: WorldPoint ): HuntPlan {
+	return {
+		...plan,
+		center: here,
+		radius: DEFEND_RADIUS,
+		targets: [],
+		avoid: [],
+		maxLevelAbove: DEFEND_LEVELS,
+		// A plan saved before ranks existed has none.
+		ranks: [
+			...new Set( [ ...(plan.ranks ?? []), "champion", "giant", "elite", "strong elite", "party giant" ] )
+		],
+		avoidContested: false,
+		stopAtLevel: undefined,
+		maxMinutes: undefined
+	};
 }

@@ -396,7 +396,7 @@ export class Runtime {
 	readonly ledger = new RefusalLedger();
 	readonly benchTold = new Set<string>();
 	readonly leftTold = new Set<number>();
-	lastItemUse: { readonly codename: string; readonly at: number; } | null = null;
+	lastItemUse: { readonly codename: string; readonly at: number; readonly slot: number; } | null = null;
 	lastCastAt = 0;
 	ammoShortAt = 0;
 	repairAskedAt = 0;
@@ -766,7 +766,7 @@ export class Runtime {
 		if ( this.task ) return `${this.task.name} (${((Date.now() - this.task.startedAt) / 1000).toFixed( 0 )} s)`;
 		const h = this.hunt;
 		if ( !h ) return idleSummary( this );
-		if ( h.returnTo ) return "fighting back on the way to the hunting area";
+		if ( h.returnTo ) return "fighting back what struck it";
 		const minutes = (Date.now() - h.startedAt) / 60000;
 		const target = h.target ? this.client.entities.get( h.target ) : undefined;
 		const doing = h.target ?

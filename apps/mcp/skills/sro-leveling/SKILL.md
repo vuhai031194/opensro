@@ -70,7 +70,7 @@ benchmark: tools/live/grind.mjs
 - While the runtime walks ("walk to the hunting area", "walk back to the hunting area"), only `sro_wait`:
   a walk from town takes up to 4 minutes. Never stop it to walk by hand with `sro_move` unless a `stuck`
   event or a task-failed says so (playtest: a cancelled walk was redone by hand to a wrong point).
-- A fight on the way to the area ("fighting back on the way to the hunting area") is not the hunt: the
+- A fight on the way to the area ("fighting back what struck it") is not the hunt: the
   walk goes on by itself once the attackers are dead.
 - Watch with `sro_wait` 45 s. On `level-up`: `sro_build action=apply`, then `sro_guide topic=hunt`; when
   its first area is not this one, move there now (below level 10 a level takes minutes, and an area two

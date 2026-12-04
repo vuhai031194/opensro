@@ -131,7 +131,7 @@ test("A return scroll is read only when the bag holds one, never the Thief Den s
 	const started = Date.now();
 	assert.equal( await recallToTown( client as unknown as HeadlessClient ), false );
 	assert.ok( Date.now() - started < 2000, "a refusal does not hold the walk" );
-	assert.equal( commands.filter( c => c.kind === "item-use" ).length, 2 );
+	assert.equal( commands.filter( c => c.kind === "item-use" ).length, 3 );
 	// Dead: nothing is read.
 	commands.length = 0;
 	state.dead = true;

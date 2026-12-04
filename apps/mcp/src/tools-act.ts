@@ -16,13 +16,14 @@ import {
 	skillTrainingReason
 } from "@/engine/foundation/gameplay/skill-catalog";
 import { BAG_FIRST_SLOT, isReturnScroll } from "./actions";
-import { noteRecall, REVERSE_SCROLL, reverseChoiceFor } from "./reverse";
+import { REVERSE_SCROLL, reverseChoiceFor } from "./reverse";
 import { chatChannelName, type HeadlessClient } from "./client";
 import { fail, guard, ok, requireAlive, requireWorld, statusText, type Ctx } from "./context";
 import { distance } from "./geo";
 import { masteryCap } from "./guide";
 import { RIDING } from "./mount";
 import { savedBuild } from "./growth";
+import { readReturn } from "./runtime-rest";
 import {
 	itemSearch,
 	masteryCost,
@@ -245,18 +246,17 @@ export function registerActionTools( ctx: Ctx ) {
 			}
 		},
 		guard( ( { slot, name, reverse }: { slot?: number; name?: string; reverse?: "recall" | "death"; } ) => {
-			const { c } = requireWorld( ctx );
+			const { c, rt } = requireWorld( ctx );
 			const items = c.gameplay?.inventory ?? [];
 			const wanted = (name ?? "").trim().toLowerCase();
 			// An empty name matches every item: never use whatever comes first
 			// (playtest, 2026-11-27: an unknown argument used a glove).
 			if ( slot === undefined && !wanted ) return fail( "Say which item: slot=<n> or name=<part of its name>." );
+			const named = items.filter( i => i.slot >= BAG_FIRST_SLOT && itemSearch( i.codename ).includes( wanted ) );
+			// "return" is the way to town; the Reverse Return Scroll is asked for with its point.
 			const item = slot !== undefined ?
 				items.find( i => i.slot === slot ) :
-				items.find( i =>
-					i.slot >= BAG_FIRST_SLOT &&
-					itemSearch( i.codename ).includes( wanted )
-				);
+				named.find( i => (i.codename === REVERSE_SCROLL) === !!reverse ) ?? named[0];
 			if ( !item ) return fail( "No such item in the bag." );
 			// A mount is spent by its summon and gone with its dismount, and the
 			// AI's walks and fights do not ride yet (mount.ts): one was used for
@@ -268,10 +268,6 @@ export function registerActionTools( ctx: Ctx ) {
 					} is a riding mount: the AI cannot ride yet (its walks and fights stay on foot), and the mount is spent once summoned. Keep it in the bag.`
 				);
 			}
-			// A return scroll read by hand moves the recall point as the
-			// runtime's own does: unnoted, a reverse return later went to the
-			// old point, a 29-minute walk off (sro-94, 2026-12-01).
-			const from = c.localPosition()?.point;
 			// The reverse return asks for its point: unanswered, the use goes nowhere
 			// (sro-94, 2026-12-01).
 			if ( item.codename === REVERSE_SCROLL ) {
@@ -281,7 +277,15 @@ export function registerActionTools( ctx: Ctx ) {
 					`Using ${nameForCodename( item.codename )} (slot ${item.slot}) to the last ${reverse} point.`
 				);
 			}
-			if ( from && isReturnScroll( item.codename ) ) noteRecall( c, from );
+			if ( isReturnScroll( item.codename ) ) {
+				if ( c.isDead() ) return fail( "The character is dead: sro_revive." );
+				if ( !readReturn( rt, item.slot ) ) return fail( `Busy with ${rt.task?.name}: sro_hunt_stop first.` );
+				return ok(
+					`Reading ${
+						nameForCodename( item.codename )
+					} (slot ${item.slot}): the fight is ended first. A task-done or task-failed event reports it.`
+				);
+			}
 			c.command( { kind: "item-use", slot: item.slot } );
 			return ok( `Using ${nameForCodename( item.codename )} (slot ${item.slot}).` );
 		} )

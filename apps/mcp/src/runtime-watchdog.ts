@@ -21,7 +21,8 @@ import { fightsGiants } from "./builds";
 import { distance, type WorldPoint } from "./geo";
 import { savedBuild } from "./growth";
 import { paidMore } from "./runtime-farm";
-import { type HuntState, WALK_TASK } from "./runtime-shared";
+import { restDefence } from "./runtime-rest";
+import { type HuntState, WALK_TASK, WALKED_REASON } from "./runtime-shared";
 import { spotText } from "./spots";
 import type { HuntPlan, Runtime } from "./runtime";
 import { loadAtlas } from "./tools-guide";
@@ -61,7 +62,6 @@ const ROAM = 30;
 const EASIER_LEVELS = 2;
 // Stops somebody asked for: the hunt is no longer wanted.
 const REST_REASONS = /^(asked to stop|time limit|reached level|rule )/;
-const WALKED_REASON = /^asked to walk/;
 // Stops that say the area itself threw the character out.
 const DIED_REASON = /^character died|^Died /;
 const AWAY_REASON = /getting stuck|^escaping |^character died|^Died /;
@@ -158,6 +158,7 @@ started again).
 ================
 */
 export function watchdogTick( this: Runtime, now: number ): boolean {
+	if ( restDefence( this, now ) ) return true;
 	const w = this.watch, c = this.client;
 	const pulse = pulseOf( this ), here = c.localPosition()?.point;
 	const roamed = !!here && (!w.at || Math.hypot( here.x - w.at.x, here.y - w.at.y ) > ROAM);
@@ -292,7 +293,7 @@ function waitingForPartner( rt: Runtime, now: number ): boolean {
 }
 
 // The plan sro_hunt_start makes with no arguments, centred at here.
-function autoPlan( rt: Runtime, here: WorldPoint ): HuntPlan {
+export function autoPlan( rt: Runtime, here: WorldPoint ): HuntPlan {
 	return {
 		targets: [],
 		avoid: [],

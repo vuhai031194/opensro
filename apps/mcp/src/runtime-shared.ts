@@ -102,6 +102,8 @@ export const SUPPLY_KEEP_GOLD = 0.25;
 export const SNOW_SHIELD = /^SKILL_CH_COLD_SHIELD_/;
 // The task that walks a hunt to its area (startHunt).
 export const WALK_TASK = "walk to the hunting area";
+// A hunt stopped for a walk the model asked for (context.ts pauseHunt).
+export const WALKED_REASON = /^asked to walk/;
 
 export interface HuntState {
 	readonly plan: HuntPlan;

@@ -34,6 +34,9 @@ function fixture() {
 		gameplay: { progression: { gold: 0, level: 20 }, inventory: [] as { quantity: number; slot: number; }[] },
 		localPosition: () => ({ point: at }),
 		lastEventSeq: () => 0,
+		localGid: () => 1,
+		inWorld: () => true,
+		isDead: () => false,
 		note: () => 0
 	};
 	const rt = new Runtime( {

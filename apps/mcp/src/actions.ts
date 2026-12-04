@@ -97,7 +97,7 @@ const RECALL_WAIT_MS = 45000;
 // a normal attack too (returnCastAdmission): a step ends the attack loop,
 // and the swing still under way ends within this.
 const RECALL_SETTLE_MS = 2000;
-const RECALL_TRIES = 2;
+const RECALL_TRIES = 3;
 // The town last stood in still starts area walks this near (walkOrigin).
 const HOME_NEAR = 2000;
 const DIED_ON_THE_WAY =
@@ -590,7 +590,7 @@ export function walkOrigin( c: HeadlessClient, home: WorldPoint | undefined ): W
 ================
 recallToTown
 
-Read a return scroll from the bag and wait until the character has
+Read a return scroll from the bag (the one in slot first) and wait until the character has
 arrived in town (the travel it starts has settled). False when the bag
 holds none, the character died, or the server refused the scroll: the
 caller walks then. A refusal used to hold the walk for the whole wait
@@ -598,13 +598,14 @@ while a monster went on hitting the character, which died there
 (playtest, 2026-11-27).
 ================
 */
-export async function recallToTown( c: HeadlessClient ): Promise<boolean> {
+export async function recallToTown( c: HeadlessClient, slot?: number ): Promise<boolean> {
 	for ( let attempt = 0; attempt < RECALL_TRIES; attempt++ ) {
 		if ( c.isDead() ) return false;
 		const scrolls = (c.gameplay?.inventory ?? []).filter( i =>
 			i.slot >= BAG_FIRST_SLOT && i.quantity > 0 && !!i.codename && RETURN_SCROLL.test( i.codename )
 		);
-		const scroll = scrolls.find( i => i.codename === INSTANT_RETURN ) ?? scrolls[0];
+		const scroll = scrolls.find( i => i.slot === slot ) ?? scrolls.find( i => i.codename === INSTANT_RETURN ) ??
+			scrolls[0];
 		// None in the bag: the premium package's daily instant return.
 		const premium = !scroll &&
 			(c.gameplay?.countJobs ?? []).some( j =>

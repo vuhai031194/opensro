@@ -579,7 +579,10 @@ the pickup check in tick). True when it was a skill's or an item's.
 */
 export function answerRefusal( this: Runtime, r: Refusal, now: number ): boolean {
 	const use = this.lastItemUse;
-	if ( use && now - use.at <= ITEM_REFUSAL_WINDOW_MS && use.at >= this.lastCastAt ) {
+	// One used since by an errand or the model is not the runtime's: a refused
+	// return scroll put an HP pill on the bench (play, 2026-12-04).
+	const last = this.client.usedSlot === undefined || this.client.usedSlot === use?.slot;
+	if ( use && last && now - use.at <= ITEM_REFUSAL_WINDOW_MS && use.at >= this.lastCastAt ) {
 		if ( r.family === "inventory" || r.code === OVERLAP_REFUSAL ) {
 			this.itemRefused( use.codename, r, now );
 			return true;
@@ -676,7 +679,7 @@ export function useItem( this: Runtime, slot: number, benchable = true, lane?: "
 	}
 	this.client.command( { kind: "item-use", slot } );
 	noteDrink( this.client, codename, lane );
-	if ( codename ) this.lastItemUse = { codename, at: Date.now() };
+	if ( codename ) this.lastItemUse = { codename, at: Date.now(), slot };
 	return true;
 }
 

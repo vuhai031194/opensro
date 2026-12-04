@@ -9,7 +9,7 @@ runtime's state stays in one place.
 
 ===========================================================================
 */
-import { freeBagSlots, itemCount, potionCount, BAG_FIRST_SLOT } from "./actions";
+import { freeBagSlots, isReturnScroll, itemCount, potionCount, BAG_FIRST_SLOT } from "./actions";
 import { BERSERK_FULL } from "./client";
 import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { walkTo } from "./nav";
@@ -18,6 +18,7 @@ import { RULE_COOLDOWN_S, ruleMatches, type Rule, type RuleView } from "./rules"
 import { noteKillers } from "./field-danger";
 import { deathsAround, diedNear, noteTrouble, sharedTrouble, struckLately } from "./runtime-escape";
 import { heldField } from "./runtime-farm";
+import { diedResting, readReturn } from "./runtime-rest";
 import { TRIP_TIMEOUT_MS, describeGoal, formatDuration } from "./runtime-shared";
 import { crossToward } from "./travel";
 import type { HuntPlan } from "./runtime";
@@ -126,6 +127,10 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	keepDeath( this );
 	this.deathTimes = [ ...this.deathTimes.filter( t => now - t < DEATH_WINDOW_MS ), now ];
 	if ( this.rules.some( r => r.enabled !== false && r.do.action === "revive" ) ) return;
+	if ( diedResting( this ) ) {
+		this.recovery = { plan: null, diedAt: now, askedAt: 0 };
+		return;
+	}
 	const area = `(${plan.center.x.toFixed( 0 )}, ${plan.center.y.toFixed( 0 )})`;
 	const pinned = !!plan.stay || !!plan.targets?.length;
 	// Fallen on the way, not in the area: the way leads through what killed
@@ -347,7 +352,8 @@ export function fire( this: Runtime, rule: Rule ) {
 				i.slot >= BAG_FIRST_SLOT &&
 				itemSearch( i.codename ).includes( wanted )
 			);
-			if ( item ) this.useItem( item.slot );
+			if ( item && isReturnScroll( item.codename ) ) readReturn( this, item.slot );
+			else if ( item ) this.useItem( item.slot );
 			else c.note( "rule", `Rule "${rule.name}": no ${act.name} in the bag` );
 			return;
 		}

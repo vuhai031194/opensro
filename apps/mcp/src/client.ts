@@ -190,6 +190,8 @@ export class HeadlessClient {
 	petFilterKey = "";
 	eventSeq = 0;
 	inputSeq = 0;
+	// The slot of the item used last, whoever used it: a refusal is that one's.
+	usedSlot: number | undefined;
 	// The ways to a goal across water and between towns (the runtime sets it):
 	// walks to NPCs and hunting areas take a ferry or a gate by it.
 	journeys: Journeys | null = null;
@@ -727,6 +729,7 @@ export class HeadlessClient {
 		const held = this.session?.phase === "entering-world" && this.entryHold.holds();
 		if ( !held && !this.inWorld() ) throw new Error( "Not in the world. Call sro_connect first." );
 		const inputSeq = ++this.inputSeq;
+		if ( command.kind === "item-use" ) this.usedSlot = command.slot;
 		const send = () =>
 			this.pacer.run( () => {
 				if ( this.inWorld() ) this.sessionCommand( { kind: "gameplay", command, inputSeq } );
