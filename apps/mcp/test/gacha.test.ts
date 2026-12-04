@@ -7,7 +7,7 @@ gacha.test.ts - which pieces a Magic POP order asks for
 */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { missingPieces, wantedPieces, stepClock, goldNote, drawsFemale } from "../src/gacha";
+import { cardsToBuy, missingPieces, wantedPieces, stepClock, goldNote, drawsFemale } from "../src/gacha";
 
 const BOW = { key: "custom", masteries: [ 259, 275, 273 ], stats: "int" as const };
 
@@ -78,4 +78,12 @@ test("the character's own body decides which armour is drawn, never a drop", () 
 	assert.equal( drawsFemale( "W", "CHAR_CH_MAN_ADVENTURER", [] ), true );
 	assert.equal( drawsFemale( undefined, "CHAR_CH_MAN_ADVENTURER", [ "ITEM_CH_M_CLOTHES_01_HA_C" ] ), false );
 	assert.equal( drawsFemale( undefined, "", [ "ITEM_CH_W_CLOTHES_01_HA_C" ] ), true );
+});
+
+test("more cards are bought at once the longer a draw goes on, within the bag and the budget", () => {
+	assert.equal( cardsToBuy( 0, 30, 400 ), 5, "a lucky first draw leaves at most four over" );
+	assert.equal( cardsToBuy( 30, 30, 400 ), 10 );
+	assert.equal( cardsToBuy( 300, 30, 400 ), 15 );
+	assert.equal( cardsToBuy( 300, 7, 400 ), 7 );
+	assert.equal( cardsToBuy( 300, 30, 3 ), 3 );
 });

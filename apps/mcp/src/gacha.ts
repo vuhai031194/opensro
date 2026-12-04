@@ -14,17 +14,30 @@ machine, page its prize list to the piece, roll one Magic POP card, and
 hand the coupons to the Magic POP Guide.
 
 Cards and coupons take one bag slot each, so the cards are bought a few at
-a time and the coupons exchanged when the bag fills.
+a time, more the longer the draw goes on, and the coupons exchanged when the
+bag fills. A roll takes some 4.6 s whatever is done; 381 cards for a degree 8
+bow took 7.7 s each, the rest spent opening the machine again after every five
+cards, selling across the town and storing after each sale (play, 2026-12-03).
 
 ===========================================================================
 */
-import { BAG_FIRST_SLOT, closeNpc, freeBagSlots, goToNpc, inTown, openShop, recallToTown } from "./actions";
+import {
+	BAG_FIRST_SLOT,
+	closeNpc,
+	freeBagSlots,
+	goToNpc,
+	inTown,
+	nearestPlace,
+	openShop,
+	recallToTown
+} from "./actions";
 import type { SavedBuild } from "./builds";
 import type { HeadlessClient } from "./client";
 import { buyMallItem } from "./mall";
+import { distance } from "./geo";
 import type { NavQuery } from "./nav";
 import { codenameForRef } from "./names";
-import { bodySex, sellJunk, storeAway, wearUpgrades } from "./outfit";
+import { bodySex, junkNow, sellJunk, storeAway, storeNow, wearUpgrades } from "./outfit";
 import { openStorage } from "./storage";
 import { tally } from "./tally";
 
@@ -50,8 +63,12 @@ const WEAPONS: Readonly<Record<number, readonly string[]>> = {
 };
 const WITH_SHIELD: ReadonlySet<string> = new Set( [ "SWORD", "BLADE" ] );
 const WORN_WEAPON = /^ITEM_CH_(SWORD|BLADE|SPEAR|TBLADE|BOW)_/;
-// Cards bought at once, and the bag slots left for what the guide hands out.
+// Cards bought at once: at least CARD_BATCH, then a share of those rolled so
+// far, so that a win leaves few over. And the bag slots left for what the guide
+// hands out.
 const CARD_BATCH = 5;
+const CARD_BATCH_MOST = 15;
+const CARD_BATCH_SHARE = 3;
 const SPARE_SLOTS = 3;
 // The errand ends with at least this many slots free, so the hunt that
 // follows does not go straight back to town with the prizes.
@@ -64,7 +81,9 @@ const ITEM_WAIT_MS = 6000;
 const WALK_MS = 240000;
 // Rolls or exchanges in a row that went wrong before the errand gives up.
 const FAILS_ALLOWED = 4;
-const SHOP = "Blacksmith";
+// Shops to sell at, the nearest of them: the accessory shop is a few steps from
+// Jangan's machine.
+const SHOPS = [ "Blacksmith", "Herbalist", "Accessory Trader", "Protector Trader" ] as const;
 
 export type GachaPieces = "set" | "weapon";
 
@@ -272,10 +291,33 @@ export async function exchangeCoupons(
 
 /*
 ================
+cardsToBuy
+
+How many cards the next purchase takes.
+================
+*/
+export function cardsToBuy( rolled: number, room: number, left: number ): number {
+	const batch = Math.min( CARD_BATCH_MOST, Math.max( CARD_BATCH, Math.floor( rolled / CARD_BATCH_SHARE ) ) );
+	return Math.min( batch, room, left );
+}
+
+// The shop nearest the character by the world's directory.
+function nearestShop( c: HeadlessClient ): string {
+	const here = c.localPosition()?.point;
+	const far = ( name: string ) => {
+		const place = nearestPlace( c, name );
+		return here && place ? distance( here, place.at ) : Infinity;
+	};
+	return [ ...SHOPS ].sort( ( a, b ) => far( a ) - far( b ) )[0]!;
+}
+
+/*
+================
 makeRoom
 
-Sell the junk and store what is kept, when exchanging the coupons alone did
-not free the slots a batch of cards needs.
+Sell the junk when exchanging the coupons alone did not free the slots a
+batch of cards needs, and store what is kept when the sale does not free need
+slots either.
 ================
 */
 async function makeRoom(
@@ -283,12 +325,16 @@ async function makeRoom(
 	nav: NavQuery | null,
 	build: SavedBuild | undefined,
 	abort: () => boolean,
-	remember: () => void
+	remember: () => void,
+	need: number
 ) {
-	await goToNpc( c, nav, { name: SHOP }, WALK_MS, abort );
-	await openShop( c );
-	await sellJunk( c, build, false );
-	closeNpc( c );
+	if ( junkNow( c, build, false ).length ) {
+		await goToNpc( c, nav, { name: nearestShop( c ) }, WALK_MS, abort );
+		await openShop( c );
+		await sellJunk( c, build, false );
+		closeNpc( c );
+	}
+	if ( (freeBagSlots( c ) ?? 0) >= need || !storeNow( c, build ).length ) return;
 	await openStorage( c, nav, abort );
 	try {
 		await storeAway( c, build, abort );
@@ -454,7 +500,10 @@ export async function gachaTrip( deps: GachaDeps, order: GachaOrder ): Promise<s
 				await trade();
 				room = await roomForCards( c );
 				if ( room < CARD_BATCH ) {
-					await clock.time( "clearing the bag", () => makeRoom( c, nav, build, abort, deps.remember ) );
+					await clock.time(
+						"clearing the bag",
+						() => makeRoom( c, nav, build, abort, deps.remember, CARD_BATCH_MOST + SPARE_SLOTS )
+					);
 					room = await roomForCards( c );
 				}
 				if ( room < 1 ) {
@@ -463,7 +512,7 @@ export async function gachaTrip( deps: GachaDeps, order: GachaOrder ): Promise<s
 				}
 			} else {
 				try {
-					const count = Math.min( CARD_BATCH, room, order.maxCards - rolled );
+					const count = cardsToBuy( rolled, room, order.maxCards - rolled );
 					await clock.time( "buying cards", () => buyMallItem( c, [ CARD ], count ) );
 				} catch ( error ) {
 					stop = error instanceof Error ? error.message : String( error );
@@ -512,9 +561,10 @@ export async function gachaTrip( deps: GachaDeps, order: GachaOrder ): Promise<s
 	// A level-1 archer finished its draw with 3 slots free and the hunt spent
 	// two minutes on a full bag's trip at once (playtest, 2026-11-29).
 	if ( !abort() && (freeBagSlots( c ) ?? SLOTS_LEFT_AT_END) < SLOTS_LEFT_AT_END ) {
-		await clock.time( "clearing the bag", () => makeRoom( c, nav, build, abort, deps.remember ) ).catch( error => {
-			stop ||= `the bag was not cleared: ${error instanceof Error ? error.message : String( error )}`;
-		} );
+		await clock.time( "clearing the bag", () => makeRoom( c, nav, build, abort, deps.remember, SLOTS_LEFT_AT_END ) )
+			.catch( error => {
+				stop ||= `the bag was not cleared: ${error instanceof Error ? error.message : String( error )}`;
+			} );
 	}
 	return [
 		`Degree ${order.degree} ${order.pieces}: rolled ${rolled} cards, got ${won.join( ", " ) || "nothing"}`,
