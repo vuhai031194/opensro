@@ -18,7 +18,7 @@ import { BERSERK_FULL, type TrackedEntity } from "./client";
 import { distance, type WorldPoint } from "./geo";
 import { deadlySpecies } from "./runtime-escape";
 import { dismountSoon } from "./mount";
-import { careForAttackPet, holdForPet, orderAttackPet, petFights } from "./attack-pet";
+import { holdForPet, orderAttackPet, petFights } from "./attack-pet";
 import { ATTACK_BAND, MODE_EQUIPMENT, ownPets, pickupOn, petLoots } from "./pets";
 import { lineTo, walkTo } from "./nav";
 import { nameForCodename, nameForSkill } from "./names";
@@ -153,7 +153,6 @@ export function huntTick( this: Runtime, h: HuntState ) {
 	this.syncQuickslots( h.plan );
 	if ( !h.target ) this.petTick();
 	orderAttackPet( this, h, now );
-	careForAttackPet( this, now );
 	if ( h.plan.stopAtLevel && level && level >= h.plan.stopAtLevel ) {
 		return this.stopHunt( `reached level ${level}` );
 	}

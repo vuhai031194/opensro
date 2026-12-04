@@ -16,6 +16,7 @@ each on its own server reuse lane:
 ===========================================================================
 */
 import { BAG_FIRST_SLOT } from "./actions";
+import { careForAttackPet } from "./attack-pet";
 import { type CureItem, cureItem, nameForCodename } from "./names";
 import type { Runtime } from "./runtime";
 
@@ -164,10 +165,11 @@ export function pillTrip( rt: Runtime, fighting: boolean, now: number ): boolean
 cureTick
 
 Drink a fitting cure for the effects on the character, one per lane and
-gap. True when one was drunk.
+gap, and see to the attack pet's own. True when one was drunk.
 ================
 */
 export function cureTick( this: Runtime, now: number ): boolean {
+	careForAttackPet( this, now );
 	const records = this.client.gameplay?.abnormalRecords ?? [];
 	if ( !records.length ) return false;
 	const simNow = this.client.simTimeMs;

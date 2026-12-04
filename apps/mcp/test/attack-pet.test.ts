@@ -65,6 +65,26 @@ test("It is fed under 40% and only then, from the bag", () => {
 	assert.deepEqual( hungry.commands, [ { kind: "item-use", slot: 30, companionGid: 50 } ] );
 });
 
+test("A poisoned pet gets its own pill, the stronger, and not one with every bite", () => {
+	// Play, 2026-12-04: 264 HP every two seconds on a ride of 1,100 units, 13,208 HP down to 1.
+	const { runtime, commands, g } = withPet( PET, [
+		bag( 30, "ITEM_COS_P_CURE_ALL_01", 5 ),
+		bag( 31, "ITEM_COS_P_CURE_ALL_02", 5 ),
+		bag( 32, "ITEM_ETC_CURE_ALL_03", 5 )
+	] );
+	careForAttackPet( runtime, 10000 );
+	assert.deepEqual( commands, [], "nothing on it" );
+	g.vitals = [ { gid: 50, abnormal: 1 << 4 } ];
+	careForAttackPet( runtime, 13000 );
+	careForAttackPet( runtime, 16000 );
+	assert.deepEqual( commands, [ { kind: "item-use", slot: 31, companionGid: 50 } ] );
+	careForAttackPet( runtime, 19000 );
+	assert.equal( commands.length, 2, "still poisoned" );
+	g.vitals = [ { gid: 50, abnormal: 1 << 14 } ];
+	careForAttackPet( runtime, 30000 );
+	assert.equal( commands.length, 2, "an effect its pills do not end" );
+});
+
 test("The pet's recovery kits are no potions of the character", () => {
 	const { client } = withPet( PET, [ bag( 30, "ITEM_ETC_COS_HP_POTION_02", 20 ) ] );
 	assert.equal( potionCount( client as never, "hp" ), 0 );
@@ -108,10 +128,16 @@ test("The stable is visited for a Grass of Life and for food, as far as a third 
 	assert.deepEqual( stableNeeds( dead.client as never ), [
 		{ name: "item_cos_p_revival", quantity: 1 },
 		{ name: "item_cos_p_hgp_potion_01", quantity: 4 },
-		{ name: "item_etc_cos_hp_potion_02", quantity: 2 }
+		{ name: "item_cos_p_cure_all_02", quantity: 12 }
 	] );
 	const stocked = withPet( PET, [ flute( 2 ), bag( 31, "ITEM_COS_P_REVIVAL" ) ] );
 	assert.deepEqual( stableNeeds( stocked.client as never ), [] );
+	// Poisoned lately with no pill left: for those too.
+	assert.deepEqual( stableNeeds( stocked.client as never, 0, true ).map( n => n.name ), [
+		"item_cos_p_revival",
+		"item_cos_p_hgp_potion_01",
+		"item_cos_p_cure_all_02"
+	] );
 	// Dying often, with the gold for it: up to ten, from half of that down.
 	const grass = { ...bag( 31, "ITEM_COS_P_REVIVAL" ), quantity: 4 };
 	const often = withPet( PET, [ flute( 2 ), grass, bag( 32, "ITEM_COS_P_HGP_POTION_01", 4 ) ] );

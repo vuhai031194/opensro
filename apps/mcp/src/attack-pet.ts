@@ -19,6 +19,9 @@ What the server does, and so what is done here:
     fights at half strength under 30% and starves at 0. Food is 10% each,
     sold by the Stable-Keeper, as are its HP potions and the Grass of Life
     that brings a dead one back.
+  - A poison on it ticks on after the fight, down to 1 HP and never further: a
+    fox of 13,208 HP came to the next field with 1 and died of the first hit
+    (play, 2026-12-04). It has its own pills, its owner's do nothing for it.
   - A monster it fights is not the character's attacker: a walk is not
     stopped for it (runtime-combat.ts attackers), and a wounded one of its
     own is no other player's (pickTarget).
@@ -49,6 +52,13 @@ const KINDS = [
 const FOOD = /^ITEM_COS_P_HGP_POTION/;
 const REVIVAL = /^ITEM_COS_P_REVIVAL/;
 const PET_HP = /^ITEM_ETC_COS_HP_POTION/;
+const PET_CURE = /^ITEM_COS_P_CURE_ALL_/;
+// The effects its pills end, by abnormal bit: freeze, frostbite, burn, shock,
+// poison and zombie (server abnormal/roll.go).
+const CURABLE = 0x3f;
+// A pill takes about a minute off a poison; a monster that puts it back on each
+// time is not given one with every bite.
+const CURE_GAP_MS = 6000;
 const STABLE = "Stable-Keeper";
 // Silk left for what levels the character faster.
 const MIN_SILK = 1000;
@@ -77,7 +87,7 @@ const HUNGRY = 4000;
 const CARE_HP_PCT = 50;
 const CARE_GAP_MS = 2500;
 // What a visit to the stable brings the stock up to, and the share of the gold it may take.
-const KEEP = { revival: 2, food: 4, hp: 20 } as const;
+const KEEP = { revival: 2, food: 4, cure: 50, hp: 20 } as const;
 // With this much gold more Grass of Life: on a hard field the pet lay dead ten
 // minutes, the next errand far off (play, 2026-12-03).
 const RICH = 1000000;
@@ -89,13 +99,16 @@ const REVIVAL_OFTEN = 10;
 const DIES_OFTEN = 3;
 const DEATHS_MS = 60 * 60000;
 const GOLD_SHARE = 0.3;
-const PRICES = { revival: 25000, food: 1000, hp: 400 } as const;
+const PRICES = { revival: 25000, food: 1000, cure: 81, hp: 400 } as const;
 
 interface PetState {
 	busy: boolean;
 	summonAt: number;
 	buyAt: number;
 	careAt: number;
+	// When a pill was last given, and when an effect was last seen on it.
+	cureAt: number;
+	illAt: number;
 	order: { target: number; at: number; times: number; };
 	// The slot of the summon item whose pet is out, to tell its death; -1 with none.
 	outSlot: number;
@@ -116,6 +129,8 @@ function stateOf( rt: Runtime ): PetState {
 			summonAt: 0,
 			buyAt: 0,
 			careAt: 0,
+			cureAt: 0,
+			illAt: 0,
 			order: { target: 0, at: 0, times: 0 },
 			outSlot: -1,
 			deaths: [],
@@ -325,7 +340,8 @@ export function orderAttackPet( rt: Runtime, h: HuntState, now: number ) {
 ================
 careForAttackPet
 
-Food when it is hungry and an HP potion when it is hurt, from the bag. Its
+A pill against an effect on it, food when it is hungry and an HP potion when it
+is hurt, from the bag; on an errand's way too. Its
 death is told: the pet was gone for minutes and no one knew (play, 2026-12-03).
 ================
 */
@@ -352,11 +368,18 @@ export function careForAttackPet( rt: Runtime, now: number ) {
 	}
 	if ( !pet || now - s.careAt < CARE_GAP_MS || c.gameplay?.inventoryPending ) return;
 	const most = petMaxHp( pet.refObjId );
-	const item = pet.satiety !== undefined && pet.satiety < HUNGRY ?
+	const ill = ((c.gameplay?.vitals?.find( v => v.gid === pet.gid )?.abnormal ?? 0) & CURABLE) !== 0;
+	if ( ill ) s.illAt = now;
+	// The strongest pill first: none is wasted at 81 gold.
+	const pill = ill && now - s.cureAt >= CURE_GAP_MS ?
+		held( c, PET_CURE ).sort( ( a, b ) => b.codename!.localeCompare( a.codename! ) )[0] :
+		undefined;
+	if ( pill ) s.cureAt = now;
+	const item = pill ?? (pet.satiety !== undefined && pet.satiety < HUNGRY ?
 		held( c, FOOD )[0] :
 		most && pet.hp * 100 < most * CARE_HP_PCT ?
 		held( c, PET_HP )[0] :
-		undefined;
+		undefined);
 	if ( !item ) return;
 	s.careAt = now;
 	c.command( { kind: "item-use", slot: item.slot, companionGid: pet.gid } );
@@ -385,24 +408,30 @@ stableNeeds
 
 What a visit to the Stable-Keeper would buy now: nothing while the pet lives,
 eats and the bag holds a Grass of Life (half the stock of them, for one that
-died deaths >= DIES_OFTEN times lately), else everything up to KEEP the gold
-share pays.
+died deaths >= DIES_OFTEN times lately) and a pill for one lately ill, else
+everything up to KEEP the gold share pays.
 ================
 */
-export function stableNeeds( c: HeadlessClient, deaths = 0 ): { name: string; quantity: number; }[] {
+export function stableNeeds( c: HeadlessClient, deaths = 0, ill = false ): { name: string; quantity: number; }[] {
 	const summoners = attackSummoners( c ), pet = attackPet( c );
 	if ( !summoners.length ) return [];
-	const has = { revival: count( c, REVIVAL ), food: count( c, FOOD ), hp: count( c, PET_HP ) };
+	const has = {
+		revival: count( c, REVIVAL ),
+		food: count( c, FOOD ),
+		cure: count( c, PET_CURE ),
+		hp: count( c, PET_HP )
+	};
 	const hungry = (pet?.satiety ?? HUNGRY) < HUNGRY && !has.food;
 	const gold = Number( c.gameplay?.progression?.gold ?? 0 ), often = gold >= RICH && deaths >= DIES_OFTEN;
 	const keep = { ...KEEP, ...(gold >= RICH ? { revival: often ? REVIVAL_OFTEN : REVIVAL_RICH } : {}) };
-	if ( has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry ) return [];
+	if ( has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry && !(ill && !has.cure) ) return [];
 	let purse = gold * GOLD_SHARE;
 	const needs: { name: string; quantity: number; }[] = [];
 	for (
 		const [what, name] of [
 			[ "revival", "item_cos_p_revival" ],
 			[ "food", "item_cos_p_hgp_potion_01" ],
+			[ "cure", "item_cos_p_cure_all_02" ],
 			[ "hp", "item_etc_cos_hp_potion_02" ]
 		] as const
 	) {
@@ -423,8 +452,8 @@ the errand: a refusal is a note.
 ================
 */
 export async function stableVisit( rt: Runtime, timeoutMs: number ): Promise<string[]> {
-	const now = Date.now(), deaths = stateOf( rt ).deaths.filter( t => now - t < DEATHS_MS ).length;
-	const c = rt.client, needs = stableNeeds( c, deaths ), notes: string[] = [];
+	const now = Date.now(), s = stateOf( rt ), deaths = s.deaths.filter( t => now - t < DEATHS_MS ).length;
+	const c = rt.client, needs = stableNeeds( c, deaths, now - s.illAt < DEATHS_MS ), notes: string[] = [];
 	if ( !needs.length || !petWanted( rt ) ) return notes;
 	try {
 		await goToNpc( c, rt.deps.nav, { name: STABLE }, timeoutMs, () => rt.taskAborted );
