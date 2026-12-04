@@ -37,6 +37,8 @@ test("Out of time, pinned or ordered, it is walked again", () => {
 	const { rt } = walker();
 	noteNoWay( rt, FAR, "stopped at (-1523, 326) (time limit reached while still walking)" );
 	assert.equal( noWayThere( rt, FAR ), false );
+	noteNoWay( rt, FAR, "stopped at (4499, 1903): no route (sealed)" );
+	assert.equal( noWayThere( rt, FAR ), false, "shut in on the way: the field is not at fault" );
 	noteNoWay( rt, FAR, WHY );
 	assert.equal( noWayThere( rt, { ...FAR, stay: true } ), false );
 	forgetNoWay( rt );

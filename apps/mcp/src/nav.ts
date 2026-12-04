@@ -162,6 +162,8 @@ export interface NavAnswer {
 	// clip: whether a straight click from `from` reaches `to`, and where it stops.
 	readonly clear?: boolean;
 	readonly rest?: NavPose;
+	// steps: the click, walked as the server does, ends shut in (patrol-step.ts).
+	readonly trap?: boolean;
 	// clip with an owner, and owner: the surface the click stops on, or the
 	// one at the point (surface.ts keeps it; opaque here).
 	readonly owner?: unknown;

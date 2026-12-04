@@ -15,7 +15,8 @@ import { distance, type WorldPoint } from "./geo";
 import { noteTrouble } from "./runtime-escape";
 import type { HuntPlan, Runtime } from "./runtime";
 
-const NO_ROUTE = /: no route/;
+// Shut in on a floor with no way off ("sealed") says nothing of the field.
+const NO_ROUTE = /: no route \((?!sealed)/;
 const NO_WAY_MS = 10 * 60000;
 const noWays = new WeakMap<Runtime, { to: WorldPoint; at: number; }>();
 

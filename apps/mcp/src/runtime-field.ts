@@ -31,12 +31,14 @@ import {
 	sampleRate
 } from "./runtime-farm";
 import { rideItem, RIDING } from "./mount";
+import { noteTrap } from "./reverse";
 import { emptyField, patrolPoints } from "./patrol";
+import { patrolStep } from "./patrol-step";
 import { noteKept } from "./runtime-stay";
 import { traveller, viaText } from "./travel";
 import { fmtPoint } from "./context";
 import { loadAtlas } from "./tools-guide";
-import { distance, fromWorld, type WorldPoint } from "./geo";
+import { distance, type WorldPoint } from "./geo";
 import { autoQuests, questHunt, questMayMove } from "./quest-duty";
 import { walkTo } from "./nav";
 import { knownBetter, recordSpot, SPOT_MONSTERS_BELOW, spotRate, spotsFor, spotText } from "./spots";
@@ -44,9 +46,8 @@ import { calmAt } from "./field-danger";
 import { restAgain } from "./runtime-rest";
 import { deadlySpecies, noteTrouble, seatHunt, shunnedOnTheWay } from "./runtime-escape";
 import { TICK_MS, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
-import type { HuntPlan } from "./runtime";
 import type { HuntState, FarmCounters } from "./runtime-shared";
-import type { Runtime } from "./runtime";
+import type { HuntPlan, Runtime } from "./runtime";
 
 // The server shows a character only the monsters in its neighbouring
 // interest blocks, which can be as little as ~60 units in some
@@ -750,10 +751,7 @@ export function patrolTick( this: Runtime, h: HuntState, here: WorldPoint, heigh
 		return;
 	}
 	const k = Math.min( 1, PATROL_STEP / left );
-	this.client.command( {
-		kind: "move",
-		destination: fromWorld( here.x + (wp.x - here.x) * k, here.y + (wp.y - here.y) * k, height )
-	} );
+	void patrolStep( this, h, { ...here, x: here.x + (wp.x - here.x) * k, y: here.y + (wp.y - here.y) * k }, height );
 }
 
 /*
@@ -797,6 +795,8 @@ export function patrolFrozen( this: Runtime, h: HuntState, here: WorldPoint, now
 		c.note( "stuck", `Patrol stuck at ${where} again: trapped there, out by return scroll and on to another area` );
 		noteTrouble( this, here, "stuck" );
 		noteTrouble( this, centre, "stuck" );
+		// Its reverse return put one back on the same spot (play, 2026-12-04).
+		noteTrap( c, here );
 		this.watch.wanted = true;
 		this.watch.reason = "trapped in the area";
 		this.runTask(

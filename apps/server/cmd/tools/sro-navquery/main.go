@@ -19,11 +19,14 @@ asking (serveAll).
 	{"id":2,"op":"clip","from":P,"to":P,"owner":O}
 	{"id":3,"op":"height","at":P}
 	{"id":4,"op":"owner","at":P,"owner":O}
+	{"id":5,"op":"steps","from":P,"to":P,"owner":O}
 
 P is a wire pose {"region":25256,"x":960.4,"y":20,"z":458.2}. A route
 answer carries "points" (the walk, goal last) and a "status"; with
 "smooth" only the corners a straight click must turn at remain. A clip
 answer carries "rest" (where a straight click would stop) and "clear".
+A "steps" answer is a clip's, walked in short steps as the server walks a
+click, and says "trap" where the walk would end shut in (traps.go).
 Every answer carries "ms", the time it took here.
 
 O, optional, is the surface the walker stands on, as an earlier answer's
@@ -178,6 +181,7 @@ type answer struct {
 	Probes int      `json:"probes,omitempty"`
 	Rest   *pose    `json:"rest,omitempty"`
 	Clear  bool     `json:"clear,omitempty"`
+	Trap   bool     `json:"trap,omitempty"`
 	Height *float64 `json:"height,omitempty"`
 	// Owner is the surface a clip stops on, or the one at an owner's point.
 	Owner *simulation.NavOwner `json:"owner,omitempty"`
@@ -288,6 +292,18 @@ func serve(authority *movement.WaterValidator, req request) answer {
 			reply.Owner = &report.RestOwner
 		}
 		reply.OK = true
+	case "steps":
+		owner := walkerOwner(authority, req.From, req.Owner)
+		if owner == nil {
+			guessed, _, _ := authority.ResolveNavOwner(spawn(req.From), simulation.NavOwner{})
+			owner = &guessed
+		}
+		walk := stepWalk(authority, spawn(req.From), *owner, spawn(req.To))
+		rest := poseOf(walk.rest)
+		reply.Rest, reply.Clear, reply.Trap, reply.OK = &rest, walk.arrived, walk.trap, true
+		if walk.owner.Resolved() {
+			reply.Owner = &walk.owner
+		}
 	case "owner":
 		hint := simulation.NavOwner{}
 		if owner := walkerOwner(authority, req.At, req.Owner); owner != nil {
@@ -680,7 +696,7 @@ func smoothRoute(authority *movement.WaterValidator, from pose, owner *simulatio
 			}
 			goal := surfacePoint(authority, points[j], at.Y, atOwner)
 			report := authority.ClipMovementPathFrom(at, atOwner, goal)
-			if !arrived(report, goal) || !sameStand(stands[j], report.Rest, report.RestOwner) {
+			if !arrived(report, goal) || !sameStand(stands[j], report.Rest, report.RestOwner) || stepWalk(authority, at, atOwner, goal).trap {
 				if j > next {
 					break
 				}
@@ -689,6 +705,12 @@ func smoothRoute(authority *movement.WaterValidator, from pose, owner *simulatio
 			far, farPose, farOwner = j, report.Rest, report.RestOwner
 		}
 		if far < 0 {
+			if side, past, j := aroundTrap(authority, at, atOwner, points, next); j >= 0 {
+				legs = append(legs, poseOf(side.rest), poseOf(past.rest))
+				at, atOwner = past.rest, past.owner
+				next = j + 1
+				continue
+			}
 			// Not one click from here: keep the planner's point and its height.
 			far, farPose = next, surfacePoint(authority, points[next], at.Y, atOwner)
 			if stands[next].known {
