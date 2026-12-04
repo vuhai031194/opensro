@@ -712,3 +712,34 @@ export function resolveFollowCamera(
 	const eye = target.map( ( n, i ) => n + direction[i]! * resolved ) as unknown as Point;
 	return { camera: { ...camera, target, eye }, collision: hit === null ? null : resolved };
 }
+
+/*
+================
+resolveSmoothFollowCamera
+
+The clamp of the optional smooth camera (port-only, not native). The target's
+height depends on the eye distance (68F830), so for a body over 18 units an
+obstruction that pulls the camera in also lifts it, perhaps clear of the edge
+that pulled it in: back out it sinks onto the edge again, and the view zoomed in
+and out without end (a watching player, 2026-12-04). While it is in, the eye
+goes no further out than where it can stay, the segment at the full distance's
+height. eased is the drawn distance of the last frame.
+================
+*/
+export function resolveSmoothFollowCamera(
+	camera: WorldCamera,
+	parts: readonly CameraCollisionPart[],
+	eased: number | null,
+	cache: CameraQueryCache,
+	fullCache: CameraQueryCache,
+	collision = true
+) {
+	const drawn = resolveFollowCamera( camera, parts, eased, cache, collision );
+	const requested = followDistance( camera.follow!.pitch, camera.follow!.distance );
+	if ( !collision || eased === null || eased >= requested ) return drawn;
+	const full = resolveFollowCamera( camera, parts, requested, fullCache ).collision;
+	if ( full === null || drawn.collision !== null && drawn.collision <= full ) return drawn;
+	const { target, direction } = followCameraQuery( camera, eased );
+	const eye = target.map( ( n, i ) => n + direction[i]! * full ) as unknown as Point;
+	return { camera: { ...drawn.camera, eye }, collision: full };
+}

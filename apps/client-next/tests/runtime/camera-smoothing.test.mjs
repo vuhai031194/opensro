@@ -14,6 +14,7 @@ obstruction still pulls in at once, and every discontinuity snaps.
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import "../helpers/native-source-loader.mjs";
 
 const {
 	CAMERA_HEIGHT_SNAP_UNITS,
@@ -24,6 +25,10 @@ const {
 	smoothCameraHeight,
 	smoothDamp
 } = await import( "../../src/engine/foundation/rendering/camera-smoothing.ts" );
+
+const { createCameraQueryCache, resolveSmoothFollowCamera } = await import(
+	"../../src/engine/foundation/rendering/follow-camera.ts"
+);
 
 const FRAME = 1 / 60;
 
@@ -161,6 +166,66 @@ test("an obstruction pulls the camera in at once; its release eases back out wit
 		40,
 		"a new obstruction mid-release pulls in at once"
 	);
+});
+
+/*
+================
+hold
+================
+*/
+test("past a row of pillars the camera stays in; the wheel's own zoom is not held back", () => {
+	const state = createCameraSmoothing();
+	let i = 0;
+	const step = ( resolved, obstructed ) =>
+		smoothCameraDistance( state, resolved, beginCameraSmoothingFrame( state, i++ * FRAME, 0, false ), obstructed );
+	step( 150, false );
+	// A pillar every third of a second, each a few frames wide.
+	for ( let pillar = 0; pillar < 6; pillar++ ) {
+		for ( let f = 0; f < 5; f++ ) assert.equal( step( 60, true ), 60 );
+		for ( let f = 0; f < 15; f++ ) assert.equal( step( 150, false ), 60, "the gap is not followed" );
+	}
+	for ( let f = 0; f < 90; f++ ) step( 150, false );
+	assert.ok( state.distance > 149, `released to ${state.distance}` );
+	step( 100, false );
+	assert.ok( step( 150, false ) > 100, "the wheel" );
+});
+
+/*
+================
+edge
+
+A wall 60 units behind the character, seen at the native resolve's own pitch.
+================
+*/
+test("a character standing before the edge of a wall is not zoomed in and out", () => {
+	for ( const height of [ 18, 20, 22, 26 ] ) {
+		for ( let top = 10; top < 45; top += 0.1 ) {
+			const parts = [ {
+				geometry: {
+					positions: new Float32Array( [ -50, -50, 0, 50, -50, 0, 50, top, 0, -50, top, 0 ] ),
+					indices: new Uint32Array( [ 0, 1, 2, 0, 2, 3 ] )
+				},
+				matrix: new Float32Array( [ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 60, 1 ] ),
+				min: [ -50, -50, 60 ],
+				max: [ 50, top, 60 ]
+			} ];
+			const camera = {
+				eye: [ 0, 0, 0 ],
+				target: [ 0, 0, 0 ],
+				follow: { yaw: 0, pitch: 0.19, distance: 200, height, mounted: false }
+			};
+			const state = createCameraSmoothing(), cache = createCameraQueryCache(), full = createCameraQueryCache();
+			let last = null, pulls = 0;
+			for ( let i = 0; i < 300; i++ ) {
+				const dt = beginCameraSmoothingFrame( state, i * FRAME, 0, false );
+				const { collision } = resolveSmoothFollowCamera( camera, parts, state.distance, cache, full );
+				const drawn = smoothCameraDistance( state, collision ?? 200, dt, collision !== null );
+				if ( last !== null && drawn < last - 1 ) pulls++;
+				last = drawn;
+			}
+			assert.ok( pulls <= 1, `${pulls} pulls at height ${height}, wall ${top.toFixed( 1 )}` );
+		}
+	}
 });
 
 /*
