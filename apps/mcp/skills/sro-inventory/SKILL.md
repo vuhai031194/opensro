@@ -25,8 +25,8 @@ Owner's rule (2026-11-28): the only gear worth keeping is Seal of Star, Moon or 
 (a lower degree than the worn piece, or never wearable) is sold by the runtime to make storage room
 (`sro_storage action=list` names it, `action=clean` sells it now). Never sell elixirs, except shield elixirs for a build that carries no shield
 (bow, spear, glaive: the runtime sells them; owner, 2026-11-29). Normal gear is kept "for later" only when it will beat what is worn: the best one for each slot, which the
-runtime wears at its level (owner, 2026-11-30). The bag's weak potions and pills (stronger ones held) and arrows above 5,000 are sold on
-town trips.
+runtime wears at its level (owner, 2026-11-30). The bag's weak potions and pills (stronger ones held), plain potions once mall bags as strong hold
+300 drinks, and arrows above 5,000 are sold on town trips.
 
 ## Keep space
 

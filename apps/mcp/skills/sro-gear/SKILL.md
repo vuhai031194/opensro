@@ -26,12 +26,15 @@ signed in beside it:
 - it moves potions, arrows and scrolls the pet picked up into the bag;
 - it sells junk at the NPC it visits (plain and blue gear that would never beat the worn piece; seal gear
   only once it is outgrown: of a lower degree than the worn piece, or never wearable; never quest items,
-  elixirs or stones; buff scrolls above 20 of one kind, weak potions and pills when stronger ones are held,
+  elixirs or stones; buff scrolls above 20 of one kind, weak potions and pills when stronger ones are held, plain
+  potions once mall bags as strong hold 300 drinks,
   arrows above 5,000) - "Sold N items for G gold";
 - stored Sun pieces are taken out and worn once the level allows them ("wear stored gear": a new weapon,
   three or more pieces, or any piece while in town); what comes off goes into the storage;
-- once per character level it visits the Blacksmith and the Protector Trader and buys the upgrades the
-  character can wear now, weapon first, keeping 25% of the gold plus 20,000 ("Bought and equipped X").
+- once per character level it visits the Blacksmith and the Protector Trader, and the Accessory Trader when a
+  ring, earring or necklace is behind the level, and buys the upgrades the character can wear now, weapon
+  first, keeping 25% of the gold plus 20,000 ("Bought and equipped X"). Nothing but a weapon is bought when
+  the next degree opens within four levels.
 
 When the player wants armour from drops only, `sro_build action=set shopGear=false` stops the shop buys
 (`shopGear=true` turns them on again).
@@ -71,7 +74,8 @@ gear when its level comes.
 3. In town, open the shops that matter and run the guide again:
    - weapons and shields: the Blacksmith (`sro_shop_open` there, after `sro_npc`)
    - armour: the Protector Trader
-   - jewellery: the accessory seller
+   - jewellery: the Accessory Trader (`sro_npc name="accessory trader"`; degrees 1-3 in Jangan, 3-5 in
+     Donwhang, 5-9 in Hotan)
 
 ## Buy
 

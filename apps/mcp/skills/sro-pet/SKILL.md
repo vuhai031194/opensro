@@ -74,7 +74,9 @@ A second pet that fights beside you; both can be out at once. The hunt does all 
   HP and takes hits for you;
 - feeds it under 40% (it loses half its strength under 30% and dies at 0; a full one lasts 8 hours) and heals it under
   half HP, with what the bag holds. A town errand stops at the Stable-Keeper for a Grass of Life (25,000 gold, revives a
-  dead pet), food (1,000) and kits, for at most 30% of the gold.
+  dead pet), food (1,000), pills (81) and kits, for at most 30% of the gold;
+- cures it: a poison on the pet ticks on after the fight down to 1 HP, and only the pet's own pills
+  (`ITEM_COS_P_CURE_ALL_*`) end it, not yours. The runtime gives them, on a ride too.
 
 `sro_pet` and the status show it: level, HP, food, or dead. The player does not want it: `sro_pet action=dismiss
 pet=attack` puts it away for good, `sro_pet action=summon pet=attack` brings it back. Its summon item is a switch: one

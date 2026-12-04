@@ -9,6 +9,20 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.10 - 2026-12-04
+
+- Đường dài đi thẳng một mạch: AI có sẵn bản đồ đường đi, không còn lao về phía đích rồi vào ngõ cụt và quay lại.
+- Tính đường xa nhanh hơn nhiều: thường dưới 1 giây, trước đây có lúc đứng chờ 30 giây.
+- AI mua nhẫn, khuyên tai, dây chuyền ở tiệm khi đồ đang đeo đã thua cấp nhân vật.
+- Thú chiến đấu trúng độc được uống thuốc giải, kể cả khi đang cưỡi ngựa đi xa; trước đây nó tới bãi chỉ còn 1 máu.
+- Bình thường được bán khi túi bình trong mall còn nhiều và mạnh bằng hoặc hơn, nên túi đồ lâu đầy hơn.
+- Chết ở bãi vừa mới tới thì AI không quay lại đó, và tránh bãi có cùng loài quái vừa giết mình trong một giờ.
+- Phải tháo chạy 3 lần trong 2 phút ở bãi mới thì AI bỏ bãi đó về thành, không cố tới chết.
+- AI giữ bãi đang cho nhiều EXP kể cả khi đó là bãi duy nhất nó biết; trước đây đổi vũ khí là nó bỏ đi.
+- Bỏ bãi tốn máu thì AI về bãi quen hoặc bãi quái yếu hơn, loài khác; không sang bãi cùng loài quái mạnh ngang.
+- Một lúc săn chậm vì gặp khổng lồ không còn làm AI bỏ bãi đang tốt.
+- Quay Magic POP nhiều thẻ nhanh hơn: mua nhiều thẻ một lần, bán đồ ngay cạnh máy quay.
+
 ## 0.7.9 - 2026-12-04
 
 - Trong lúc tính bãi kế tiếp, AI săn luôn tại chỗ, không đứng yên giữa bãi quái.
