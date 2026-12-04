@@ -67,7 +67,7 @@ test("It is fed under 40% and only then, from the bag", () => {
 
 test("A poisoned pet gets its own pill, the stronger, and not one with every bite", () => {
 	// Play, 2026-12-04: 264 HP every two seconds on a ride of 1,100 units, 13,208 HP down to 1.
-	const { runtime, commands, g } = withPet( PET, [
+	const { runtime, commands, notes, g } = withPet( PET, [
 		bag( 30, "ITEM_COS_P_CURE_ALL_01", 5 ),
 		bag( 31, "ITEM_COS_P_CURE_ALL_02", 5 ),
 		bag( 32, "ITEM_ETC_CURE_ALL_03", 5 )
@@ -78,6 +78,7 @@ test("A poisoned pet gets its own pill, the stronger, and not one with every bit
 	careForAttackPet( runtime, 13000 );
 	careForAttackPet( runtime, 16000 );
 	assert.deepEqual( commands, [ { kind: "item-use", slot: 31, companionGid: 50 } ] );
+	assert.ok( notes.some( n => /giving it a pill/.test( n.words ) ) );
 	careForAttackPet( runtime, 19000 );
 	assert.equal( commands.length, 2, "still poisoned" );
 	g.vitals = [ { gid: 50, abnormal: 1 << 14 } ];
@@ -130,17 +131,15 @@ test("The stable is visited for a Grass of Life and for food, as far as a third 
 		{ name: "item_cos_p_hgp_potion_01", quantity: 4 },
 		{ name: "item_cos_p_cure_all_02", quantity: 12 }
 	] );
-	const stocked = withPet( PET, [ flute( 2 ), bag( 31, "ITEM_COS_P_REVIVAL" ) ] );
+	const cures = bag( 34, "ITEM_COS_P_CURE_ALL_02", 50 );
+	const stocked = withPet( PET, [ flute( 2 ), bag( 31, "ITEM_COS_P_REVIVAL" ), cures ] );
 	assert.deepEqual( stableNeeds( stocked.client as never ), [] );
-	// Poisoned lately with no pill left: for those too.
-	assert.deepEqual( stableNeeds( stocked.client as never, 0, true ).map( n => n.name ), [
-		"item_cos_p_revival",
-		"item_cos_p_hgp_potion_01",
-		"item_cos_p_cure_all_02"
-	] );
+	// No pill against poison left: for those too.
+	const bare = withPet( PET, [ flute( 2 ), bag( 31, "ITEM_COS_P_REVIVAL" ) ] );
+	assert.ok( stableNeeds( bare.client as never ).some( n => n.name === "item_cos_p_cure_all_02" ) );
 	// Dying often, with the gold for it: up to ten, from half of that down.
 	const grass = { ...bag( 31, "ITEM_COS_P_REVIVAL" ), quantity: 4 };
-	const often = withPet( PET, [ flute( 2 ), grass, bag( 32, "ITEM_COS_P_HGP_POTION_01", 4 ) ] );
+	const often = withPet( PET, [ flute( 2 ), grass, bag( 32, "ITEM_COS_P_HGP_POTION_01", 4 ), cures ] );
 	Object.assign( often.g, { progression: { level: 68, gold: 4000000n } } );
 	assert.deepEqual( stableNeeds( often.client as never, 2 ), [] );
 	assert.deepEqual( stableNeeds( often.client as never, 3 )[0], { name: "item_cos_p_revival", quantity: 6 } );

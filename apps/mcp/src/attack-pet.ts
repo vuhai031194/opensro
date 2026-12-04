@@ -59,6 +59,7 @@ const CURABLE = 0x3f;
 // A pill takes about a minute off a poison; a monster that puts it back on each
 // time is not given one with every bite.
 const CURE_GAP_MS = 6000;
+const ILL_TOLD_MS = 5 * 60000;
 const STABLE = "Stable-Keeper";
 // Silk left for what levels the character faster.
 const MIN_SILK = 1000;
@@ -106,9 +107,9 @@ interface PetState {
 	summonAt: number;
 	buyAt: number;
 	careAt: number;
-	// When a pill was last given, and when an effect was last seen on it.
+	// When a pill was last given, and when its illness was last told.
 	cureAt: number;
-	illAt: number;
+	illToldAt: number;
 	order: { target: number; at: number; times: number; };
 	// The slot of the summon item whose pet is out, to tell its death; -1 with none.
 	outSlot: number;
@@ -130,7 +131,7 @@ function stateOf( rt: Runtime ): PetState {
 			buyAt: 0,
 			careAt: 0,
 			cureAt: 0,
-			illAt: 0,
+			illToldAt: -Infinity,
 			order: { target: 0, at: 0, times: 0 },
 			outSlot: -1,
 			deaths: [],
@@ -369,12 +370,21 @@ export function careForAttackPet( rt: Runtime, now: number ) {
 	if ( !pet || now - s.careAt < CARE_GAP_MS || c.gameplay?.inventoryPending ) return;
 	const most = petMaxHp( pet.refObjId );
 	const ill = ((c.gameplay?.vitals?.find( v => v.gid === pet.gid )?.abnormal ?? 0) & CURABLE) !== 0;
-	if ( ill ) s.illAt = now;
 	// The strongest pill first: none is wasted at 81 gold.
 	const pill = ill && now - s.cureAt >= CURE_GAP_MS ?
 		held( c, PET_CURE ).sort( ( a, b ) => b.codename!.localeCompare( a.codename! ) )[0] :
 		undefined;
 	if ( pill ) s.cureAt = now;
+	// Told each time it is ill anew: a pet at 1 HP told no one why (play, 2026-12-04).
+	if ( ill && now - s.illToldAt > ILL_TOLD_MS && (pill || !held( c, PET_CURE ).length) ) {
+		s.illToldAt = now;
+		c.note(
+			"hunt",
+			pill ?
+				"The attack pet has a poison or the like on it: giving it a pill" :
+				"The attack pet has a poison or the like on it and the bag holds no pill for it: the next town errand buys some"
+		);
+	}
 	const item = pill ?? (pet.satiety !== undefined && pet.satiety < HUNGRY ?
 		held( c, FOOD )[0] :
 		most && pet.hp * 100 < most * CARE_HP_PCT ?
@@ -408,11 +418,12 @@ stableNeeds
 
 What a visit to the Stable-Keeper would buy now: nothing while the pet lives,
 eats and the bag holds a Grass of Life (half the stock of them, for one that
-died deaths >= DIES_OFTEN times lately) and a pill for one lately ill, else
-everything up to KEEP the gold share pays.
+died deaths >= DIES_OFTEN times lately) and a pill, else everything up to KEEP
+the gold share pays. Pills are bought before the first poison: a fox fell from
+24,357 HP to 1 in two minutes with none (play, 2026-12-04).
 ================
 */
-export function stableNeeds( c: HeadlessClient, deaths = 0, ill = false ): { name: string; quantity: number; }[] {
+export function stableNeeds( c: HeadlessClient, deaths = 0 ): { name: string; quantity: number; }[] {
 	const summoners = attackSummoners( c ), pet = attackPet( c );
 	if ( !summoners.length ) return [];
 	const has = {
@@ -424,7 +435,7 @@ export function stableNeeds( c: HeadlessClient, deaths = 0, ill = false ): { nam
 	const hungry = (pet?.satiety ?? HUNGRY) < HUNGRY && !has.food;
 	const gold = Number( c.gameplay?.progression?.gold ?? 0 ), often = gold >= RICH && deaths >= DIES_OFTEN;
 	const keep = { ...KEEP, ...(gold >= RICH ? { revival: often ? REVIVAL_OFTEN : REVIVAL_RICH } : {}) };
-	if ( has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry && !(ill && !has.cure) ) return [];
+	if ( has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry && has.cure ) return [];
 	let purse = gold * GOLD_SHARE;
 	const needs: { name: string; quantity: number; }[] = [];
 	for (
@@ -453,7 +464,7 @@ the errand: a refusal is a note.
 */
 export async function stableVisit( rt: Runtime, timeoutMs: number ): Promise<string[]> {
 	const now = Date.now(), s = stateOf( rt ), deaths = s.deaths.filter( t => now - t < DEATHS_MS ).length;
-	const c = rt.client, needs = stableNeeds( c, deaths, now - s.illAt < DEATHS_MS ), notes: string[] = [];
+	const c = rt.client, needs = stableNeeds( c, deaths ), notes: string[] = [];
 	if ( !needs.length || !petWanted( rt ) ) return notes;
 	try {
 		await goToNpc( c, rt.deps.nav, { name: STABLE }, timeoutMs, () => rt.taskAborted );
