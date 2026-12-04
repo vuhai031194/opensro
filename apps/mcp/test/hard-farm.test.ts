@@ -15,7 +15,7 @@ import type { AtlasEntry } from "../src/guide";
 import { EASY_WINDOW, hardPays, judgeHard, newHardFarm, tooHard } from "../src/hard-farm";
 import type { KillHits } from "../src/int-farm";
 import { areaOutgrown } from "../src/outgrown";
-import { easierWindow, paidMore, rememberedRate } from "../src/runtime-farm";
+import { easierWindow, knownRate, paidMore, rememberedRate } from "../src/runtime-farm";
 import type { FarmSpot } from "../src/spots";
 import { scriptedCharacter } from "./reflex-fixture";
 
@@ -153,4 +153,19 @@ test("An outgrown field goes to a known one of stronger monsters, and its own ra
 	assert.equal( paidMore( runtime, here, 72, rate, { least: 72, share: 0.9 } ), undefined );
 	runtime.spots = [ { ...own, premium: true } ];
 	assert.equal( rememberedRate( runtime, here ), undefined, "doubled by a premium ticket that has ended" );
+});
+
+test("A few slow minutes do not make a good field poorer than one measured over a quarter hour", () => {
+	// Play, 2026-12-04: a giant held a level-75 bow up for two of five minutes, and it left 2.2 million EXP a
+	// minute for a field of 1.94.
+	const { runtime } = scriptedCharacter();
+	const seenAt = new Date().toISOString(), here = { x: 0, y: 0, dungeon: false };
+	const samples = Array.from( { length: 5 }, () => ({ minutes: 1, exp: 1_470_000 }) );
+	runtime.areaRate = { x: 0, y: 0, samples, best: 2_300_000 };
+	runtime.spots = [ { ...spot( 72, 2_190_000 ), seenAt }, { ...spot( 71, 1_940_000 ), x: 800, seenAt } ];
+	assert.equal( Math.round( knownRate( runtime, here )! ), 2_190_000 );
+	assert.equal( paidMore( runtime, here, 75, knownRate( runtime, here ) ), undefined );
+	// A field that stayed thin for the quarter hour is left.
+	runtime.spots[0] = { ...runtime.spots[0]!, ...spot( 72, 1_470_000 ), seenAt };
+	assert.equal( paidMore( runtime, here, 75, knownRate( runtime, here ) ), runtime.spots[1] );
 });

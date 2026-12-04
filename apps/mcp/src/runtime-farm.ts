@@ -202,9 +202,12 @@ export function measuredRate( rt: Runtime, center: WorldPoint ): number | undefi
 		sampleRate( r.samples );
 }
 
-// The rate fields are compared by: before this hunt has measured its own, what
-// the character measured there lately. Back on its best field half a minute, a
-// level-71 bow left it for one of two nests (play, 2026-12-04).
+// The rate fields are compared by: the better of the last minutes' and the one
+// this character remembers of the spot, a quarter hour's. Back on its best field
+// half a minute, a level-71 bow left it for one of two nests; a level-75 one left
+// 2.2 million EXP a minute after a giant had held it up for two of the last five
+// (play, 2026-12-04). A field that stays thin lowers the remembered rate too.
 export function knownRate( rt: Runtime, center: WorldPoint ): number | undefined {
-	return measuredRate( rt, center ) ?? rememberedRate( rt, center );
+	const now = measuredRate( rt, center ), before = rememberedRate( rt, center );
+	return now === undefined ? before : Math.max( now, before ?? 0 );
 }
