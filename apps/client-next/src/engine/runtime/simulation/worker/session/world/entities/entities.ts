@@ -37,6 +37,7 @@ import {
 import { createEntityMotion } from "./motion/motion";
 import type { EntityState, WorldBatch, WorldEvent } from "@/engine/contracts/world";
 import { featuresAt } from "@/engine/foundation/world/plane";
+import { wireLocal } from "@/engine/foundation/world/world-space";
 import { journalCost } from "@/engine/foundation/gameplay/journal-cost";
 import { mergeGameplaySnapshots } from "@/engine/foundation/gameplay/gameplay-snapshot";
 import type { Degradation, WireFrame } from "@/engine/contracts/network";
@@ -660,11 +661,12 @@ export function createEntities(
 	================
 	*/
 	function position( v: DataView, offset: number ) {
+		const regionId = v.getUint16( offset, true );
 		return {
-			regionId: v.getUint16( offset, true ),
-			x: finite( v.getFloat32( offset + 2, true ) ),
+			regionId,
+			x: wireLocal( regionId, finite( v.getFloat32( offset + 2, true ) ) ),
 			y: finite( v.getFloat32( offset + 6, true ) ),
-			z: finite( v.getFloat32( offset + 10, true ) ),
+			z: wireLocal( regionId, finite( v.getFloat32( offset + 10, true ) ) ),
 			heading: v.getUint16( offset + 14, true )
 		};
 	}
