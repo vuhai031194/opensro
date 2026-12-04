@@ -26,6 +26,8 @@ import { hypot2 } from "@/engine/foundation/math/hypot";
 import { minimapPoseKey } from "@/engine/foundation/gameplay/minimap-floor-key";
 
 export const REGION_SIZE = 1920;
+// The last float32 short of a region's far edge.
+const REGION_LAST = 1919.9998779296875;
 export const DUNGEON_REGION_BIT = 0x8000;
 
 /*
@@ -96,6 +98,21 @@ Reports whether regionId has the native dungeon bit (0x8000) set.
 */
 export function isDungeonRegion( regionId: number ): boolean {
 	return (regionId & DUNGEON_REGION_BIT) !== 0;
+}
+
+/*
+================
+wireLocal
+
+A local coordinate as a packet's float32 carries it. The server keeps it
+below a field region's edge in float64; a walk stopped by a wall on the border
+of two regions ends a hair short of it, which the float32 rounds to 1920, a
+point of no region: it ended the session (a ride north of Hotan, 2026-12-04).
+Rounded onto the edge, it goes back to its own side.
+================
+*/
+export function wireLocal( regionId: number, local: number ): number {
+	return local === REGION_SIZE && !isDungeonRegion( regionId ) ? REGION_LAST : local;
 }
 
 /*

@@ -22,6 +22,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Bỏ bãi tốn máu thì AI về bãi quen hoặc bãi quái yếu hơn, loài khác; không sang bãi cùng loài quái mạnh ngang.
 - Một lúc săn chậm vì gặp khổng lồ không còn làm AI bỏ bãi đang tốt.
 - Quay Magic POP nhiều thẻ nhanh hơn: mua nhiều thẻ một lần, bán đồ ngay cạnh máy quay.
+- Hết bị văng khỏi game khi bị tường chặn đúng ranh giới hai vùng bản đồ, như ở đồi phía bắc Hoà Điền.
 
 ## 0.7.9 - 2026-12-04
 
