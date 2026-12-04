@@ -188,6 +188,9 @@ func (rt *Runtime) ConfigureGacha(textdataDir string) error {
 			}
 			log.Infof("vsro-local: gacha window pool active (12 prizes, VSRO waste set)")
 		}
+		if err := rt.admitGachaEquipment(catalog); err != nil {
+			return err
+		}
 	} else if rt.GachaPoolV2 {
 		if err := catalog.ApplyPoolV2(rt.deps.ItemReferences()); err != nil {
 			return err
@@ -195,6 +198,32 @@ func (rt *Runtime) ConfigureGacha(textdataDir string) error {
 		log.Infof("gacha: port-only prize pool v2 active (%s); the shipped gachaitemset.txt is untouched", EnvGachaPoolV2)
 	}
 	rt.GachaCatalog = catalog
+	return nil
+}
+
+/*
+================
+admitGachaEquipment
+
+LOCAL VSRO PATCH. No prize is offered whose coupon the exchange could not turn into the item:
+equipment the loot catalog has no property row for gets its own
+(loot.ExtendProperties).
+================
+*/
+func (rt *Runtime) admitGachaEquipment(catalog *gacha.Catalog) error {
+	var refs []*enterworld.ItemRef
+	for _, id := range catalog.RewardRefObjIDs() {
+		if ref, found := rt.deps.ItemReferences().ItemRefByID(id); found {
+			refs = append(refs, ref)
+		}
+	}
+	added, err := loot.ExtendProperties(refs)
+	if err != nil {
+		return fmt.Errorf("gacha prizes: %w", err)
+	}
+	if added > 0 {
+		log.Infof("vsro-local: %d Magic Pop prizes took their property rows from the item table", added)
+	}
 	return nil
 }
 

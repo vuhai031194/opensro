@@ -14,6 +14,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 
 	"opensro.online/server/internal/game/enterworld"
 	"opensro.online/server/internal/game/item/alchemy"
@@ -118,26 +119,102 @@ func compileProperties(c propertyCatalog) (propertyCatalog, error) {
 		return propertyCatalog{}, fmt.Errorf("missing constant nonrepair option")
 	}
 	for code, item := range c.Items {
-		if item.MaxMagic < 0 || item.MaxMagic > 12 || item.Class <= 0 {
-			return propertyCatalog{}, fmt.Errorf("invalid loot equipment property reference: %s", code)
+		pool, err := c.poolFor(item)
+		if err != nil {
+			return propertyCatalog{}, err
 		}
-		for _, assignment := range c.Assignments {
-			if assignment.Country != item.Country || assignment.Type3 != item.Type[2] || assignment.Type4 != item.Type[3] {
-				continue
-			}
-			for _, name := range assignment.Options {
-				for _, option := range c.Magic {
-					// Reconstruction: use the client equipment degree when joining
-					// its named option assignment to the versioned option rows.
-					if option.Name == name && option.Degree == (item.Class+2)/3 {
-						c.pools[code] = append(c.pools[code], option)
-						break
-					}
+		if pool != nil {
+			c.pools[code] = pool
+		}
+	}
+	return c, nil
+}
+
+/*
+================
+poolFor
+
+The magic options an equipment row may roll, at its own degree.
+================
+*/
+func (c *propertyCatalog) poolFor(item propertyItem) ([]propertyOption, error) {
+	if item.MaxMagic < 0 || item.MaxMagic > 12 || item.Class <= 0 {
+		return nil, fmt.Errorf("invalid loot equipment property reference: %s", item.Codename)
+	}
+	var pool []propertyOption
+	for _, assignment := range c.Assignments {
+		if assignment.Country != item.Country || assignment.Type3 != item.Type[2] || assignment.Type4 != item.Type[3] {
+			continue
+		}
+		for _, name := range assignment.Options {
+			for _, option := range c.Magic {
+				// Reconstruction: use the client equipment degree when joining
+				// its named option assignment to the versioned option rows.
+				if option.Name == name && option.Degree == (item.Class+2)/3 {
+					pool = append(pool, option)
+					break
 				}
 			}
 		}
 	}
-	return c, nil
+	return pool, nil
+}
+
+/*
+================
+ExtendProperties
+
+LOCAL VSRO PATCH (vsro-local). Equipment another table hands out that the
+native catalog has no row for: the Magic Pop of a VSRO base offers degree 10
+and 11 and the HONOR seals, and a coupon for one could not be exchanged, nor
+any behind it (live, 2026-12-04). The catalog's rows are the item table's own
+columns: all 5,724 match it. Startup only, like InitCap110; rows already there
+stand. The number of rows added.
+================
+*/
+func ExtendProperties(refs []*enterworld.ItemRef) (int, error) {
+	next := properties
+	next.Items, next.pools = maps.Clone(properties.Items), maps.Clone(properties.pools)
+	added := 0
+	for _, ref := range refs {
+		if ref == nil || !enterworld.IsEquipment(ref) {
+			continue
+		}
+		if _, exists := next.Items[ref.Codename]; exists {
+			continue
+		}
+		row := propertyItem{Codename: ref.Codename, Country: uint8(ref.Country)}
+		for i, id := range ref.TypeIDs {
+			row.Type[i] = uint8(id)
+		}
+		for _, field := range []struct {
+			name string
+			put  func(int)
+		}{
+			{"rarity", func(v int) { row.Rarity = uint8(v) }},
+			{"itemClass", func(v int) { row.Class = v }},
+			{"maxMagicOptions51c", func(v int) { row.MaxMagic = v }},
+		} {
+			value, present := ref.NativeFields.Lookup(field.name)
+			if !present {
+				return 0, fmt.Errorf("loot properties of %s: no %s", ref.Codename, field.name)
+			}
+			field.put(int(value))
+		}
+		pool, err := next.poolFor(row)
+		if err != nil {
+			return 0, err
+		}
+		if len(pool) == 0 {
+			return 0, fmt.Errorf("loot properties of %s: no magic option of its degree", ref.Codename)
+		}
+		next.Items[row.Codename], next.pools[row.Codename] = row, pool
+		added++
+	}
+	if added > 0 {
+		properties = next
+	}
+	return added, nil
 }
 
 /*
