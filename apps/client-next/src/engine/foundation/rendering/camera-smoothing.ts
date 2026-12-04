@@ -15,9 +15,7 @@ camera is the native one.
   a second instead of in one frame. Horizontal position stays exact, so
   the view never drifts off the character.
 - Distance: an obstruction still pulls the camera in at once (it never
-  clips through a wall or the ground), but the release back out eases,
-  and begins only once the view has been clear for a moment: past a row of
-  pillars the camera stays in instead of jumping at each gap.
+  clips through a wall or the ground), but the release back out eases.
 - Discontinuities (a teleport, a region or dungeon change, a mount, a
   frame gap) snap, because easing across them would fly through the
   world.
@@ -33,8 +31,6 @@ export const CAMERA_HEIGHT_SMOOTH_SECONDS = 0.12;
 // The release spring's smoothing time: an obstruction that clears lets the
 // camera glide back out instead of popping.
 export const CAMERA_RELEASE_SMOOTH_SECONDS = 0.25;
-// The view stays clear this long before the camera goes back out.
-export const CAMERA_RELEASE_HOLD_SECONDS = 0.4;
 // A height jump larger than this is a teleport, a fall or a portal, not a
 // presentation step: snap.
 export const CAMERA_HEIGHT_SNAP_UNITS = 40;
@@ -55,8 +51,6 @@ export interface CameraSmoothing {
 	heightVelocity: number;
 	distance: number | null;
 	distanceVelocity: number;
-	// Seconds of clear view still owed before a release.
-	hold: number;
 	// The coordinate space the history belongs to (originRegion, with the
 	// dungeon bit) and the mount state: a change of either snaps.
 	space: number | null;
@@ -75,7 +69,6 @@ export function createCameraSmoothing(): CameraSmoothing {
 		heightVelocity: 0,
 		distance: null,
 		distanceVelocity: 0,
-		hold: 0,
 		space: null,
 		mounted: false,
 		seconds: null
@@ -94,7 +87,6 @@ export function resetCameraSmoothing( state: CameraSmoothing ) {
 	state.heightVelocity = 0;
 	state.distance = null;
 	state.distanceVelocity = 0;
-	state.hold = 0;
 	state.space = null;
 	state.seconds = null;
 }
@@ -181,25 +173,15 @@ smoothCameraDistance
 
 The eye distance for this frame: the native resolved distance whenever it
 is closer (an obstruction pulls in at once), else an eased release toward
-it, held back after an obstruction (obstructed; the wheel's own zoom is none).
+it.
 ================
 */
-export function smoothCameraDistance(
-	state: CameraSmoothing,
-	resolved: number,
-	dt: number,
-	obstructed = false
-): number {
+export function smoothCameraDistance( state: CameraSmoothing, resolved: number, dt: number ): number {
 	if ( !Number.isFinite( resolved ) ) return resolved;
 	if ( state.distance === null || dt === 0 || resolved <= state.distance ) {
-		if ( obstructed ) state.hold = CAMERA_RELEASE_HOLD_SECONDS;
 		state.distance = resolved;
 		state.distanceVelocity = 0;
 		return resolved;
-	}
-	if ( state.hold > 0 ) {
-		state.hold -= dt;
-		return state.distance;
 	}
 	[state.distance, state.distanceVelocity] = smoothDamp(
 		state.distance,

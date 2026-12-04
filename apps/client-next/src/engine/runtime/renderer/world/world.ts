@@ -78,7 +78,6 @@ import {
 	prepareCameraCollisionParts,
 	refitAnimatedCameraParts,
 	resolveFollowCamera,
-	resolveSmoothFollowCamera,
 	createCameraQueryCache,
 	clearCameraQueryCache,
 	followCameraQuery,
@@ -485,8 +484,6 @@ export function createWorldRenderer(
 	// Camera collision parts of a region's terrain survive crossings with it.
 	const terrainCollision = new WeakMap<WorldGroup, RegionCollision>();
 	const collisionQuery = createCameraQueryCache();
-	// The smooth camera's second segment, at the full distance's height.
-	const releaseQuery = createCameraQueryCache();
 	// Region terrain associations draw through shared layers (terrain-layers.ts).
 	const layers = createTerrainLayers();
 	let collisionScene: WorldScene | null = null,
@@ -1906,31 +1903,22 @@ export function createWorldRenderer(
 				resetCameraSmoothing( cameraSmoothing );
 			}
 			if ( camera.follow ) {
-				// The target-height feedback (68F830) reads the last distance; the
-				// smooth camera feeds it the eased one, so the lift eases with it.
-				const liftDistance = smoothCamera && cameraSmoothing.distance !== null ?
-					cameraSmoothing.distance :
-					collisionDistance;
 				if (
-					followInput( localCamera.target, camera.follow, liftDistance, collisionInput ) ||
+					followInput( localCamera.target, camera.follow, collisionDistance, collisionInput ) ||
 					!collisionInputValid
 				) {
-					const result = smoothCamera ?
-						resolveSmoothFollowCamera(
-							localCamera,
-							collisionParts,
-							liftDistance,
-							collisionQuery,
-							releaseQuery,
-							cameraCollision
-						) :
-						resolveFollowCamera(
-							localCamera,
-							collisionParts,
-							liftDistance,
-							collisionQuery,
-							cameraCollision
-						);
+					// The target-height feedback (68F830) reads the last distance; the
+					// smooth camera feeds it the eased one, so the lift eases with it.
+					const liftDistance = smoothCamera && cameraSmoothing.distance !== null ?
+						cameraSmoothing.distance :
+						collisionDistance;
+					const result = resolveFollowCamera(
+						localCamera,
+						collisionParts,
+						liftDistance,
+						collisionQuery,
+						cameraCollision
+					);
 					probe?.worldCount?.( "camera-queries", 1 );
 					probe?.worldCount?.( "camera-query-reused", collisionQuery.reused ? 1 : 0 );
 					probe?.worldCount?.( "camera-static-hits", collisionQuery.staticHits );
@@ -1946,12 +1934,7 @@ export function createWorldRenderer(
 					// along the same view ray.
 					const query = followCameraQuery( localCamera, collisionDistance );
 					const resolved = collisionDistance ?? query.distance;
-					const eased = smoothCameraDistance(
-						cameraSmoothing,
-						resolved,
-						smoothStep,
-						collisionDistance !== null
-					);
+					const eased = smoothCameraDistance( cameraSmoothing, resolved, smoothStep );
 					if ( eased !== resolved ) {
 						const target = collisionCamera!.target;
 						localCamera = {
@@ -1968,7 +1951,6 @@ export function createWorldRenderer(
 				collisionScene = null;
 				collisionParts = [];
 				clearCameraQueryCache( collisionQuery );
-				clearCameraQueryCache( releaseQuery );
 				collisionDistance = null;
 				collisionInputValid = false;
 				collisionCamera = null;
@@ -2773,7 +2755,6 @@ export function createWorldRenderer(
 			collisionScene = null;
 			collisionParts = [];
 			clearCameraQueryCache( collisionQuery );
-			clearCameraQueryCache( releaseQuery );
 			collisionCamera = null;
 			fades.clear();
 			fadeEpoch++;
