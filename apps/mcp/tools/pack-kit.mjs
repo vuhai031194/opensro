@@ -12,7 +12,7 @@ bundle finds it beside itself ("kit mode" in src/server.ts):
 	node/node.exe                 this machine's Node, so nothing to install
 	mcp/sro-mcp.mjs               the bundle, plus sro-navquery.exe,
 	                              quests.json, knowledge-anchors.json,
-	                              walk-map.json
+	                              walk-map.json, road-map.json
 	mcp/game-data/textdata        names, levels, teleports, game facts
 	mcp/game-data/world-authority the route planner's movement data
 	skills/                       the 25 Agent Skills for Claude
@@ -76,7 +76,14 @@ const TAR_BLOCK = 512;
 const TAR_NAME_BYTES = 100;
 
 // What the bundle reads beside itself (src/server.ts, tools-knowledge.ts).
-const MCP_FILES = [ "sro-mcp.mjs", "sro-navquery.exe", "quests.json", "knowledge-anchors.json", "walk-map.json" ];
+const MCP_FILES = [
+	"sro-mcp.mjs",
+	"sro-navquery.exe",
+	"quests.json",
+	"knowledge-anchors.json",
+	"walk-map.json",
+	"road-map.json"
+];
 const GAME_DATA_DIRS = [ "textdata", "world-authority" ];
 
 /*

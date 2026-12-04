@@ -75,6 +75,10 @@ const SOON_MS = 1000;
 // no richer one is reached.
 const DENSE_SHARE = 0.5;
 
+// A walk this long in a straight line is looked up on the road map; a shorter
+// one the planner answers at once, to the unit.
+const ROAD_ASK = 300;
+
 // A walk's length in map units; null when no walk reaches; undefined when
 // the route service cannot be asked.
 export type Walk = number | null | undefined;
@@ -131,6 +135,10 @@ export class Walks {
 
 	length( from: WorldPoint, to: WorldPoint ): Promise<Walk> {
 		const known = this.map?.length( from, to );
+		// The walk goes along the road map (nav.ts walkTo): its way counts where
+		// the strides the walk map was measured by went round, or nowhere.
+		const road = distance( from, to ) > ROAD_ASK ? this.nav?.roads?.way( from, to )?.length : undefined;
+		if ( road !== undefined ) return Promise.resolve( Math.min( road, known ?? Infinity ) );
 		if ( known !== undefined ) return Promise.resolve( known );
 		const key = `${Math.round( from.x / ORIGIN_CELL )},${Math.round( from.y / ORIGIN_CELL )}>${
 			Math.round( to.x )

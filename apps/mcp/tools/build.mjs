@@ -138,6 +138,8 @@ function dumpQuests() {
 await bundle();
 // The walk lengths the area search looks up (tools/walk-map.mjs makes them).
 copyFileSync( path.join( APP_ROOT, "walk-map.json" ), path.join( DIST, "walk-map.json" ) );
+// The long ways a walk goes by (the server tool sro-roadmap makes them).
+copyFileSync( path.join( APP_ROOT, "road-map.json" ), path.join( DIST, "road-map.json" ) );
 buildNavquery();
 dumpQuests();
 // The game facts' server anchors, read from the source the shard is built from (dist/knowledge-anchors.json).

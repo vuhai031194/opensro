@@ -38,6 +38,7 @@ import { stopTools, type Ctx } from "./context";
 import { KeyPlay } from "./key-play";
 import { loadNames, type Language } from "./names";
 import { Walks } from "./areas";
+import { loadRoadMap } from "./road-map";
 import { loadWalkMap } from "./walk-map";
 import { NavQuery } from "./nav";
 import { ChatGuard } from "./policy";
@@ -131,6 +132,8 @@ const LEAVE_MOST_MS = 15000;
 const scout = routeService( SCOUT_IDLE_MS );
 const walkMap = loadWalkMap( fileURLToPath( new URL( "walk-map.json", import.meta.url ) ) );
 console.error( `[sro-mcp] walk map: ${walkMap ? "ready" : "none, every walk is asked"}` );
+nav.roads = scout.roads = loadRoadMap( fileURLToPath( new URL( "road-map.json", import.meta.url ) ) );
+console.error( `[sro-mcp] road map: ${nav.roads ? "ready" : "none, long walks are planned straight on"}` );
 const walks = new Walks( scout, path.join( DATA_DIR, "walks.json" ), walkMap );
 console.error( `[sro-mcp] routes: ${nav.available() ? "sro-navquery ready" : "sro-navquery missing, walking blind"}` );
 

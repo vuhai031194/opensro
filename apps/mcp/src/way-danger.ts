@@ -15,6 +15,7 @@ import { routeBetween, within } from "./areas";
 import { distance, toWorld, type WorldPoint } from "./geo";
 import type { AtlasEntry } from "./guide";
 import type { NavQuery } from "./nav";
+import { ROAD_WHOLE } from "./nav-stride";
 import { STRONG_LEVELS } from "./runtime-control";
 
 // A nest this near the road sees the walker.
@@ -74,8 +75,8 @@ export function strongOnWay(
 ================
 askStrongOnWay
 
-strongOnWay for the walk from one point to a field, when the route service
-answers within ASK_MS.
+strongOnWay for the walk from one point to a field: a long one by the road map,
+the way it will be walked, else when the route service answers within ASK_MS.
 ================
 */
 export async function askStrongOnWay(
@@ -85,6 +86,8 @@ export async function askStrongOnWay(
 	q: { readonly level: number; readonly goal: WorldPoint; readonly radius: number; }
 ): Promise<StrongOnWay | undefined> {
 	if ( !nav?.available() || from.dungeon || q.goal.dungeon ) return undefined;
+	const way = nav.roads?.way( from, q.goal );
+	if ( way && way.length > ROAD_WHOLE ) return strongOnWay( atlas, [ from, ...way.points ], q );
 	const route = await within( routeBetween( nav, from, q.goal ), ASK_MS );
 	if ( !route?.ok || !route.points?.length ) return undefined;
 	return strongOnWay( atlas, [ from, ...route.points.map( p => toWorld( p.region, p.x, p.z ) ) ], q );

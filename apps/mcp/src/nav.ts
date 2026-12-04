@@ -15,13 +15,14 @@ short straight steps with detours, which works in the open field only.
 
 ===========================================================================
 */
-import { EXHAUSTED, FAR_PLAN, strideToward } from "./nav-stride";
+import { EXHAUSTED, FAR_PLAN, roadStride, strideToward } from "./nav-stride";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { npcRefusesWalk } from "@/engine/foundation/gameplay/npc-click-refusal";
 import type { HeadlessClient } from "./client";
 import { distance, fromWorld, toWorld, type WirePose, type WorldPoint } from "./geo";
+import type { RoadMap } from "./road-map";
 import { forgetSurface, keepSurface } from "./surface";
 
 const ARRIVE = 2.5;
@@ -188,6 +189,8 @@ export class NavQuery {
 	private readonly pending = new Map<number, ( answer: NavAnswer ) => void>();
 	failure = "";
 	private idle: ReturnType<typeof setTimeout> | undefined;
+	// The long ways worked out beforehand, when the bundle has them.
+	roads: RoadMap | null = null;
 
 	constructor(
 		private readonly exe: string,
@@ -393,13 +396,14 @@ export async function walkTo(
 		const ground = await nav.ask( { op: "height", at: navPose( target ) } );
 		const to = { ...navPose( target ), y: ground.ok && ground.height !== undefined ? ground.height : here.height };
 		// A long way, and one the search gave up on, is walked a stride at a
-		// time (nav-stride.ts).
+		// time (nav-stride.ts), along the road map where it knows the way.
 		const from = navPose( here.wire );
 		// Planned from the surface the server keeps the walker on, not one
 		// guessed from its int16 height (surface.ts).
 		const owner = await keepSurface( c, nav );
 		const strides = { until: deadline, stop: abort, owner };
-		let stride = left > FAR_PLAN ? await strideToward( nav, from, here.point, goal, strides ) : undefined;
+		let stride = await roadStride( nav, from, here.point, goal, strides ) ??
+			(left > FAR_PLAN ? await strideToward( nav, from, here.point, goal, strides ) : undefined);
 		let route = stride?.route ?? await nav.ask( { op: "route", smooth: true, from, to, ...ownerField( owner ) } );
 		if ( route.status === SEALED && !doubted ) {
 			// The surface kept may be the one that is wrong: once, the walk is
@@ -422,7 +426,8 @@ export async function walkTo(
 			route = await fromGround( nav, from, here.point, to, owner ) ?? route;
 		}
 		if ( !stride && route.status === EXHAUSTED ) {
-			stride = await strideToward( nav, from, here.point, goal, strides );
+			stride = await roadStride( nav, from, here.point, goal, { ...strides, failed: true } ) ??
+				await strideToward( nav, from, here.point, goal, strides );
 			if ( stride ) route = stride.route;
 		}
 		trace( "plan", plan, "from", from, "to", stride?.end ?? to, "->", route.status, route.points );
