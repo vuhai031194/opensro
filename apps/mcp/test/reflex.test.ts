@@ -139,11 +139,45 @@ test("A return scroll is read only when the bag holds one, never the Thief Den s
 	assert.equal( commands.length, 0 );
 });
 
+test("A return scroll the client dropped is read again, after the potion under way", async () => {
+	// Play, 2026-12-04, 21:31: at 52% HP a potion just drunk, the scroll dropped, 45 s among three monsters.
+	const { client, state, commands } = scriptedCharacter();
+	const scroll = { slot: 15, codename: "ITEM_MALL_RETURN_SCROLL_HIGH_SPEED", quantity: 5 };
+	const bag = client.gameplay as unknown as { inventory: unknown[]; inventoryPending?: boolean; };
+	bag.inventory = [ scroll ];
+	bag.inventoryPending = true;
+	let busyAt = 0;
+	setTimeout( () => {
+		bag.inventoryPending = false;
+		busyAt = commands.length;
+	}, 100 );
+	const command = client.command.bind( client );
+	let sent = 0;
+	client.command = c => {
+		// A second potion went out a moment before the first try: dropped, no word.
+		if ( c.kind === "item-use" && ++sent === 2 ) {
+			bag.inventory = [ { ...scroll, quantity: 4 } ];
+			setTimeout( () => (state.revision++, state.at = { x: 6433, y: 1097 }), 50 );
+		}
+		return command( c );
+	};
+	const started = Date.now();
+	assert.equal( await recallToTown( client as unknown as HeadlessClient ), true );
+	assert.equal( busyAt, 0, "nothing is sent while the bag is busy" );
+	assert.equal( sent, 2 );
+	assert.ok( Date.now() - started < 4000, "read again at once, not after the whole wait" );
+});
+
 test("A return whose arrival was not seen still leaves the recall point", async () => {
 	// Play, 2026-11-29: the player's window reloaded on the teleport; the walk back ignored the reverse return.
 	const { client, state } = scriptedCharacter();
 	client.gameplay.inventory = [ { slot: 15, codename: "ITEM_ETC_SCROLL_RETURN_02", quantity: 1 } ];
 	const farm = { ...state.at };
+	// The server took it; the travel was never seen.
+	client.command = () => {
+		client.gameplay.inventory = [];
+		return 0;
+	};
 	client.sleepUntil = async () => false;
 	assert.equal( await recallToTown( client as unknown as HeadlessClient ), false );
 	assert.deepEqual( lastRecall( client as unknown as HeadlessClient ), { ...farm, dungeon: false } );

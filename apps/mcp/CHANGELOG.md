@@ -12,7 +12,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 ## 0.7.11 - 2026-12-04
 
 - Đang nghỉ giữa bãi mà bị đánh thì AI đánh trả, máu thấp thì đọc cuộn về thành, rồi nghỉ tiếp; không đứng chịu đòn tới chết.
-- Bảo AI dùng cuộn về thành lúc đang đánh: nó ngừng đòn trước rồi mới đọc, nên cuộn không còn bị từ chối liên tục.
+- Cuộn về thành không còn bị từ chối hay bỏ qua lúc đang đánh: AI ngừng đòn, đợi uống xong bình rồi đọc, chưa được thì đọc lại ngay.
 - Thoát về thành xong là đi săn lại ngay; và không còn đứng chờ vài giây trước mỗi chuyến đi sau khi đã ghé tiệm.
 - Bị từ 3 quái đánh dồn, máu tụt nhanh dưới 65% là AI đọc ngay cuộn về thành tức thời, không chờ tới lúc sắp chết.
 - Thua quái thường hai lần thì AI xuống bãi thấp hơn 2 cấp và ở lại đó vài giờ; ở bãi lạ, bị khổng lồ làm choáng là rút.
