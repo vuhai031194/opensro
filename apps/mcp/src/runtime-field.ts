@@ -20,7 +20,7 @@ import type { HeadlessClient } from "./client";
 import { areaOutgrown, outgrownWalk, PAYS_SHARE, stillPays } from "./outgrown";
 import {
 	backTo,
-	easierWindow,
+	easierArea,
 	judgeFarm,
 	knownRate,
 	measuredRate,
@@ -407,7 +407,9 @@ export function fadedArea( this: Runtime, center: WorldPoint ): string | undefin
 paysStill
 
 stillPays for the field at center, from the samples measured there and the
-spots recorded within PAYS_LEVEL_BAND levels. Unmeasured: no.
+spots recorded within PAYS_LEVEL_BAND levels. Unmeasured: no. The only field
+known is the best one known: back on it, a new bow in hand, a level-79 archer
+left 2.4 million EXP a minute four levels under it (play, 2026-12-04).
 ================
 */
 export function paysStill( this: Runtime, center: WorldPoint, level: number, below: number ): boolean {
@@ -416,7 +418,7 @@ export function paysStill( this: Runtime, center: WorldPoint, level: number, bel
 	const others = this.spots.filter( p =>
 		Math.abs( p.level - level ) <= PAYS_LEVEL_BAND && Math.hypot( p.x - center.x, p.y - center.y ) > SPOT_FAR_ENOUGH
 	).map( spotRate );
-	return stillPays( below, rate, Math.max( this.areaRate?.best ?? 0, ...others ) );
+	return stillPays( below, rate, Math.max( this.areaRate?.best ?? 0, rate, ...others ) );
 }
 
 /*
@@ -953,7 +955,8 @@ export async function leaveStuckArea( this: Runtime, h: HuntState, why?: string,
 		const mean = costly ? areaLevel( atlas, centre, h.reach ) : undefined;
 		const more = mean === undefined ?
 			undefined :
-			paidMore( this, centre, level, knownRate( this, centre ), { most: mean - 1 } );
+			// Not measured yet, it pays nothing: any good field of its own is better.
+			paidMore( this, centre, level, knownRate( this, centre ) ?? 0, { most: mean - 1, safe: true } );
 		if ( more ) return backTo( this, h, more, stuck[0].toUpperCase() + stuck.slice( 1 ) );
 		const query = {
 			level,
@@ -963,11 +966,9 @@ export async function leaveStuckArea( this: Runtime, h: HuntState, why?: string,
 			window: this.farmWindowNow( level )
 		};
 		const walks = this.journeys.lengthFor( () => traveller( this.client ) );
-		const found = origin &&
-			((mean === undefined ?
-				undefined :
-				await betterArea( atlas, { ...query, origin, window: easierWindow( level, mean ) }, walks )) ??
-				await betterArea( atlas, { ...query, origin }, walks ));
+		const found = origin && (mean === undefined ?
+			await betterArea( atlas, { ...query, origin }, walks ) :
+			await easierArea( atlas, { ...query, origin }, mean, h.reach, walks ));
 		// The search takes a while: the hunt it was for may be gone.
 		if ( this.hunt !== h || this.task || this.held() ) return;
 		if ( !found ) return this.shiftCentre( h, `${stuck} and no other area is found` );

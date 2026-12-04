@@ -11,6 +11,7 @@ moved by what the latest kills said: a full-INT build's ceiling
 
 ===========================================================================
 */
+import { betterArea, speciesAround } from "./areas";
 import { farmWindow, type FarmWindow, PLAIN_WINDOW } from "./farm";
 import { savedBuild } from "./growth";
 import { EASY_WINDOW, type HardFarm, judgeHard, newHardFarm } from "./hard-farm";
@@ -29,6 +30,7 @@ import {
 } from "./spots";
 import { type AreaSample, type HuntState, workingPlan } from "./runtime-shared";
 import type { WorldPoint } from "./geo";
+import type { AtlasEntry } from "./guide";
 import type { Runtime } from "./runtime";
 
 // After a death or a scare the next areas are no stronger for this long.
@@ -41,12 +43,18 @@ const BACK_RIDE = 2500;
 // Too dear in potions, the next field's monsters average this much lower at
 // least, and go down this many levels more.
 const EASIER_BY = 2;
+// With none of those in reach, this much lower and this far down.
+const LITTLE_EASIER = { by: 1, span: 10 } as const;
+// A spot's deaths, worn down by the minutes since, that still count (spots.ts).
+const DIED_THERE = 0.3;
 const EASIER_SPAN = 4;
 
 // A field's rate is read over this many one-minute samples; centres this close
 // are one field.
 export const RATE_SAMPLES = 5;
 export const SAME_AREA = 40;
+// Within this of a spot hunted before, a centre lies in that field (heldField).
+const HELD_NEAR = 100;
 
 const intFarms = new WeakMap<Runtime, IntFarm>();
 const hardFarms = new WeakMap<Runtime, HardFarm>();
@@ -121,7 +129,8 @@ export function paidMore(
 	here: { readonly x: number; readonly y: number; },
 	level: number,
 	rate: number | undefined,
-	want: { readonly most?: number; readonly least?: number; readonly share?: number; } = {}
+	// safe: no field it died in lately.
+	want: { readonly most?: number; readonly least?: number; readonly share?: number; readonly safe?: boolean; } = {}
 ): FarmSpot | undefined {
 	if ( rate === undefined ) return undefined;
 	const reach = RIDING && (!!rideItem( rt.client ) || rt.mallUsable()) ? BACK_RIDE : BACK_WALK;
@@ -131,7 +140,7 @@ export function paidMore(
 			const monsters = spotMonsterLevel( p );
 			return monsters !== undefined && level - monsters < SPOT_UNDER_MOST &&
 				monsters <= (want.most ?? Infinity) &&
-				monsters >= (want.least ?? 0) &&
+				monsters >= (want.least ?? 0) && !(want.safe && p.deaths >= DIED_THERE) &&
 				Math.hypot( p.x - here.x, p.y - here.y ) <= reach;
 		} ),
 		{
@@ -165,9 +174,56 @@ all of them EASIER_BY lower. A level-69 bow at 11 HP potions a minute among leve
 70 was moved "to an easier area" of level 68-70 (play, 2026-12-03).
 ================
 */
-export function easierWindow( level: number, mean: number ): FarmWindow {
-	const above = Math.min( 0, Math.floor( mean - EASIER_BY - level ) );
-	return { below: EASIER_SPAN - above, above, sweet: above, capped: true };
+export function easierWindow( level: number, mean: number, by = EASIER_BY, span = EASIER_SPAN ): FarmWindow {
+	const above = Math.min( 0, Math.floor( mean - by - level ) );
+	return { below: span - above, above, sweet: above, capped: true };
+}
+
+/*
+================
+easierArea
+
+Where a hunt goes from a field that costs too much (its monsters average
+mean): clearly weaker monsters, else a little weaker ones however far down, and
+never the field's own species while others are in reach. A level-79 bow at 28%
+HP was moved from two mages' field to the next of the same two, a level higher,
+and died there eight seconds later (play, 2026-12-04).
+================
+*/
+export async function easierArea(
+	atlas: readonly AtlasEntry[],
+	q: Parameters<typeof betterArea>[1],
+	mean: number,
+	reach: number,
+	walks: Parameters<typeof betterArea>[2]
+): ReturnType<typeof betterArea> {
+	const easier = {
+		...q,
+		shun: new Set( [ ...(q.shun ?? []), ...speciesAround( atlas, q.current, reach ) ] )
+	};
+	return await betterArea( atlas, { ...easier, window: easierWindow( q.level, mean ) }, walks ) ??
+		await betterArea(
+			atlas,
+			{ ...easier, window: easierWindow( q.level, mean, LITTLE_EASIER.by, LITTLE_EASIER.span ) },
+			walks
+		) ??
+		await betterArea( atlas, easier, walks );
+}
+
+/*
+================
+heldField
+
+Whether this character hunted the field around center for SPOT_MIN_MINUTES
+lately: a death there is a mishap, in a field just reached it says what the
+field is.
+================
+*/
+export function heldField( rt: Runtime, center: { readonly x: number; readonly y: number; } ): boolean {
+	return rt.spots.some( p =>
+		Math.hypot( p.x - center.x, p.y - center.y ) <= HELD_NEAR && p.minutes >= SPOT_MIN_MINUTES &&
+		Date.now() - Date.parse( p.seenAt ) < SPOT_FRESH_MS
+	);
 }
 
 /*

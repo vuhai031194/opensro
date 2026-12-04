@@ -18,7 +18,7 @@ import { deadlySpecies, deathsAround, fallingFast, kiteFailing, noteTrouble, sea
 import { Store } from "../src/store";
 import { toWorld } from "../src/geo";
 import type { HuntPlan } from "../src/runtime";
-import { PLAN, scriptedCharacter } from "./reflex-fixture";
+import { holdField, PLAN, scriptedCharacter } from "./reflex-fixture";
 
 function character( store: Store, name: string ): Runtime {
 	const client = { gameplay: null, lastEventSeq: () => 0 } as unknown as HeadlessClient;
@@ -199,6 +199,7 @@ test("A second death in one area within the hour goes to an easier area, though 
 			recovery: { plan: unknown; easier?: boolean; } | null;
 		};
 		const plan = { ...PLAN, ranks: [ "champion" ] };
+		holdField( runtime, plan.center );
 		// Another character's death there is its own.
 		noteTrouble( character( store, "AI_Other" ), plan.center, "death" );
 		inner.deathReflex( plan );

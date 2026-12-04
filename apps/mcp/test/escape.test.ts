@@ -17,7 +17,7 @@ import { ChatGuard } from "../src/policy";
 import { Runtime } from "../src/runtime";
 import { waysAway } from "../src/runtime-escape";
 import type { HuntState } from "../src/runtime-shared";
-import { PLAN } from "./reflex-fixture";
+import { holdField, PLAN } from "./reflex-fixture";
 
 const NOVA = 1192;
 const SHIELD = 8102;
@@ -305,6 +305,35 @@ test("HP held low among ordinary monsters gets the character out", () => {
 	assert.equal( f.h.kite!.swarm, true );
 	assert.equal( f.rt.scares.length, 1 );
 	assert.deepEqual( f.calls, [], "the hunt goes on" );
+});
+
+test("The third retreat from a crowd in two minutes leaves a field not held before", () => {
+	// Play, 2026-12-04: four retreats in 45 s among the mages of Niya, then the death.
+	const retreat = ( f: ReturnType<typeof fixture>, from: number ) => {
+		const mob = { ...f.giant, rank: undefined, level: 58 } as unknown as TrackedEntity;
+		f.h.kite = undefined;
+		f.vitals.hp = 600;
+		for ( const at of [ from, from + 5000, from + 6500 ] ) {
+			f.rt.threatTick( f.h, [ mob ], f.client.localPosition(), 60, at );
+		}
+	};
+	const stranger = fixture( [] );
+	retreat( stranger, NOW );
+	retreat( stranger, NOW + 20000 );
+	assert.deepEqual( stranger.calls, [] );
+	retreat( stranger, NOW + 40000 );
+	assert.deepEqual( stranger.calls, [ "stop", "get away from Giant" ] );
+	const slow = fixture( [] );
+	for ( const at of [ 0, 70000, 140000 ] ) retreat( slow, NOW + at );
+	assert.deepEqual( slow.calls, [], "over two minutes" );
+	const held = fixture( [] );
+	holdField( held.rt, PLAN.center );
+	for ( const at of [ 0, 20000, 40000 ] ) retreat( held, NOW + at );
+	assert.deepEqual( held.calls, [], "a field that paid for ten minutes" );
+	const pinned = fixture( [] );
+	(pinned.h as unknown as { plan: unknown; }).plan = { ...PLAN, stay: true };
+	for ( const at of [ 0, 20000, 40000 ] ) retreat( pinned, NOW + at );
+	assert.deepEqual( pinned.calls, [], "its player's choice" );
 });
 
 test("a giant the hunt did not choose is got away from once and left", () => {

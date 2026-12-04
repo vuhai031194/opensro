@@ -20,7 +20,9 @@ import { betterArea } from "./areas";
 import { fightsGiants } from "./builds";
 import { distance, type WorldPoint } from "./geo";
 import { savedBuild } from "./growth";
+import { paidMore } from "./runtime-farm";
 import { type HuntState, WALK_TASK } from "./runtime-shared";
+import { spotText } from "./spots";
 import type { HuntPlan, Runtime } from "./runtime";
 import { loadAtlas } from "./tools-guide";
 import { traveller } from "./travel";
@@ -327,7 +329,8 @@ export function idleSummary( rt: Runtime ): string {
 ================
 moveOn
 
-Start the hunt again somewhere else a walk reaches, easier after a death;
+Start the hunt again somewhere else a walk reaches, after a death a field of its
+own that paid, else an easier one;
 the old plan when no other area is found or the atlas cannot be read. One
 that must move (mustMove: the old area killed twice) and finds nothing
 easier looks once more at its own level with every trouble spot only
@@ -348,6 +351,9 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false, a
 			this.stuckCentres.push( plan.center );
 			const atlas = await loadAtlas( this.client ), caution = this.areaCaution();
 			const walks = this.journeys.lengthFor( () => traveller( this.client ) );
+			const known = DIED_REASON.test( w.reason ) ?
+				paidMore( this, plan.center, level, 0, { safe: true } ) :
+				undefined;
 			const query = {
 				level: Math.max(
 					1,
@@ -362,8 +368,8 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false, a
 				// The character stands, or fights where it stands, until the answer.
 				quick: true
 			};
-			let found = await betterArea( atlas, query, walks );
-			if ( !found && mustMove ) {
+			let found = known ? undefined : await betterArea( atlas, query, walks );
+			if ( !found && !known && mustMove ) {
 				found = await betterArea( atlas, {
 					...query,
 					level,
@@ -374,7 +380,10 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false, a
 					risky: [ ...caution.risky, ...caution.avoid, ...caution.fled ]
 				}, walks );
 			}
-			if ( found && distance( found.area.center, plan.center ) > 0 ) {
+			if ( known ) {
+				this.client.note( "hunt", `Back to a spot of yours that paid, ${spotText( known )}` );
+				next = { ...plan, center: { x: known.x, y: known.y, dungeon: false }, radius: known.radius };
+			} else if ( found && distance( found.area.center, plan.center ) > 0 ) {
 				next = { ...plan, center: found.area.center, radius: found.area.radius };
 			}
 		}

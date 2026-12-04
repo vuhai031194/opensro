@@ -59,7 +59,7 @@ import type { ChatGuard } from "./policy";
 import { type Rule } from "./rules";
 import { Bench, parseRefusal, RefusalLedger } from "./refusals";
 import { type FarmSpot, spotsFor, spotText } from "./spots";
-import type { Playbook, SavedHunt, Store } from "./store";
+import type { Danger, Playbook, SavedHunt, Store } from "./store";
 import { TICK_MS, PICKUP_TRIES, AMMUNITION, AMMO_SLOT, WALK_TASK, workingPlan, huntRates } from "./runtime-shared";
 import type { HuntState, AreaSample } from "./runtime-shared";
 import {
@@ -368,7 +368,7 @@ export class Runtime {
 	// Escapes and ruinous potion burn: they narrow the farm window (farm.ts).
 	scares: number[] = [];
 	// Where it fled from, kept in the playbook (runtime-escape.ts).
-	dangers: { x: number; y: number; at: number; species?: number; }[] = [];
+	dangers: Danger[] = [];
 	// Where a walk or patrol last stuck (runtime-walk.ts trappedAt).
 	stuckAt: WorldPoint | null = null;
 	// The pinned hunt's centre shifts so far (shiftCentre).

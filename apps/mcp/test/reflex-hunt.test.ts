@@ -15,7 +15,17 @@ import { masteryCost } from "../src/names";
 import type { HeadlessClient } from "../src/client";
 import { MASTERY } from "../src/guide";
 import { type HuntPlan } from "../src/runtime";
-import { TICK_MS, PLAN, scriptedCharacter, refuse, Refusing, STONE, loadStonePrice, bagRow } from "./reflex-fixture";
+import {
+	holdField,
+	TICK_MS,
+	PLAN,
+	scriptedCharacter,
+	refuse,
+	Refusing,
+	STONE,
+	loadStonePrice,
+	bagRow
+} from "./reflex-fixture";
 
 test("A monster hitting the character comes first, whatever the hunt had chosen", () => {
 	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
@@ -136,6 +146,7 @@ test("Dead with a resurrection scroll, the character revives where it fell; unan
 	try {
 		const { client, runtime, state, commands, notes } = scriptedCharacter();
 		client.gameplay.inventory = [ { slot: 21, codename: "ITEM_MALL_RESURRECTION_100P_SCROLL", quantity: 1 } ];
+		holdField( runtime, PLAN.center );
 		runtime.startHunt( PLAN, false );
 		runtime.start();
 		state.dead = true;

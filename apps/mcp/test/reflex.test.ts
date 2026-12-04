@@ -18,13 +18,14 @@ import { places } from "../src/names";
 import type { HeadlessClient } from "../src/client";
 import { fromWorld } from "../src/geo";
 import { type HuntPlan } from "../src/runtime";
-import { TICK_MS, PLAN, scriptedCharacter } from "./reflex-fixture";
+import { holdField, TICK_MS, PLAN, scriptedCharacter } from "./reflex-fixture";
 import { leaveDeadGround } from "../src/runtime-field";
 
 test("A death while hunting revives in town and goes back to the hunt", () => {
 	mock.timers.enable( { apis: [ "setInterval", "Date" ], now: 1_000_000 } );
 	try {
 		const { runtime, state, commands, notes, reviveInTown } = scriptedCharacter();
+		holdField( runtime, PLAN.center );
 		runtime.startHunt( PLAN, false );
 		runtime.start();
 		state.dead = true;
@@ -322,6 +323,7 @@ test("A death on an errand ends it and revives in town; a dead character fires o
 			when: { hp_potions_below: 3 },
 			do: { action: "restock", npc: "Herbalist", item: "hp-potion", quantity: 20 }
 		} ];
+		holdField( runtime, PLAN.center );
 		runtime.startHunt( PLAN, false );
 		runtime.start();
 		runtime.runTask( "low on potions: restock", () => new Promise<string>( () => {} ) );
@@ -505,6 +507,7 @@ test("A death in the area keeps the area as a danger for the others; the first s
 	try {
 		const { runtime, state, notes } = scriptedCharacter();
 		const inner = runtime as unknown as { dangers: { x: number; y: number; }[]; };
+		holdField( runtime, PLAN.center );
 		runtime.startHunt( PLAN, false );
 		runtime.start();
 		state.dead = true;
@@ -754,6 +757,7 @@ test("A second death in a free hunt revives in town and moves to an easier area"
 		const moves: unknown[][] = [];
 		(runtime as unknown as Record<string, unknown>).moveOn = async ( ...args: unknown[] ) =>
 			void moves.push( args );
+		holdField( runtime, PLAN.center );
 		runtime.startHunt( PLAN, false );
 		runtime.start();
 		const dieAndRevive = () => {

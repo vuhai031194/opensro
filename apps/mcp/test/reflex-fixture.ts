@@ -34,6 +34,23 @@ A client that is dead or alive as the test says, records its commands
 and notes, and travels to town when told.
 ================
 */
+// Ten good minutes in the field at center, so that a death there is a mishap (runtime-farm.ts heldField).
+export function holdField( runtime: Runtime, center: { x: number; y: number; } ) {
+	runtime.spots = [ ...runtime.spots, {
+		x: center.x,
+		y: center.y,
+		radius: 60,
+		level: 20,
+		minutes: 10,
+		kills: 100,
+		deaths: 0,
+		exp: 1000000,
+		levelSum: 2000,
+		levelKills: 100,
+		seenAt: new Date().toISOString()
+	} ];
+}
+
 export function scriptedCharacter( store: object | null = null ) {
 	const state = { dead: false, revision: 1, settled: true, at: { x: 6540, y: 1510 } };
 	const commands: { kind: string; choice?: number; slot?: number; }[] = [];

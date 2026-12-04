@@ -24,6 +24,16 @@ const PACK_KEPT_MS = 90 * 60000;
 const SEAT_KEPT_MS = 20 * 60000;
 
 // A place one character found deadly or impassable (troubleSpots).
+// A place this character fled from or died at, and the species that did it; with
+// a level, an ordinary species that killed it at that level.
+export interface Danger {
+	x: number;
+	y: number;
+	at: number;
+	species?: number;
+	level?: number;
+}
+
 export interface TroubleSpot {
 	readonly x: number;
 	readonly y: number;
@@ -68,7 +78,7 @@ export interface Playbook {
 	// A full storage's elixirs may enhance the worn gear (runtime-enhance.ts).
 	enhance?: boolean;
 	// Where the character fled from, and when (runtime-escape.ts).
-	dangers?: { x: number; y: number; at: number; species?: number; }[];
+	dangers?: Danger[];
 	// The Sun pieces last seen in the account storage (wardrobe.ts).
 	stored?: string[];
 	// A hunt is wanted: it starts again by itself (runtime-watchdog.ts).

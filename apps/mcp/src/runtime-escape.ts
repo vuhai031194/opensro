@@ -20,6 +20,7 @@ import { fightsGiants, sturdy } from "./builds";
 import { savedBuild } from "./growth";
 import type { Runtime } from "./runtime";
 import { wornGearCasts } from "./runtime-control";
+import { noteKillers, RETREATS_MOST, stillKills, tooManyRetreats } from "./field-danger";
 import { type HuntState, type Kite, SNOW_SHIELD, workingPlan } from "./runtime-shared";
 import type { TroubleSpot } from "./store";
 
@@ -119,7 +120,7 @@ const DASH_RAY = 900;
 const DASH_RAY_HEIGHT = 10000;
 const ESCAPE_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant", "unique", "titan" ] );
 const DANGER_KEPT_MS = 6 * 60 * 60000;
-const DANGERS_KEPT = 12;
+export const DANGERS_KEPT = 12;
 const SHUN_AFTER = 2;
 // A monster left behind is not fought back for this long.
 const LEFT_MS = 60000;
@@ -177,11 +178,13 @@ and respawn, and 52 of them walled off the fields near Donwhang (playtest,
 export function areaCaution( this: Runtime ) {
 	const own = recentDangers( this.dangers, Date.now() );
 	const times = new Map<number, number>();
-	for ( const d of own ) if ( d.species ) times.set( d.species, (times.get( d.species ) ?? 0) + 1 );
+	for ( const d of own ) if ( d.species && !d.level ) times.set( d.species, (times.get( d.species ) ?? 0) + 1 );
+	const level = this.client.gameplay?.progression?.level ?? 0;
 	// A ranked species that killed any character lately is shunned too.
 	const shun = new Set( [
 		...[ ...times ].filter( ( [, n] ) => n >= SHUN_AFTER ).map( ( [species] ) => species ),
-		...deadlySpecies( this )
+		...deadlySpecies( this ),
+		...own.filter( d => stillKills( d, level, Date.now() ) ).map( d => d.species! )
 	] );
 	const shared = mergeTrouble( sharedTrouble( this ) );
 	// Packs, and the shared board's spots no second account confirms, only
@@ -654,6 +657,11 @@ function swarmed(
 			`HP under ${SWARM_HP_PCT}% for ${SWARM_LOW_MS / 1000} s with ${many} striking: getting clear to recover`
 	);
 	rt.fireBerserk( "getting clear of a crowd" );
+	if ( tooManyRetreats( rt, h, now ) ) {
+		noteKillers( rt, here.point, foes );
+		rt.client.note( "hunt", `${RETREATS_MOST} retreats in two minutes here: this field is too much, leaving it` );
+		fleeToTown( rt, h, nearest );
+	}
 	return true;
 }
 

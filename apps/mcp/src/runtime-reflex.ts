@@ -15,7 +15,9 @@ import { distance, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { walkTo } from "./nav";
 import { itemSearch } from "./names";
 import { RULE_COOLDOWN_S, ruleMatches, type Rule, type RuleView } from "./rules";
+import { noteKillers } from "./field-danger";
 import { deathsAround, diedNear, noteTrouble, sharedTrouble, struckLately } from "./runtime-escape";
+import { heldField } from "./runtime-farm";
 import { TRIP_TIMEOUT_MS, describeGoal, formatDuration } from "./runtime-shared";
 import { crossToward } from "./travel";
 import type { HuntPlan } from "./runtime";
@@ -26,7 +28,8 @@ const RULE_VIEW_RADIUS = 60;
 const FOLLOW_SLACK = 2;
 // The death reflex (reflexes are the runtime's, owner 2026-11-27): a
 // character that dies while hunting revives in town after a moment and
-// goes back to the hunt, stocking up first. A second death in the window
+// goes back to the hunt, stocking up first, when it has held that field for some
+// minutes before; one it had just come to is not walked back to. A second death in the window
 // revives it in town and takes the hunt to an easier area: waiting there for
 // the model left two characters idle (playtest, 2026-11-30); each death
 // after goes easier still (runtime-watchdog.ts moveOn), as a third that
@@ -108,7 +111,8 @@ const FOLLOW_GAP_MS = 1200;
 deathReflex
 
 A death in the middle of a hunt. Unless the playbook revives on its
-own (a revive rule), the character revives and goes back; the second death
+own (a revive rule), the character revives and goes back to a field it has
+held before (runtime-farm.ts heldField), else to an easier one; the second death
 in DEATH_WINDOW_MS, or the second in one area within the hour, moves the
 hunt to an easier area, and the third stays in
 town and asks the model for a safer plan.
@@ -151,11 +155,15 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 	for ( const e of this.client.tracked() ) {
 		if ( fell && e.rank && striking.has( e.gid ) ) noteTrouble( this, fell, "deadly", e.raw.refObjId );
 	}
+	if ( fell ) noteKillers( this, fell, this.client.tracked().filter( e => striking.has( e.gid ) ) );
 	// Fallen while leaving the area (a costly one, a stuck one): it is not
 	// gone back to. One was sent back to an area just judged at 9 potions a
 	// minute (playtest, 2026-12-01).
 	const leaving = !pinned && (!!this.unsticking || this.watch.moving);
-	const again = this.deathTimes.length >= DEATHS_BEFORE_EASIER || onTheWay || leaving || diedHere;
+	// Twelve seconds after it came a level-79 bow was dead, and on its way back
+	// four seconds later (play, 2026-12-04).
+	const newcomer = !pinned && !away && !heldField( this, plan.center );
+	const again = this.deathTimes.length >= DEATHS_BEFORE_EASIER || onTheWay || leaving || diedHere || newcomer;
 	if ( sameWay ) {
 		this.recovery = { plan: null, diedAt: now, askedAt: 0 };
 		this.client.note(
@@ -183,6 +191,8 @@ export function deathReflex( this: Runtime, plan: HuntPlan ) {
 			`Died on the way to ${area} at (${away.x.toFixed( 0 )}, ${
 				away.y.toFixed( 0 )
 			}): reviving in town, then hunting another area, away from that spot (sro_hunt_stop cancels)` :
+			newcomer && this.deathTimes.length < DEATHS_BEFORE_EASIER && !leaving && !diedHere ?
+			`Died in a field not held before, ${area}: reviving in town, then hunting one it knows or an easier one (sro_hunt_stop cancels)` :
 			again ?
 			`Died again hunting around ${area}: reviving in town, then hunting an easier area (sro_hunt_stop cancels)` :
 			`Died hunting around ${area}: reviving, then stocking up and going back (sro_hunt_stop cancels)`
