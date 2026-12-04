@@ -139,12 +139,16 @@ test("The stable is visited for a Grass of Life and for food, as far as a third 
 	assert.ok( stableNeeds( bare.client as never ).some( n => n.name === "item_cos_p_cure_all_02" ) );
 	// Dying often, with the gold for it: up to ten, from half of that down.
 	const grass = { ...bag( 31, "ITEM_COS_P_REVIVAL" ), quantity: 4 };
-	const often = withPet( PET, [ flute( 2 ), grass, bag( 32, "ITEM_COS_P_HGP_POTION_01", 4 ), cures ] );
+	const kits = bag( 33, "ITEM_ETC_COS_HP_POTION_03", 75 );
+	const often = withPet( PET, [ flute( 2 ), grass, bag( 32, "ITEM_COS_P_HGP_POTION_01", 4 ), cures, kits ] );
 	Object.assign( often.g, { progression: { level: 68, gold: 4000000n } } );
 	assert.deepEqual( stableNeeds( often.client as never, 2 ), [] );
 	assert.deepEqual( stableNeeds( often.client as never, 3 )[0], { name: "item_cos_p_revival", quantity: 6 } );
 	grass.quantity = 5;
 	assert.deepEqual( stableNeeds( often.client as never, 3 ), [] );
+	// Play, 2026-12-04: Grass of Life and pills in the bag, so no kit was bought, and 20 lasted 13 minutes.
+	kits.quantity = 74;
+	assert.deepEqual( stableNeeds( often.client as never ), [ { name: "item_etc_cos_hp_potion_03", quantity: 76 } ] );
 });
 
 test("The switch is used once, in a quiet moment, and never when the player put the pet away", async () => {
@@ -177,23 +181,58 @@ test("The switch is used once, in a quiet moment, and never when the player put 
 	assert.ok( called.notes.some( n => /^Attack pet: /.test( n.words ) ) );
 });
 
+const fieldPet = ( hitAgo: number ) => {
+	const scripted = withPet( null, [ flute( 3 ) ] ), now = Date.now();
+	const rt = scripted.runtime as unknown as Runtime & { hitAt: number; };
+	rt.hitAt = now - hitAgo;
+	return { ...scripted, rt, now };
+};
+const settled = () => new Promise( resolve => setImmediate( resolve ) );
+
 test("At the field the hunt holds its next target for the pet, and not for long", async () => {
-	const { runtime, client, g, notes } = withPet( null, [ flute( 3 ) ] );
-	const rt = runtime as unknown as Runtime & { hitAt: number; }, now = Date.now();
-	rt.hitAt = now - 5000;
+	const { rt, client, g, notes, now } = fieldPet( 5000 );
 	assert.equal( holdForPet( rt, now ), true, "just fought: it waits" );
 	assert.equal( holdForPet( rt, now + 10000 ), true );
 	assert.equal( notes.filter( n => /to call the attack pet/.test( n.words ) ).length, 1 );
 	rt.hitAt = now + 11000;
 	assert.equal( holdForPet( rt, now + 12000 ), false, "struck: the hunt goes on" );
+	assert.ok( notes.some( n => /could not be called \(struck after 12 s\): tried again in 96 s/.test( n.words ) ) );
 	assert.equal( holdForPet( rt, now + 13000 ), false, "and does not wait again at once" );
 	client.sleepUntil = async () => {
 		g.cosRecords = [ PET ];
 		return true;
 	};
 	assert.equal( holdForPet( rt, now + 40000 ), true, "quiet: called" );
-	await new Promise( resolve => setImmediate( resolve ) );
+	await settled();
 	assert.equal( holdForPet( rt, now + 41000 ), false, "out: the hunt goes on" );
+});
+
+test("A pause struck in its first second is tried again within half a minute", () => {
+	// Play, 2026-12-04: 10:27:56 paused, 10:27:57 struck, and the next pause at 10:31:58.
+	const { rt, now } = fieldPet( 5000 );
+	assert.equal( holdForPet( rt, now ), true );
+	rt.hitAt = now + 1000;
+	assert.equal( holdForPet( rt, now + 1100 ), false );
+	rt.hitAt = now + 18000;
+	assert.equal( holdForPet( rt, now + 19000 ), false );
+	assert.equal( holdForPet( rt, now + 22000 ), true );
+});
+
+test("A summon the game refuses is asked again while the hunt still holds, and given up in the end", async () => {
+	// Play, 2026-12-04: refused 20 s into the pause, by a second or two, and never asked again in it.
+	const { rt, client, commands, now } = fieldPet( 5000 );
+	const asked = () => commands.filter( x => x.kind === "item-use" ).length;
+	client.sleepUntil = async () => false;
+	for ( let at = 0; at <= 16000; at += 1000 ) assert.equal( holdForPet( rt, now + at ), true );
+	assert.equal( asked(), 1 );
+	for ( let at = 17000; at < 35000; at += 1000 ) {
+		await settled();
+		assert.equal( holdForPet( rt, now + at ), true );
+	}
+	assert.ok( asked() >= 4 && asked() <= 8, `${asked()}` );
+	await settled();
+	assert.equal( holdForPet( rt, now + 35000 ), false, "for another reason: the hunt goes on" );
+	assert.equal( holdForPet( rt, now + 60000 ), false, "quiet or not" );
 });
 
 test("Each character asks for a kind of its own first", () => {

@@ -66,9 +66,19 @@ const MIN_SILK = 1000;
 // The server's battle state (battlestate.go): no summon this long after a hit.
 const QUIET_MS = 21000;
 const SUMMON_RETRY_MS = 30000;
-// A hunt that never is quiet stops for new targets until the pet can be called,
-// this often (holdForPet).
-const PAUSE_AGAIN_MS = 4 * 60000;
+// The last arrow lands after its cast: a summon refused for it is asked again at
+// once, the hunt still holding. One refused by a second waited four minutes more
+// (play, 2026-12-04).
+const REFUSED_AGAIN_MS = 3000;
+// A hunt that never is quiet stops for new targets until the pet can be called
+// (holdForPet), PAUSE_MOST_MS at most. A pause that brought no pet costs what it
+// took: the next comes after PAUSE_SHARE times that, so one struck in its first
+// second is tried again soon. At a fixed four minutes the pet lay dead for 17
+// (play, 2026-12-04).
+const PAUSE_MOST_MS = 35000;
+const PAUSE_LEAST_MS = 20000;
+const PAUSE_SHARE = 8;
+const PAUSE_TOLD_MS = 60000;
 const BUY_RETRY_MS = 60 * 60000;
 const REVIVE_WAIT_MS = 4000;
 // It is ordered onto monsters up to this many levels over it. A new one is
@@ -93,6 +103,9 @@ const KEEP = { revival: 2, food: 4, cure: 50, hp: 20 } as const;
 // minutes, the next errand far off (play, 2026-12-03).
 const RICH = 1000000;
 const REVIVAL_RICH = 5;
+// And the largest kits: a level 80 fox drinks about a hundred an hour, 20 lasted
+// 13 minutes and it died four times in the hour (play, 2026-12-04).
+const HP_RICH = 150;
 // A pet that died DIES_OFTEN times within the hour: more still, and bought again
 // before the last is used. It died six times in half an hour and then lay dead
 // 13 minutes, the Grass of Life gone (play, 2026-12-03).
@@ -101,6 +114,7 @@ const DIES_OFTEN = 3;
 const DEATHS_MS = 60 * 60000;
 const GOLD_SHARE = 0.3;
 const PRICES = { revival: 25000, food: 1000, cure: 81, hp: 400 } as const;
+const PRICE_HP_RICH = 720;
 
 interface PetState {
 	busy: boolean;
@@ -115,9 +129,11 @@ interface PetState {
 	outSlot: number;
 	// When it died, the last DEATHS_MS.
 	deaths: number[];
-	// The pause for a summon: when it began, 0 with none, and when the next may.
+	// The pause for a summon: when it began, 0 with none, when the next may, and
+	// when one was last told.
 	pausedAt: number;
 	pauseAt: number;
+	pauseToldAt: number;
 }
 
 const states = new WeakMap<Runtime, PetState>();
@@ -136,7 +152,8 @@ function stateOf( rt: Runtime ): PetState {
 			outSlot: -1,
 			deaths: [],
 			pausedAt: 0,
-			pauseAt: 0
+			pauseAt: 0,
+			pauseToldAt: -Infinity
 		};
 		states.set( rt, s );
 	}
@@ -227,7 +244,7 @@ export async function summonAttackPet( c: HeadlessClient ): Promise<{ ok: boolea
 }
 
 // The last hit given or taken: no summon for QUIET_MS after it.
-const lastFight = ( rt: Runtime ) => Math.max( rt.hitAt, rt.hunt?.lastAttackAt ?? 0 );
+const lastFight = ( rt: Runtime ) => Math.max( rt.hitAt, rt.hunt?.lastAttackAt ?? 0, rt.hunt?.lastCastAt ?? 0 );
 
 /*
 ================
@@ -247,33 +264,64 @@ function callable( rt: Runtime, atField: boolean ): boolean {
 
 /*
 ================
+endPause
+
+The pause is over without the pet: why is told, and the next is put off by
+what this one took.
+================
+*/
+function endPause( rt: Runtime, s: PetState, now: number, why: string ) {
+	const took = now - s.pausedAt, wait = Math.max( PAUSE_LEAST_MS, took * PAUSE_SHARE );
+	// Its beginning was told, so its end is.
+	if ( s.pauseToldAt === s.pausedAt ) {
+		rt.client.note(
+			"hunt",
+			`The attack pet could not be called (${why} after ${Math.round( took / 1000 )} s): tried again in ${
+				Math.round( wait / 1000 )
+			} s`
+		);
+	}
+	s.pausedAt = 0;
+	s.pauseAt = now + wait;
+}
+
+/*
+================
 holdForPet
 
 At the field with a pet to call and no target: true while the hunt takes no
 new one for it. Called and attacking in one breath, the summon was refused
 each time ("not while in a fight", live, 2026-12-03). Just fought, the hunt
-waits out QUIET_MS, once in PAUSE_AGAIN_MS, and goes on when struck.
+waits out QUIET_MS and goes on when struck.
 ================
 */
 export function holdForPet( rt: Runtime, now: number ): boolean {
 	const s = stateOf( rt );
 	if ( s.busy ) return true;
-	const able = !attackPet( rt.client ) && petWanted( rt ) && now >= s.summonAt && callable( rt, true );
-	if ( !able || rt.attackers().size || s.pausedAt && rt.hitAt > s.pausedAt ) {
+	if ( attackPet( rt.client ) || !petWanted( rt ) || !callable( rt, true ) ) {
 		s.pausedAt = 0;
 		return false;
 	}
-	if ( now - lastFight( rt ) >= QUIET_MS ) {
-		s.pausedAt = 0;
-		void readyAttackPet( rt, true, now );
-		return s.busy;
+	if ( rt.attackers().size || s.pausedAt && rt.hitAt > s.pausedAt ) {
+		if ( s.pausedAt ) endPause( rt, s, now, "struck" );
+		return false;
+	}
+	if ( s.pausedAt && now - s.pausedAt >= PAUSE_MOST_MS ) {
+		endPause( rt, s, now, "refused by the game" );
+		// Quiet as it is, it would hold the hunt again at once.
+		s.summonAt = s.pauseAt;
+		return false;
 	}
 	if ( !s.pausedAt ) {
-		if ( now < s.pauseAt ) return false;
+		const quiet = now - lastFight( rt ) >= QUIET_MS;
+		if ( now < s.summonAt || !quiet && now < s.pauseAt ) return false;
 		s.pausedAt = now;
-		s.pauseAt = now + PAUSE_AGAIN_MS;
-		rt.client.note( "hunt", "A moment without fighting, to call the attack pet" );
+		if ( !quiet && now - s.pauseToldAt >= PAUSE_TOLD_MS ) {
+			s.pauseToldAt = now;
+			rt.client.note( "hunt", "A moment without fighting, to call the attack pet" );
+		}
 	}
+	if ( now - lastFight( rt ) >= QUIET_MS ) void readyAttackPet( rt, true, now );
 	return true;
 }
 
@@ -311,6 +359,7 @@ export async function readyAttackPet( rt: Runtime, atField: boolean, now = Date.
 		}
 		const done = await summonAttackPet( c );
 		if ( done.ok ) c.note( "hunt", `Attack pet: ${done.text}` );
+		else if ( s.pausedAt ) s.summonAt = now + REFUSED_AGAIN_MS;
 	} catch {
 		// No silk, no offer, a full bag: asked again at BUY_RETRY_MS.
 	} finally {
@@ -418,9 +467,10 @@ stableNeeds
 
 What a visit to the Stable-Keeper would buy now: nothing while the pet lives,
 eats and the bag holds a Grass of Life (half the stock of them, for one that
-died deaths >= DIES_OFTEN times lately) and a pill, else everything up to KEEP
-the gold share pays. Pills are bought before the first poison: a fox fell from
-24,357 HP to 1 in two minutes with none (play, 2026-12-04).
+died deaths >= DIES_OFTEN times lately), a pill and, with the gold for them,
+half the kits, else everything up to KEEP the gold share pays. Pills are bought
+before the first poison: a fox fell from 24,357 HP to 1 in two minutes with none
+(play, 2026-12-04).
 ================
 */
 export function stableNeeds( c: HeadlessClient, deaths = 0 ): { name: string; quantity: number; }[] {
@@ -433,9 +483,12 @@ export function stableNeeds( c: HeadlessClient, deaths = 0 ): { name: string; qu
 		hp: count( c, PET_HP )
 	};
 	const hungry = (pet?.satiety ?? HUNGRY) < HUNGRY && !has.food;
-	const gold = Number( c.gameplay?.progression?.gold ?? 0 ), often = gold >= RICH && deaths >= DIES_OFTEN;
-	const keep = { ...KEEP, ...(gold >= RICH ? { revival: often ? REVIVAL_OFTEN : REVIVAL_RICH } : {}) };
-	if ( has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry && has.cure ) return [];
+	const gold = Number( c.gameplay?.progression?.gold ?? 0 ), rich = gold >= RICH;
+	const often = rich && deaths >= DIES_OFTEN;
+	const keep = { ...KEEP, ...(rich ? { revival: often ? REVIVAL_OFTEN : REVIVAL_RICH, hp: HP_RICH } : {}) };
+	const prices = { ...PRICES, ...(rich ? { hp: PRICE_HP_RICH } : {}) };
+	const kits = !rich || has.hp >= HP_RICH / 2;
+	if ( has.revival >= (often ? REVIVAL_OFTEN / 2 : 1) && !hungry && has.cure && kits ) return [];
 	let purse = gold * GOLD_SHARE;
 	const needs: { name: string; quantity: number; }[] = [];
 	for (
@@ -443,12 +496,12 @@ export function stableNeeds( c: HeadlessClient, deaths = 0 ): { name: string; qu
 			[ "revival", "item_cos_p_revival" ],
 			[ "food", "item_cos_p_hgp_potion_01" ],
 			[ "cure", "item_cos_p_cure_all_02" ],
-			[ "hp", "item_etc_cos_hp_potion_02" ]
+			[ "hp", rich ? "item_etc_cos_hp_potion_03" : "item_etc_cos_hp_potion_02" ]
 		] as const
 	) {
-		const quantity = Math.min( keep[what] - has[what], Math.floor( purse / PRICES[what] ) );
+		const quantity = Math.min( keep[what] - has[what], Math.floor( purse / prices[what] ) );
 		if ( quantity <= 0 ) continue;
-		purse -= quantity * PRICES[what];
+		purse -= quantity * prices[what];
 		needs.push( { name, quantity } );
 	}
 	return needs;

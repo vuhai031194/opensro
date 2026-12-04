@@ -9,6 +9,11 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.11 - 2026-12-04
+
+- Thú chiến đấu không còn hết bình máu giữa buổi: dư vàng thì mỗi lần về thành AI mua đủ 150 bình loại lớn nhất.
+- Thú chết được gọi lại sớm hơn nhiều: gọi hụt thì AI thử lại sau vài giây tới vài chục giây, không đợi 4 phút.
+
 ## 0.7.10 - 2026-12-04
 
 - Đường dài đi thẳng một mạch: AI có sẵn bản đồ đường đi, không còn lao về phía đích rồi vào ngõ cụt và quay lại.
