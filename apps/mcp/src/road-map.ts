@@ -30,6 +30,11 @@ export const ROAD_MAP_FORMAT = "sro-road-map";
 // of the ground up to it.
 const SPOT_REACH = 150;
 const OFF_ROAD = 1.3;
+// On a spot: a field's own, or where a walk was measured from. Its ways are the
+// only ones: the field of (-4023, 153) has a spot 148 units off over a cliff, and
+// its way read as 907 units where it is 3,000 round the mountain. A hunt sent
+// there walked to and fro under the cliff (play, 2026-12-04).
+const ON_SPOT = 10;
 export interface RoadMapFile {
 	readonly format: typeof ROAD_MAP_FORMAT;
 	readonly version: 1;
@@ -118,7 +123,7 @@ export class RoadMap {
 		}
 	}
 
-	// The joined spots within SPOT_REACH of a point.
+	// The joined spots within SPOT_REACH of a point, or the one it stands on.
 	private near( p: WorldPoint ): Near[] {
 		const out: Near[] = [], cells = Math.ceil( SPOT_REACH / this.step );
 		const cx = Math.round( p.x / this.step ), cy = Math.round( p.y / this.step );
@@ -130,7 +135,8 @@ export class RoadMap {
 				}
 			}
 		}
-		return out;
+		const on = out.filter( n => n.off <= ON_SPOT ).sort( ( a, b ) => a.off - b.off )[0];
+		return on ? [ on ] : out;
 	}
 
 	/*

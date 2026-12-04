@@ -9,6 +9,7 @@ runtime's state stays in one place.
 
 ===========================================================================
 */
+import { forgetNoWay, noteNoWay, noWayThere } from "./no-way";
 import { closeNpc, holdsReturnScroll, inTown, potionCount, recallToTown } from "./actions";
 import type { TrackedEntity } from "./client";
 import { readyAttackPet } from "./attack-pet";
@@ -162,6 +163,7 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 	) {
 		this.lastPlan = plan;
 		this.save();
+		if ( noWayThere( this, plan ) ) return;
 		const stock = this.leaveTownStock();
 		// A walk the character was walled in on: the reverse return would
 		// lead straight back there.
@@ -405,6 +407,7 @@ export function runTask(
 				failed = true;
 				const why = error instanceof Error ? error.message : String( error );
 				failWhy = why;
+				if ( walkTask && mine.plan ) noteNoWay( this, mine.plan, why );
 				away = !this.client.inWorld() || this.holds.size > 0 || NOT_IN_WORLD.test( why );
 				if ( !away ) closeNpc( this.client );
 				this.client.note( "task-failed", `${name} failed: ${why}` );
@@ -899,6 +902,7 @@ function strikingNow( rt: Runtime, here: WorldPoint, now: number ): Set<number> 
 // A hunt somebody orders begins its way anew: the fights before it, on another
 // way, counted against it and dropped the order (play, 2026-12-03).
 export function newWay( rt: Runtime ) {
+	forgetNoWay( rt );
 	defencesOf.delete( rt );
 	fieldFights.delete( rt );
 }

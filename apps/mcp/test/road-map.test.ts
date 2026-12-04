@@ -135,3 +135,24 @@ test("A short way is planned whole, and a near goal the map goes far round to", 
 	assert.equal( await roadStride( planner, pose( at( 800, 0 ) ), at( 800, 0 ), at( 1200, 0 ) ), undefined );
 	assert.equal( await roadStride( { ask: planner.ask }, pose( at( 0, 0 ) ), at( 0, 0 ), at( 1980, 0 ) ), undefined );
 });
+
+test("A field with a spot of its own is reached by that spot's ways, not over a cliff from the nearest", () => {
+	// The field (500, 450) lies under a cliff: 50 units from the lattice in a line, joined only from the far side.
+	const spots: [number, number][] = [ [ 500, 500 ], [ 400, 500 ], [ 300, 400 ], [ 300, 300 ], [ 400, 300 ], [
+		500,
+		450
+	] ];
+	const ways = spots.slice( 1 ).map( ( _, i ) => [ i, i + 1, 150 ] as const );
+	const map = new RoadMap( { format: ROAD_MAP_FORMAT, version: 1, step: 100, spots, ways } );
+	assert.equal( map.way( at( 500, 500 ), at( 500, 450 ) )!.length, 750 );
+	// Where nothing is known of the goal, the spots by it are all there is.
+	assert.ok( map.way( at( 500, 500 ), at( 500, 420 ) )!.length < 200 );
+	const island = new RoadMap( {
+		format: ROAD_MAP_FORMAT,
+		version: 1,
+		step: 100,
+		spots: [ ...spots, [ 560, 450 ] ],
+		ways: [ ...ways.slice( 0, 4 ), [ 5, 6, 60 ] ]
+	} );
+	assert.equal( island.way( at( 500, 500 ), at( 500, 450 ) ), undefined, "no way known is not one of 60 units" );
+});

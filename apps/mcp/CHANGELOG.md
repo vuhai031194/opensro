@@ -15,6 +15,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Ở bãi quái hay gây thiêu đốt, trúng độc, AI mua thuốc giải cho thú theo mức vừa dùng, tối đa 200 viên.
 - Thú chết được gọi lại sớm hơn nhiều: gọi hụt thì AI thử lại sau vài giây tới vài chục giây, không đợi 4 phút.
 - Bị tường chặn giữa đường, AI bước sang đúng chỗ thoát rồi đi tiếp, không bấm đi bấm lại vào tường.
+- AI không còn chọn bãi nằm sau vách núi vì tưởng có đường ngắn; đường không có thì đổi bãi khác ngay.
 - Vừa phải tháo chạy khỏi một bãi thì AI chưa tìm bãi quái mạnh hơn; yên ổn 5 phút rồi mới tính.
 - Đang nghỉ giữa bãi mà bị đánh thì AI đánh trả, máu thấp thì đọc cuộn về thành, rồi nghỉ tiếp; không đứng chịu đòn tới chết.
 - Bảo AI dùng cuộn về thành lúc đang đánh: nó ngừng đòn trước rồi mới đọc, nên cuộn không còn bị từ chối liên tục.
