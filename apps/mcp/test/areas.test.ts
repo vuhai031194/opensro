@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { walkOrigin } from "../src/actions";
 import { areaLevel, betterArea, reachableAreas, speciesAround, Walks } from "../src/areas";
 import { outgrownWalk } from "../src/outgrown";
-import { toWorld } from "../src/geo";
+import { fromWorld, toWorld } from "../src/geo";
 import { type AtlasEntry, huntAreas } from "../src/guide";
 import type { NavQuery } from "../src/nav";
 
@@ -64,6 +64,26 @@ test("A walk is asked once; no route is remembered, a failing service is not", a
 	const found = new Walks( navAnswering( () => ({ ok: true }) ).nav );
 	assert.equal( Math.round( (await found.length( HOME, AT( 1000, 0 ) ))! ), 100 );
 	assert.equal( await new Walks( null ).length( HOME, AT( 1000, 0 ) ), undefined );
+});
+
+test("The character's own walk starts at its feet, not on the ground under the bridge it stands on", async () => {
+	// Hotan's west gate, play, 2026-12-04: the gorge 600 under it had no way to the smith.
+	const starts: number[] = [];
+	const walks = new Walks( {
+		available: () => true,
+		ask: async ( q: { op: string; from?: { y: number; }; to?: unknown; } ) => {
+			if ( q.op === "height" ) return { id: 0, ok: true, height: -587 };
+			starts.push( q.from!.y );
+			return q.from!.y === 12 ?
+				{ id: 0, ok: true, status: "ready", points: [ q.to ] } :
+				{ id: 0, ok: false, status: "blocked" };
+		}
+	} as unknown as NavQuery );
+	const bridge = { x: -146, y: 42, dungeon: false }, smith = { x: 50, y: 77, dungeon: false };
+	walks.standing = () => ({ point: bridge, wire: fromWorld( bridge.x, bridge.y, 12 ) });
+	assert.equal( Math.round( (await walks.length( bridge, smith ))! ), 199 );
+	assert.equal( await walks.length( { ...bridge, y: 300 }, smith ), null, "another spot is on the ground" );
+	assert.deepEqual( starts, [ 12, -587 ] );
 });
 
 test("Areas no walk reaches are set apart, and the time limit leaves the rest", async () => {

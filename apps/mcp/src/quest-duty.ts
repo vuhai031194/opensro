@@ -62,6 +62,8 @@ const NEAR_NPC = 300;
 // Talk stages one errand follows through.
 const MAX_STAGES = 6;
 // Spawn points this close make one hunting area.
+// A thin field of a quest's monsters is left out this long.
+const THIN_KEPT_MS = 30 * 60000;
 const AREA_SPAN = 80;
 export const AREA_RADIUS = 80;
 // How often new quests are looked for without another reason to go to town.
@@ -164,8 +166,8 @@ function covers( facts: QuestFacts, q: QuestDef, level: number, center: WorldPoi
 ================
 questArea
 
-The nearest spawn of the quest's monsters the character can fight,
-centred on the spawn points around it.
+The nearest spawn of the quest's monsters the character can fight, centred on
+the spawn points around it; none by the fields found thin.
 ================
 */
 export function questArea(
@@ -173,9 +175,12 @@ export function questArea(
 	q: QuestDef,
 	level: number,
 	from: WorldPoint,
-	least = 0
+	least = 0,
+	thin: readonly WorldPoint[] = []
 ): WorldPoint | undefined {
-	const points = spawnPoints( facts, q, level, least );
+	const points = spawnPoints( facts, q, level, least ).filter( p =>
+		thin.every( t => distance( p, t ) > AREA_RADIUS + AREA_SPAN )
+	);
 	let seed: WorldPoint | undefined;
 	for ( const p of points ) {
 		if ( !seed || distance( from, p ) < distance( from, seed ) ) seed = p;
@@ -201,6 +206,8 @@ export interface QuestWorld {
 	readonly skip: ReadonlySet<number>;
 	// Out in the field a quest that pays nothing waits for the next town.
 	readonly inTown: boolean;
+	// Fields of quest monsters found thin lately.
+	readonly thin?: readonly WorldPoint[];
 }
 
 export interface QuestPlan {
@@ -301,7 +308,7 @@ export function questPlan( w: QuestWorld, mayTake: boolean ): QuestPlan {
 	const least = w.who.level - FARM_BELOW;
 	if ( !next.some( q => covers( w.facts, q, w.who.level, w.center, least ) ) ) {
 		for ( const q of movable ) {
-			const at = questArea( w.facts, q, w.who.level, w.from, least );
+			const at = questArea( w.facts, q, w.who.level, w.from, least, w.thin );
 			if ( at && (!area || distance( w.from, at ) < distance( w.from, area.center )) ) {
 				area = { center: at, quest: q.codename, id: q.id };
 			}
@@ -501,6 +508,7 @@ export class QuestDuty {
 	private readonly refused = new Map<number, number>();
 	private readonly unreached = new Map<number, number>();
 	private takeAt = 0;
+	private thin: { readonly at: WorldPoint; readonly until: number; }[] = [];
 
 	constructor(
 		private readonly client: HeadlessClient,
@@ -523,7 +531,8 @@ export class QuestDuty {
 			from,
 			center,
 			skip,
-			inTown: inTown( c )
+			inTown: inTown( c ),
+			thin: this.thin.filter( t => t.until > now ).map( t => t.at )
 		};
 		const due = questPlan( world, false );
 		const mayTake = due.handIn.length > 0 || due.visit.length > 0 || now >= this.takeAt;
@@ -579,6 +588,33 @@ export class QuestDuty {
 			return !!q && !readyToHandIn( r ) && !talking( facts, q, r ) && movesHunt( q ) &&
 				covers( facts, q, level, center, level - FARM_BELOW );
 		} );
+	}
+
+	/*
+	================
+	nextField
+
+	The field around center is too thin: another field of the running quest
+	whose monsters it holds, that a walk reaches. Undefined when no quest keeps
+	the hunt here or it has no other.
+	================
+	*/
+	async nextField(
+		cat: QuestCatalog,
+		center: WorldPoint
+	): Promise<{ readonly center: WorldPoint; readonly quest: string; } | undefined> {
+		const c = this.client, level = c.gameplay?.progression?.level ?? 1, now = Date.now();
+		const facts = await this.facts(), least = level - FARM_BELOW;
+		this.thin = [ ...this.thin.filter( t => t.until > now ), { at: center, until: now + THIN_KEPT_MS } ];
+		const thin = this.thin.map( t => t.at );
+		for ( const r of c.gameplay?.quests ?? [] ) {
+			const q = cat.byId.get( r.refId );
+			if ( !q || readyToHandIn( r ) || talking( facts, q, r ) || !movesHunt( q ) ) continue;
+			if ( !covers( facts, q, level, center, least ) ) continue;
+			const next = questArea( facts, q, level, center, least, thin );
+			if ( next && await this.reaches( next ) ) return { center: next, quest: q.codename };
+		}
+		return undefined;
 	}
 
 	private async errand( w: QuestWorld, plan: QuestPlan, abort: () => boolean ): Promise<string> {

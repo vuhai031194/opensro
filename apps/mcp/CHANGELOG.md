@@ -11,18 +11,18 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 
 ## 0.7.11 - 2026-12-04
 
-- Thú chiến đấu không còn hết bình máu giữa buổi: dư vàng thì mỗi lần về thành AI mua đủ 200 bình loại lớn nhất.
-- Ở bãi quái hay gây thiêu đốt, trúng độc, AI mua thuốc giải cho thú theo mức vừa dùng, tối đa 200 viên.
-- Thú chết được gọi lại sớm hơn nhiều: gọi hụt thì AI thử lại sau vài giây tới vài chục giây, không đợi 4 phút.
-- Bị tường chặn giữa đường, AI bước sang đúng chỗ thoát rồi đi tiếp, không bấm đi bấm lại vào tường.
-- Giữ 30 viên luyện khí mỗi loại tính cả trong kho, phần dư đem bán, nên kho không còn đầy làm dở lượt quay Magic POP.
-- AI tránh các phiến đá mà bước lên là bị nhốt, phải đọc cuộn mới thoát; đã thoát thì không dùng cuộn quay lại chỗ đó.
-- AI không còn chọn bãi nằm sau vách núi vì tưởng có đường ngắn; đường không có thì đổi bãi khác ngay.
-- Vừa phải tháo chạy khỏi một bãi thì AI chưa tìm bãi quái mạnh hơn; yên ổn 5 phút rồi mới tính.
 - Đang nghỉ giữa bãi mà bị đánh thì AI đánh trả, máu thấp thì đọc cuộn về thành, rồi nghỉ tiếp; không đứng chịu đòn tới chết.
 - Bảo AI dùng cuộn về thành lúc đang đánh: nó ngừng đòn trước rồi mới đọc, nên cuộn không còn bị từ chối liên tục.
-- Sau khi đã ghé tiệm, AI không còn đứng chờ vài giây trước mỗi chuyến đi, và thoát về thành xong là đi săn lại ngay.
+- Thoát về thành xong là đi săn lại ngay; và không còn đứng chờ vài giây trước mỗi chuyến đi sau khi đã ghé tiệm.
+- Ở bãi lạ, bị khổng lồ làm choáng là AI rút; vừa tháo chạy thì 5 phút yên ổn mới tìm bãi quái mạnh hơn.
+- AI tránh phiến đá bước lên là bị nhốt, bãi nằm sau vách núi; bị tường chặn thì bước sang đúng chỗ thoát.
+- Đứng trên cầu hay cổng, AI tính đường từ đúng chỗ đang đứng, không còn chạy vòng ra xa để tới tiệm ngay gần.
+- Thú chiến đấu có đủ bình máu (200) và thuốc giải theo mức vừa dùng cho cả buổi săn, khi dư vàng.
+- Thú chết được gọi lại sớm hơn nhiều: gọi hụt thì AI thử lại sau vài giây tới vài chục giây, không đợi 4 phút.
 - Mỗi thành AI xem tiệm giáp của thành đó; trước đây xem ở Đôn Hoàng rồi thì bỏ qua đồ cấp cao hơn ở Hoà Điền.
+- Giữ 30 viên luyện khí mỗi loại tính cả trong kho, phần dư đem bán, nên kho không còn đầy làm dở lượt quay Magic POP.
+- Bãi nhiệm vụ ít quái thì AI sang ổ khác của chính loài quái đó, không chạy về bãi cũ rồi lại quay đi.
+- Nhiều AI cùng chơi thì giữ chỗ bãi ngay khi bắt đầu đi, nên ít dồn vào một bãi.
 
 ## 0.7.10 - 2026-12-04
 

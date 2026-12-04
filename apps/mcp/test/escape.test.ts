@@ -307,6 +307,21 @@ test("HP held low among ordinary monsters gets the character out", () => {
 	assert.deepEqual( f.calls, [], "the hunt goes on" );
 });
 
+test("Stunned by a giant in a field not held before, it is left; in one held it is fought on", () => {
+	// Play, 2026-12-04: five seconds of it at full strength, shot on, stunned again and dead.
+	const daze = ( f: ReturnType<typeof fixture> ) => {
+		f.vitals.hp = 2400;
+		(f.vitals as { abnormal?: number; }).abnormal = 0x4000;
+		f.rt.threatTick( f.h, [ f.giant as unknown as TrackedEntity ], f.client.localPosition(), 60, NOW );
+		return f.h.kite;
+	};
+	const stranger = fixture( [] );
+	assert.equal( daze( stranger )?.leaving, true );
+	const held = fixture( [] );
+	holdField( held.rt, PLAN.center );
+	assert.equal( daze( held ), undefined, "80% HP in a field it knows" );
+});
+
 test("The third retreat from a crowd in two minutes leaves a field not held before", () => {
 	// Play, 2026-12-04: four retreats in 45 s among the mages of Niya, then the death.
 	const retreat = ( f: ReturnType<typeof fixture>, from: number ) => {

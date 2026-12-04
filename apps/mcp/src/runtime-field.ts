@@ -35,6 +35,7 @@ import { noteTrap } from "./reverse";
 import { emptyField, patrolPoints } from "./patrol";
 import { patrolStep } from "./patrol-step";
 import { noteKept } from "./runtime-stay";
+import { moveFromThin } from "./quest-thin";
 import { traveller, viaText } from "./travel";
 import { fmtPoint } from "./context";
 import { loadAtlas } from "./tools-guide";
@@ -351,9 +352,7 @@ export function thinArea( this: Runtime, h: HuntState, level: number ): boolean 
 		if ( auto ) void this.leaveArea( h, level, thin );
 		return false;
 	}
-	this.client.note( "hunt", `${thin}: moving to the remembered farm spot ${spotText( spot )}` );
-	this.startHunt( { ...h.plan, center: { x: spot.x, y: spot.y, dungeon: false }, radius: spot.radius } );
-	return true;
+	return moveFromThin( this, h, thin, spot );
 }
 
 /*

@@ -8,9 +8,10 @@ quest-duty.test.ts - what the hunt's quest errands choose
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { QuestRecord } from "@/engine/contracts/gameplay";
-import { toWorld } from "../src/geo";
+import { distance, toWorld } from "../src/geo";
 import {
 	nextStage,
+	questArea,
 	questHunt,
 	questPlan,
 	type QuestFacts,
@@ -226,4 +227,21 @@ test("The quest dump's base64 rank bytes are read as numbers", () => {
 		JSON.stringify( [ quest( 3, { objectives: [ { kind: 2, kill: [ "TIGER" ], killRanks: "AQ==" as never } ] } ) ] )
 	);
 	assert.deepEqual( loadQuestCatalog( path ).byId.get( 3 )!.objectives[0]!.killRanks, [ 1 ] );
+});
+
+test("A quest's thin field gives way to the next of its monsters' fields, one not thin", () => {
+	const atlas = [ {
+		refObjId: 1,
+		name: "tiger",
+		nameKey: "t",
+		level: 10,
+		points: [ 100, 1500, 1900, 9000 ].map( x => ({ regionId: REGION, x, z: 0 }) )
+	} ];
+	const facts = { ...FACTS, atlas }, q = QUESTS[0]!;
+	const near = questArea( facts, q, 10, HERE )!;
+	assert.ok( distance( near, AT( 100, 0 ) ) < 1 );
+	// 80 units of field and 80 of span round the thin one: the next two go together.
+	const next = questArea( facts, q, 10, near, 0, [ near ] )!;
+	assert.ok( distance( next, AT( 1900, 0 ) ) < 1, `${next.x}` );
+	assert.equal( questArea( facts, q, 10, near, 0, [ near, next, AT( 9000, 0 ) ] ), undefined );
 });

@@ -16,7 +16,7 @@ move to a better area (runtime areaTick) rank by it.
 */
 import { EXHAUSTED, FAR_PLAN, measureByStrides } from "./nav-stride";
 import { readFileSync, writeFileSync } from "node:fs";
-import { fromWorld, type WorldPoint, distance, toWorld } from "./geo";
+import { fromWorld, type WirePose, type WorldPoint, distance, toWorld } from "./geo";
 import { type FarmWindow, PLAIN_WINDOW } from "./farm";
 import { type AtlasEntry, DISTANCE_SCALE, type HuntArea, huntAreas } from "./guide";
 import type { NavQuery } from "./nav";
@@ -78,6 +78,8 @@ const DENSE_SHARE = 0.5;
 // A walk this long in a straight line is looked up on the road map; a shorter
 // one the planner answers at once, to the unit.
 const ROAD_ASK = 300;
+// A walk from this near the character starts at its feet.
+const AT_FEET = 3;
 
 // A walk's length in map units; null when no walk reaches; undefined when
 // the route service cannot be asked.
@@ -103,6 +105,11 @@ and a kept one shut routes for hours (play, same day).
 export class Walks {
 	private readonly asked = new Map<string, Promise<Walk>>();
 	private readonly kept = new Map<string, KeptWalk>();
+	// Where the character stands (runtime.ts): its own walks start at its feet. On
+	// the bridge of Hotan's west gate the ground under it is the gorge's, 600 down,
+	// with no way out: for a smith 200 units off it rode three minutes round by the
+	// dock (play, 2026-12-04).
+	standing: (() => { readonly point: WorldPoint; readonly wire: WirePose; } | undefined) | undefined;
 
 	// map: the walks worked out beforehand (walk-map.ts), asked first.
 	constructor(
@@ -160,10 +167,13 @@ export class Walks {
 		if ( !nav?.available() || from.dungeon || to.dungeon ) return undefined;
 		// A long walk, and one the search gave up on, is measured a stride at
 		// a time (nav-stride.ts).
-		const strides = async () =>
-			await measureByStrides( nav, await onGround( nav, from ), from, await onGround( nav, to ), to );
+		const me = this.standing?.(), feet = me && !me.point.dungeon && distance( me.point, from ) <= AT_FEET;
+		const start = feet ?
+			{ region: me.wire.regionId, x: me.wire.x, y: me.wire.y, z: me.wire.z } :
+			await onGround( nav, from );
+		const strides = async () => await measureByStrides( nav, start, from, await onGround( nav, to ), to );
 		if ( distance( from, to ) > FAR_PLAN ) return await strides();
-		const route = await routeBetween( nav, from, to );
+		const route = await nav.ask( { op: "route", smooth: true, from: start, to: await onGround( nav, to ) } );
 		if ( route.status === EXHAUSTED ) return await strides();
 		if ( route.ok && route.points?.length ) {
 			let length = 0, at = from;

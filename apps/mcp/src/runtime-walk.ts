@@ -166,6 +166,9 @@ export function startHunt( this: Runtime, request: HuntPlan, approach = true, re
 		this.lastPlan = plan;
 		this.save();
 		if ( noWayThere( this, plan ) ) return;
+		// Taken as the walk begins: three characters chose one field in six
+		// minutes, each while another was on its way there (play, 2026-12-04).
+		seatHunt( this, plan.center, plan.radius, true );
 		const stock = this.leaveTownStock();
 		// A walk the character was walled in on: the reverse return would
 		// lead straight back there.

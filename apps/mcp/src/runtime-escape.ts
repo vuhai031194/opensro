@@ -14,6 +14,7 @@ runs with the Runtime as its this, and the class binds it by name.
 
 ===========================================================================
 */
+import { heldField } from "./runtime-farm";
 import type { TrackedEntity } from "./client";
 import { distance, distanceToSegment, fromWorld, toWorld, type WorldPoint } from "./geo";
 import { fightsGiants, sturdy } from "./builds";
@@ -742,7 +743,12 @@ export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: numbe
 	const losing = sturdy( build ) && !!attacker.rank && GIANT_RANKS.has( attacker.rank ) ?
 		LOSING_HP_PCT :
 		KITE_HP_PCT;
-	if ( pct >= losing && !fast ) return false;
+	// Stunned by a giant in a field it has not held before: away as soon as it can
+	// move. A level-90 bow came out of five seconds of it, shot on to 55%, was
+	// stunned again and dead nine seconds later (play, 2026-12-04).
+	const dazed = !!attacker.rank && GIANT_RANKS.has( attacker.rank ) && stunned( this ) &&
+		!heldField( this, (h.returnTo ?? h.plan).center );
+	if ( pct >= losing && !fast && !dazed ) return false;
 	const tooStrong = (!!attacker.rank && ESCAPE_RANKS.has( attacker.rank )) ||
 		(attacker.level ?? 0) >= level + this.strongGap( level );
 	if ( !tooStrong ) return false;
@@ -753,7 +759,7 @@ export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: numbe
 	const rounds = last && !gained ? last.rounds + 1 : 1;
 	h.kites.set( attacker.gid, { rounds, hp: attacker.hp } );
 	const leaving = !followed &&
-		(rounds > KITE_ROUNDS || h.skipped.has( attacker.gid ) ||
+		(dazed || rounds > KITE_ROUNDS || h.skipped.has( attacker.gid ) ||
 			leftAtOnce( h, attacker, fightsGiants( build ) ));
 	h.kite = {
 		gid: attacker.gid,
@@ -781,6 +787,13 @@ export function escapeFrom( this: Runtime, attacker: TrackedEntity, level: numbe
 	if ( !leaving && pct < DASH_FIRST_PCT ) leaveForGood( this, h, h.kite, attacker, pct );
 	this.fireBerserk( `getting clear of ${attacker.name}` );
 	return true;
+}
+
+// Stunned: the native abnormal bit 14.
+const STUN_BIT = 0x4000;
+function stunned( rt: Runtime ): boolean {
+	const me = rt.client.localGid();
+	return ((rt.client.gameplay?.vitals?.find( v => v.gid === me )?.abnormal ?? 0) & STUN_BIT) !== 0;
 }
 
 /*

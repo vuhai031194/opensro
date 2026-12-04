@@ -85,6 +85,7 @@ export function newClient( ctx: Ctx, key = ctx.env.SRO_CHARACTER_KEY ): Headless
 }
 
 function newRuntime( ctx: Ctx, c: HeadlessClient, character: string ): Runtime {
+	if ( ctx.walks ) ctx.walks.standing = () => c.localPosition();
 	return new Runtime( {
 		client: c,
 		nav: ctx.nav,
