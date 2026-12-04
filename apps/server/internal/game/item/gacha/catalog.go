@@ -5,7 +5,9 @@ package gacha
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -276,6 +278,24 @@ func (c *Catalog) loadNpcMap(path string) error {
 		c.alternateSetIDByNpc[uint32(npcRef)] = uint8(alternateSetID)
 		return nil
 	})
+}
+
+/*
+================
+RewardRefObjIDs
+
+Every reward a winning coupon can carry.
+================
+*/
+func (c *Catalog) RewardRefObjIDs() []uint32 {
+	if c == nil {
+		return nil
+	}
+	seen := make(map[uint32]bool, len(c.prizesByEntry))
+	for _, prize := range c.prizesByEntry {
+		seen[prize.RewardRefObjID] = true
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // PrizeForNpc validates that entryID belongs to the exact set displayed by
