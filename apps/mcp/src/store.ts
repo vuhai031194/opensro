@@ -32,6 +32,8 @@ export interface Danger {
 	at: number;
 	species?: number;
 	level?: number;
+	// The mean level of the ordinary monsters that did it (field-danger.ts).
+	foes?: number;
 }
 
 export interface TroubleSpot {

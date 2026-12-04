@@ -124,12 +124,14 @@ areaOutgrown
 Whether an area's monsters are too weak: further under the character than
 its window goes, FAST_BELOW while it levels fast, or, with the Sun set, not
 above it at all; or too hard for it (hard-farm.ts). Capped (full INT): more than INT_SPAN under the character,
-the owner's 1-5 (2026-11-30).
+the owner's 1-5 (2026-11-30); capped by what killed it, under that window.
 ================
 */
 export function areaOutgrown( level: number, mean: number, window: FarmWindow ): boolean {
 	// Capped: left too, when its monsters average above the ceiling.
-	if ( window.capped ) return mean > level + window.above + 0.5 || level - mean > INT_SPAN + 0.5;
+	if ( window.capped ) {
+		return mean > level + window.above + 0.5 || level - mean > (window.beaten ? window.below : INT_SPAN) + 0.5;
+	}
 	if ( window.fast ) return level - mean >= FAST_BELOW;
 	if ( window.above > PLAIN_WINDOW.above ) return mean < level + 1;
 	return tooHard( window, level, mean ) || level - mean >= window.below + 1;

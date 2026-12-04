@@ -356,17 +356,18 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false, a
 			const known = DIED_REASON.test( w.reason ) ?
 				paidMore( this, plan.center, level, 0, { safe: true } ) :
 				undefined;
+			const window = this.farmWindowNow( level );
+			// The window of a beaten character is already the easier one.
+			const down = DIED_REASON.test( w.reason ) && !window.beaten ?
+				EASIER_LEVELS * Math.max( 1, this.deathTimes.length - 1 ) :
+				0;
 			const query = {
-				level: Math.max(
-					1,
-					level -
-						(DIED_REASON.test( w.reason ) ? EASIER_LEVELS * Math.max( 1, this.deathTimes.length - 1 ) : 0)
-				),
+				level: Math.max( 1, level - down ),
 				origin,
 				current: plan.center,
 				supply: placePoints( "Herbalist" ),
 				...caution,
-				window: this.farmWindowNow( level ),
+				window,
 				// The character stands, or fights where it stands, until the answer.
 				quick: true
 			};
@@ -375,7 +376,7 @@ export async function moveOn( this: Runtime, plan: HuntPlan, mustMove = false, a
 				found = await betterArea( atlas, {
 					...query,
 					level,
-					window: undefined,
+					window: window.beaten ? window : undefined,
 					avoid: [],
 					fled: [],
 					shun: new Set<number>(),

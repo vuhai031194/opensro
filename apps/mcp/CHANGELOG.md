@@ -14,8 +14,8 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Đang nghỉ giữa bãi mà bị đánh thì AI đánh trả, máu thấp thì đọc cuộn về thành, rồi nghỉ tiếp; không đứng chịu đòn tới chết.
 - Bảo AI dùng cuộn về thành lúc đang đánh: nó ngừng đòn trước rồi mới đọc, nên cuộn không còn bị từ chối liên tục.
 - Thoát về thành xong là đi săn lại ngay; và không còn đứng chờ vài giây trước mỗi chuyến đi sau khi đã ghé tiệm.
-- Bị cả nhóm đánh dồn, máu tụt nhanh là AI đọc ngay cuộn về thành tức thời, không chờ tới lúc chỉ còn 15% máu.
-- Ở bãi lạ, bị khổng lồ làm choáng là AI rút; vừa tháo chạy thì 5 phút yên ổn mới tìm bãi quái mạnh hơn.
+- Bị từ 3 quái đánh dồn, máu tụt nhanh dưới 65% là AI đọc ngay cuộn về thành tức thời, không chờ tới lúc sắp chết.
+- Thua quái thường hai lần thì AI xuống bãi thấp hơn 2 cấp và ở lại đó vài giờ; ở bãi lạ, bị khổng lồ làm choáng là rút.
 - AI tránh phiến đá bước lên là bị nhốt, bãi nằm sau vách núi; bị tường chặn thì bước sang đúng chỗ thoát.
 - Đứng trên cầu hay cổng, AI tính đường từ đúng chỗ đang đứng, không còn chạy vòng ra xa để tới tiệm ngay gần.
 - Thú chiến đấu có đủ bình máu (200) và thuốc giải theo mức vừa dùng cho cả buổi săn, khi dư vàng.

@@ -257,7 +257,7 @@ export class Runtime {
 	goals: Goal[] = [];
 	follow: { name: string; distance: number; } | null = null;
 	// The running errand, and the hunt it resumes afterwards (runTask).
-	task: { name: string; startedAt: number; plan?: HuntPlan | null; } | null = null;
+	task: { name: string; startedAt: number; plan?: HuntPlan | null; fled?: HuntPlan; } | null = null;
 	lastPlan: HuntPlan | null = null;
 	hunt: HuntState | null = null;
 	timer: ReturnType<typeof setInterval> | null = null;
@@ -887,7 +887,7 @@ export class Runtime {
 				// character revives in town as a hunt death does, going back to
 				// the hunt the errand came from. Left alone it lay dead while the
 				// errand's walk failed (playtest, 2026-11-27).
-				const plan = this.task.plan ?? null;
+				const plan = this.task.plan ?? this.task.fled ?? null;
 				this.cancelTask( "character died" );
 				if ( plan ) this.deathReflex( plan );
 				else this.recovery = { plan: null, diedAt: Date.now(), askedAt: 0 };

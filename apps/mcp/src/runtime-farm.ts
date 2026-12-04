@@ -13,6 +13,7 @@ moved by what the latest kills said: a full-INT build's ceiling
 */
 import { betterArea, speciesAround } from "./areas";
 import { farmWindow, type FarmWindow, PLAIN_WINDOW } from "./farm";
+import { beatenWindow } from "./field-danger";
 import { savedBuild } from "./growth";
 import { EASY_WINDOW, type HardFarm, judgeHard, newHardFarm } from "./hard-farm";
 import { type IntFarm, intWindow, judgeKills, newIntFarm } from "./int-farm";
@@ -95,12 +96,16 @@ export function judgeFarm( rt: Runtime, level: number ) {
 ================
 farmWindowNow
 
-The monster levels to farm now.
+The monster levels to farm now: under what beat the character lately, first.
 ================
 */
 export function farmWindowNow( this: Runtime, level: number ): FarmWindow {
-	if ( fullInt( this ) ) return intWindow( intFarmOf( this ).step );
-	const now = Date.now();
+	const now = Date.now(), beaten = beatenWindow( this.dangers, level, now );
+	if ( fullInt( this ) ) {
+		const int = intWindow( intFarmOf( this ).step );
+		return beaten && beaten.above < int.above ? beaten : int;
+	}
+	if ( beaten ) return beaten;
 	const geared = farmWindow( this.client.gameplay?.inventory ?? [], level, this.deathTimes, now, this.scares );
 	const window = geared === PLAIN_WINDOW && hardFarmOf( this ).easy ? EASY_WINDOW : geared;
 	// A death or a scare lately: no reaching up.
@@ -134,12 +139,14 @@ export function paidMore(
 ): FarmSpot | undefined {
 	if ( rate === undefined ) return undefined;
 	const reach = RIDING && (!!rideItem( rt.client ) || rt.mallUsable()) ? BACK_RIDE : BACK_WALK;
-	const caution = rt.areaCaution();
+	const caution = rt.areaCaution(), window = rt.farmWindowNow( level );
+	const most = Math.min( want.most ?? Infinity, window.beaten ? level + window.above : Infinity );
+	const under = window.beaten ? window.below : SPOT_UNDER_MOST;
 	return knownBetter(
 		rt.spots.filter( p => {
 			const monsters = spotMonsterLevel( p );
-			return monsters !== undefined && level - monsters < SPOT_UNDER_MOST &&
-				monsters <= (want.most ?? Infinity) &&
+			return monsters !== undefined && level - monsters < under &&
+				monsters <= most &&
 				monsters >= (want.least ?? 0) && !(want.safe && p.deaths >= DIED_THERE) &&
 				Math.hypot( p.x - here.x, p.y - here.y ) <= reach;
 		} ),

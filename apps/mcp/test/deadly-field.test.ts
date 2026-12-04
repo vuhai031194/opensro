@@ -11,9 +11,10 @@ seconds into the field it had died in before, it was on its way back there.
 */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { calmAt, noteKillers } from "../src/field-danger";
+import { beatenWindow, calmAt, noteKillers } from "../src/field-danger";
 import { areaCaution } from "../src/runtime-escape";
 import { easierArea, paidMore } from "../src/runtime-farm";
+import { areaOutgrown } from "../src/outgrown";
 import { paysStill } from "../src/runtime-field";
 import type { HuntPlan, Runtime } from "../src/runtime";
 import type { HuntState } from "../src/runtime-shared";
@@ -133,4 +134,57 @@ test("Driven off a moment ago, no stronger field is looked for; five calm minute
 	assert.equal( (await check( 90, [ now - 12000 ] )).moved, 1, "seven levels over the field it goes" );
 	assert.equal( calmAt( { scares: [], deathTimes: [ now - MINUTE ] }, now ), now + 4 * MINUTE, "a death counts too" );
 	assert.equal( calmAt( { scares: [], deathTimes: [] }, now ), 0 );
+});
+
+test("Beaten twice by ordinary monsters, it farms two levels under them and stays there", () => {
+	// Play, 2026-12-04: level 90, dead of levels 85-87, then 88, and sent on to "its level".
+	const MINUTE = 60000, HOUR = 60 * MINUTE, now = Date.now();
+	const { runtime, client } = atLevel( 90 );
+	const foes = ( ...levels: number[] ) =>
+		levels.map( level =>
+			({ kind: "monster", rank: "", level, raw: { refObjId: level } }) as unknown as TrackedEntity
+		);
+	const level = ( at: number ) => Object.assign( client.gameplay, { progression: { level: at, masteries: [] } } );
+	const window = ( at = 90 ) => runtime.farmWindowNow( at );
+	noteKillers( runtime, { x: 10, y: 20 }, foes( 85, 87 ) );
+	assert.ok( !window().beaten, "once is a mishap" );
+	noteKillers( runtime, { x: 10, y: 20 }, foes( 85, 87 ) );
+	assert.ok( !window().beaten, "driven off and dead of it a moment later: one fight" );
+	for ( const d of runtime.dangers ) d.at -= 50 * MINUTE;
+	noteKillers( runtime, { x: -5000, y: 20 }, foes( 88 ) );
+	assert.equal( 90 + window().above, 84 );
+	assert.equal( areaOutgrown( 90, 88, window() ), true, "too strong: left" );
+	for ( const mean of [ 84, 83, 81 ] ) {
+		assert.equal( areaOutgrown( 90, mean, window() ), false, `level ${mean} is kept, the level gap or not` );
+	}
+	// A field of its own that paid more is no reason to go back up.
+	holdField( runtime, { x: 800, y: 0 } );
+	const spot = runtime.spots[0]!;
+	const monsters = ( at: number ) => runtime.spots = [ { ...spot, level: 90, levelSum: at * 100 } ];
+	monsters( 88 );
+	assert.equal( paidMore( runtime, { x: 0, y: 0 }, 90, 0 ), undefined );
+	monsters( 84 );
+	assert.ok( paidMore( runtime, { x: 0, y: 0 }, 90, 0 ) );
+	level( 93 );
+	assert.ok( !window( 93 ).beaten, "three levels on it tries again" );
+	assert.equal( beatenWindow( runtime.dangers, 90, now + 6 * HOUR + MINUTE ), undefined, "or six hours on" );
+	const weak = [ { at: now, foes: 70 }, { at: now - HOUR, foes: 70 } ].map( d => ({ ...d, x: 0, y: 0, level: 90 }) );
+	assert.equal( beatenWindow( weak, 90, now )?.above, -7, "kills further under pay next to nothing" );
+	const apart = [ now, now - 3 * HOUR ].map( at => ({ at, foes: 88, x: 0, y: 0, level: 90 }) );
+	assert.equal( beatenWindow( apart, 90, now ), undefined, "hours apart" );
+});
+
+test("Dead on the way out of a field, the character has died of that field", () => {
+	type Inner = {
+		task: unknown;
+		tick(): void;
+		deathReflex( plan: HuntPlan ): void;
+	};
+	const { runtime, client } = atLevel( 79 );
+	const inner = runtime as unknown as Inner, died: HuntPlan[] = [];
+	inner.deathReflex = plan => void died.push( plan );
+	inner.task = { name: "get away from Giant", startedAt: Date.now(), plan: null, fled: PLAN };
+	client.isDead = () => true;
+	inner.tick();
+	assert.deepEqual( died, [ PLAN ] );
 });

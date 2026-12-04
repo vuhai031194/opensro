@@ -21,8 +21,7 @@ import { fightsGiants, sturdy } from "./builds";
 import { savedBuild } from "./growth";
 import type { Runtime } from "./runtime";
 import { wornGearCasts } from "./runtime-control";
-import { holdsInstantReturn } from "./actions";
-import { noteKillers, RETREATS_MOST, stillKills, tooManyRetreats } from "./field-danger";
+import { noteKillers, RETREATS_MOST, stillKills, tooManyRetreats, winningFast } from "./field-danger";
 import { type HuntState, type Kite, SNOW_SHIELD, workingPlan } from "./runtime-shared";
 import type { TroubleSpot } from "./store";
 
@@ -38,12 +37,6 @@ const KITE_SETTLE_MS = 3000;
 // with neither ready only the return to town is left.
 const DASH_FIRST_PCT = 25;
 const LAST_RESORT_PCT = 15;
-// With the instant return scroll the last resort comes sooner, HP falling fast:
-// under CROWD_LOST_PCT with a crowd striking, SINGLE_LOST_PCT with one. Four stone
-// soldiers took a level-90 bow from 77% to 25% in two seconds, and it died six
-// seconds later, two potions and a freeze on, the scroll unread (play, 2026-12-04).
-const CROWD_LOST_PCT = 35;
-const SINGLE_LOST_PCT = 20;
 // A monster fought this many rounds with no ground gained on it is left.
 const KITE_ROUNDS = 3;
 // A blow counts this long: between two casts of its own a monster is in no
@@ -664,6 +657,11 @@ function swarmed(
 			`HP falling fast (${pct}%) with ${many} striking: getting clear to recover` :
 			`HP under ${SWARM_HP_PCT}% for ${SWARM_LOW_MS / 1000} s with ${many} striking: getting clear to recover`
 	);
+	if ( fast && winningFast( rt, foes.length, pct ) ) {
+		noteKillers( rt, here.point, foes );
+		fleeToTown( rt, h, nearest );
+		return true;
+	}
 	rt.fireBerserk( "getting clear of a crowd" );
 	if ( tooManyRetreats( rt, h, now ) ) {
 		noteKillers( rt, here.point, foes );
@@ -837,6 +835,8 @@ function fleeToTown( rt: Runtime, h: HuntState, foe: TrackedEntity ) {
 	rt.stopHunt( `escaping ${foe.rank ? `${foe.rank} ` : ""}${foe.name}: nothing here shakes it off` );
 	rt.lastPlan = plan;
 	rt.runTask( `get away from ${foe.name}`, () => rt.getAway(), false );
+	// Dead on the way out is dead of this field (deathReflex).
+	if ( rt.task ) rt.task.fled = plan;
 }
 
 /*
@@ -943,8 +943,7 @@ export function kiteTick(
 	// Chased or not: one held HP at 12 to 30 percent for 77 s, resting and
 	// kiting by turns, to the death.
 	const failing = kiteFailing( this, pct, now );
-	const lost = chased && pct < (striking.size >= SWARM_CROWD ? CROWD_LOST_PCT : SINGLE_LOST_PCT) &&
-		fallingFast( this, now ) && holdsInstantReturn( this.client );
+	const lost = chased && fallingFast( this, now ) && winningFast( this, striking.size, pct );
 	if ( lost ) noteKillers( this, here.point, all.filter( e => striking.has( e.gid ) ) );
 	if ( lost || cornered || failing || stuckWithIt && pct < STAND_HP_PCT ) {
 		fleeToTown( this, h, foe );

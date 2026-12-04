@@ -310,14 +310,15 @@ test("HP held low among ordinary monsters gets the character out", () => {
 test("A crowd winning fast is left by the instant scroll; without one, or HP holding, it is kited on", () => {
 	// Play, 2026-12-04: four stone soldiers, 77% to 25% in two seconds, dead six later with five such scrolls.
 	const SCROLL = { slot: 20, quantity: 5, codename: "ITEM_MALL_RETURN_SCROLL_HIGH_SPEED" };
-	const crowd = ( scroll: boolean, hp: readonly number[] ) => {
+	const crowd = ( scroll: boolean, hp: readonly number[], many = 4 ) => {
 		const f = fixture( [] );
 		if ( scroll ) Object.assign( f.gameplay, { inventory: [ SCROLL ] } );
-		const mobs = [ 5, 6, 7, 8 ].map( gid =>
+		const mobs = [ 5, 6, 7, 8 ].slice( 0, many ).map( gid =>
 			({ ...f.giant, gid, rank: undefined, level: 60, raw: { refObjId: 100 + gid } }) as unknown as TrackedEntity
 		);
 		f.gameplay.casts = mobs.map( m => ({ caster: m.gid, target: 1 }) );
 		hp.forEach( ( share, i ) => {
+			if ( f.calls.length ) return;
 			f.vitals.hp = f.vitals.maxHp * share / 100;
 			f.rt.threatTick( f.h, mobs, f.client.localPosition(), 60, NOW + i * 1000 );
 		} );
@@ -325,7 +326,11 @@ test("A crowd winning fast is left by the instant scroll; without one, or HP hol
 	};
 	assert.deepEqual( crowd( true, [ 77, 52, 25 ] ), [ "stop", "get away from Giant" ] );
 	assert.deepEqual( crowd( false, [ 77, 52, 25 ] ), [] );
-	assert.deepEqual( crowd( true, [ 77, 52, 45 ] ), [], "over a third of its HP it gets clear by itself" );
+	// Dead a second after "getting clear" at 33%, the scroll unread (play, 2026-12-04, 21:07).
+	assert.deepEqual( crowd( true, [ 90, 60 ] ), [ "stop", "get away from Giant" ], "at once, no kite first" );
+	assert.deepEqual( crowd( true, [ 99, 72 ] ), [], "over two thirds of its HP it gets clear by itself" );
+	assert.deepEqual( crowd( true, [ 77, 52, 45 ], 2 ), [], "two are kited down to a third" );
+	assert.deepEqual( crowd( true, [ 77, 52, 30 ], 2 ), [ "stop", "get away from Giant" ] );
 });
 
 test("Struck, a getaway reads the instant scroll at once and runs first with a slow one", async () => {

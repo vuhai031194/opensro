@@ -37,6 +37,8 @@ export interface FarmWindow {
 	readonly sweet: number;
 	// Nothing above level + above is farmed, in no case (int-farm.ts).
 	readonly capped?: boolean;
+	// Capped by the monsters that killed it (field-danger.ts beatenWindow).
+	readonly beaten?: boolean;
 	// Chosen for a character that levels fast (outgrown.ts fastWindow).
 	readonly fast?: boolean;
 	// Monsters near the level take too many casts (hard-farm.ts).
