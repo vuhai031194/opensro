@@ -1,5 +1,15 @@
 package wire
 
+import "math"
+
+const (
+	// sectorSize is an outdoor sector's edge and dungeonRegionBit marks the
+	// plane without sectors: world.OutdoorRegionSize and
+	// world.DungeonRegionBit, which this package may not import.
+	sectorSize       = 1920
+	dungeonRegionBit = 0x8000
+)
+
 // Position is the region-relative placement shared by the movement opcodes and
 // the ground-item spawn row.
 type Position struct {
@@ -11,6 +21,23 @@ type Position struct {
 	// NOT interchangeable with PickupAnim.Heading, which is a byte divided by
 	// 255.0; convert with HeadingByteFromAngle.
 	Heading uint16
+}
+
+/*
+================
+sectorLocal
+
+A region-local X or Z that its float32 rounded onto the sector's far edge, put
+back on its own side. A walk stopped by a wall on the border of two sectors
+ends a hair short of 1920; sent as 1920, a point of no sector, it ended the
+client's session (live, 2026-12-04).
+================
+*/
+func sectorLocal(regionID uint16, local float32) float32 {
+	if local != sectorSize || regionID&dungeonRegionBit != 0 {
+		return local
+	}
+	return math.Nextafter32(sectorSize, 0)
 }
 
 // ObjectSourceMove is the 0x30E3 remote-entity source move.
@@ -57,9 +84,9 @@ func (m ObjectSourceMove) AppendEncode(dst []byte) []byte {
 func (m ObjectSourceMove) encodeInto(w *Writer) *Writer {
 	return w.
 		U16(m.RegionID).
-		F32(m.X).
+		F32(sectorLocal(m.RegionID, m.X)).
 		F32(m.Y).
-		F32(m.Z).
+		F32(sectorLocal(m.RegionID, m.Z)).
 		U16(m.Heading).
 		U32(m.Gid)
 }
@@ -146,9 +173,9 @@ func (c ObjectSourceCorrection) encodeInto(w *Writer) *Writer {
 	return w.
 		U32(c.Gid).
 		U16(c.RegionID).
-		F32(c.X).
+		F32(sectorLocal(c.RegionID, c.X)).
 		F32(c.Y).
-		F32(c.Z).
+		F32(sectorLocal(c.RegionID, c.Z)).
 		U16(c.Heading)
 }
 

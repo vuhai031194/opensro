@@ -107,6 +107,42 @@ func TestObjectMoveRoundTrips(t *testing.T) {
 	}
 }
 
+// The stop that ended a session north of Hotan (2026-12-04): a wall on the
+// border of two sectors, its Z rounded to 1920 by the float32.
+func TestObjectPositionsStayInTheirSector(t *testing.T) {
+	stop := Position{RegionID: 0x6287, X: 940.01, Y: 154.06, Z: 1920}
+
+	correction, err := DecodeObjectSourceCorrection(ObjectSourceCorrection{Gid: 1, Position: stop}.Encode())
+	if err != nil {
+		t.Fatalf("DecodeObjectSourceCorrection failed: %v", err)
+	}
+	move, err := DecodeObjectSourceMove(ObjectSourceMove{Gid: 1, Position: stop}.Encode())
+	if err != nil {
+		t.Fatalf("DecodeObjectSourceMove failed: %v", err)
+	}
+	for name, got := range map[string]Position{"correction": correction.Position, "move": move.Position} {
+		if got.Z >= 1920 || got.Z < 1919.99 || got.X != stop.X {
+			t.Errorf("%s placed at (%v, %v), want just inside the sector", name, got.X, got.Z)
+		}
+	}
+}
+
+func TestSectorLocalLeavesDungeonsAndTheRest(t *testing.T) {
+	for _, c := range []struct {
+		region      uint16
+		local, want float32
+	}{
+		{0x6287, 940.01, 940.01},
+		{0x6287, 1920, 1919.9998779296875},
+		{0x6287, 1921, 1921},
+		{0x8001, 1920, 1920},
+	} {
+		if got := sectorLocal(c.region, c.local); got != c.want {
+			t.Errorf("sectorLocal(%#x, %v) = %v, want %v", c.region, c.local, got, c.want)
+		}
+	}
+}
+
 func TestObjectCorrectionRoundTrips(t *testing.T) {
 	want := ObjectSourceCorrection{Gid: 200007, Position: testPosition()}
 
