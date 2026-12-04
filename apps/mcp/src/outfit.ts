@@ -24,7 +24,7 @@ import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission
 import { itemEquipmentOverlay } from "@/engine/foundation/ui/item-equipment-overlay";
 import { BAG_FIRST_SLOT, freeBagSlots, openShop, POTION_KINDS, sell, goToNpc } from "./actions";
 import { scrollSurplus } from "./runtime-scrolls";
-import { surplusSupplies } from "./surplus";
+import { surplusSupplies, storedElixirsOver } from "./surplus";
 import type { HeadlessClient } from "./client";
 import {
 	degreeOf,
@@ -487,14 +487,15 @@ function codeDegree( codename: string ): number {
 ================
 outgrownStored
 
-What the open storage holds only to be sold: outgrown seal gear and shield
-elixirs no weapon of the build can use.
+What the open storage holds only to be sold: outgrown seal gear, shield
+elixirs no weapon of the build can use and elixirs past the thirty kept.
 ================
 */
 export function outgrownStored( c: HeadlessClient, build: SavedBuild | undefined ): InventoryItem[] {
 	const j = judge( c, build ), ctx = lootContext( c, build );
-	return (storage( c )?.items ?? []).filter( item =>
-		outgrownSeal( j, item, ctx ) ||
+	const items = storage( c )?.items ?? [], over = new Set( storedElixirsOver( items ) );
+	return items.filter( item =>
+		over.has( item ) || outgrownSeal( j, item, ctx ) ||
 		unusedShieldElixir( item.codename ?? codenameForRef( item.refObjId ) ?? "", ctx )
 	);
 }

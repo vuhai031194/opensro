@@ -11,6 +11,7 @@ back).
 
 ===========================================================================
 */
+import { noteStoredElixirs } from "./surplus";
 import { BAG_FIRST_SLOT, closeNpc, inTown, recallToTown } from "./actions";
 import { codenameForRef, nameForCodename } from "./names";
 import { moveAndWait, outgrownStored, storeAway, upgradesNow } from "./outfit";
@@ -43,6 +44,7 @@ export function rememberStorage( this: Runtime ) {
 	this.storageFullAt = s.items.length >= s.capacity ? Date.now() : 0;
 	if ( s.items === this.storageSeen ) return;
 	this.storageSeen = s.items;
+	noteStoredElixirs( this.client, s.items );
 	this.storedOutgrown = outgrownStored( this.client, savedBuild( this.deps.store, this.deps.character ) ).length;
 	this.stored = s.items
 		.map( i => i.codename ?? codenameForRef( i.refObjId ) ?? "" )

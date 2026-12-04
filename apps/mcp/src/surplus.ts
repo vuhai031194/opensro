@@ -11,7 +11,7 @@ little of the pool and enough stronger drinks are held, in a nearly full
 bag once two stronger kinds are, or once a mall bag as strong holds
 BAGGED_HELD drinks; a pill once enough
 much stronger ones are; arrows beyond ARROWS_KEEP; elixirs beyond
-ELIXIRS_KEEP of each kind (owner, 2026-11-30). Grains and the mall's bags
+ELIXIRS_KEEP of each kind, the storage's counted in (owner, 2026-11-30). Grains and the mall's bags
 are never sold.
 
 ===========================================================================
@@ -21,6 +21,7 @@ import { equippedWeaponKind } from "@/engine/foundation/gameplay/press-admission
 import { BAG_FIRST_SLOT, freeBagSlots, POTION_BAG } from "./actions";
 import type { HeadlessClient } from "./client";
 import { AMMO_CODENAMES } from "./loot";
+import { codenameForRef } from "./names";
 
 // What each potion tier (ITEM_ETC_*_POTION_01..05) and mall bag size heals
 // (itemdata).
@@ -71,6 +72,38 @@ const GRADE = /^ITEM_ETC_CURE_RANDOM_0([1-4])$/;
 const ARROWS = /^ITEM_ETC_AMMO_/;
 const ELIXIR = /^ITEM_ETC_ARCHEMY_(UPPER_)?REINFORCE_RECIPE_/;
 const GRAIN = /^ITEM_ETC_(HP|MP|ALL)_SPOTION_/;
+
+/*
+================
+noteStoredElixirs / storedElixirsOver
+
+How many elixirs of each kind the storage held when last seen, and those in it
+past ELIXIRS_KEEP. Counted in the bag alone, where each was stored before there
+were thirty, 138 of them filled a storage of 150 and a Magic POP draw stopped
+for want of room (play, 2026-12-04). They take a slot each.
+================
+*/
+const storedElixirs = new WeakMap<HeadlessClient, ReadonlyMap<string, number>>();
+
+export function noteStoredElixirs( c: HeadlessClient, items: readonly InventoryItem[] ) {
+	const kinds = new Map<string, number>();
+	for ( const i of items ) {
+		const codename = i.codename ?? codenameForRef( i.refObjId ) ?? "";
+		if ( ELIXIR.test( codename ) ) kinds.set( codename, (kinds.get( codename ) ?? 0) + i.quantity );
+	}
+	storedElixirs.set( c, kinds );
+}
+
+export function storedElixirsOver( items: readonly InventoryItem[] ): InventoryItem[] {
+	const kept = new Map<string, number>();
+	return items.filter( i => {
+		const codename = i.codename ?? codenameForRef( i.refObjId ) ?? "";
+		if ( !ELIXIR.test( codename ) ) return false;
+		const before = kept.get( codename ) ?? 0;
+		kept.set( codename, before + i.quantity );
+		return before >= ELIXIRS_KEEP;
+	} );
+}
 
 export interface Surplus {
 	readonly item: InventoryItem;
@@ -171,7 +204,10 @@ export function surplusSupplies( c: HeadlessClient ): Surplus[] {
 		}
 	}
 	for ( const [codename, stacks] of kinds ) {
-		out.push( ...beyond( stacks, GRAIN.test( codename ) ? GRAINS_KEEP : ELIXIRS_KEEP ) );
+		const keep = GRAIN.test( codename ) ?
+			GRAINS_KEEP :
+			Math.max( 0, ELIXIRS_KEEP - (storedElixirs.get( c )?.get( codename ) ?? 0) );
+		out.push( ...beyond( stacks, keep ) );
 	}
 	return out;
 }

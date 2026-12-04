@@ -14,7 +14,7 @@ import type { InventoryItem } from "@/engine/contracts/gameplay";
 import type { HeadlessClient } from "../src/client";
 import { loadNames } from "../src/names";
 import { junkNow, outgrownSeal, judge, lootContext, storeNow } from "../src/outfit";
-import { surplusSupplies } from "../src/surplus";
+import { noteStoredElixirs, storedElixirsOver, surplusSupplies } from "../src/surplus";
 
 const ETC = 0x6c;
 // A bow (TID3 6, kind 6) and a hat (TID3 3, head).
@@ -112,6 +112,24 @@ test("elixirs beyond thirty of each kind are surplus, from the later stacks", ()
 		row( 15, "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_B", 25 )
 	];
 	assert.deepEqual( surplusSupplies( client( bag ) ).map( x => [ x.item.slot, x.quantity ] ), [ [ 15, 15 ] ] );
+});
+
+test("the storage's elixirs count toward the thirty, and those past it come out", () => {
+	// Play, 2026-12-04: 73 weapon elixirs, a slot each, in a full storage.
+	const WEAPON = "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_B", ARMOR = "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_ARMOR_B";
+	const stored = [
+		...Array.from( { length: 73 }, ( _, i ) => row( i, WEAPON, 1 ) ),
+		...Array.from( { length: 28 }, ( _, i ) => row( 73 + i, ARMOR, 1 ) ),
+		row( 120, "ITEM_CH_BOW_10_C_RARE", 1, BOW )
+	];
+	assert.deepEqual(
+		storedElixirsOver( stored ).map( i => i.slot ),
+		Array.from( { length: 43 }, ( _, i ) => 30 + i )
+	);
+	const c = client( [ row( 13, WEAPON, 1 ), row( 14, ARMOR, 1 ), row( 15, ARMOR, 1 ), row( 16, ARMOR, 1 ) ] );
+	assert.deepEqual( surplusSupplies( c ), [], "nothing is known of the storage" );
+	noteStoredElixirs( c, stored );
+	assert.deepEqual( surplusSupplies( c ).map( x => x.item.slot ).sort(), [ 13, 16 ] );
 });
 
 test("two stacks of each grain are kept, the rest is sold", () => {

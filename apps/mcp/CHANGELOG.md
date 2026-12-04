@@ -15,6 +15,7 @@ chỉ được phát hành một lần: đóng gói lại sau khi đổi code th
 - Ở bãi quái hay gây thiêu đốt, trúng độc, AI mua thuốc giải cho thú theo mức vừa dùng, tối đa 200 viên.
 - Thú chết được gọi lại sớm hơn nhiều: gọi hụt thì AI thử lại sau vài giây tới vài chục giây, không đợi 4 phút.
 - Bị tường chặn giữa đường, AI bước sang đúng chỗ thoát rồi đi tiếp, không bấm đi bấm lại vào tường.
+- Giữ 30 viên luyện khí mỗi loại tính cả trong kho, phần dư đem bán, nên kho không còn đầy làm dở lượt quay Magic POP.
 - AI tránh các phiến đá mà bước lên là bị nhốt, phải đọc cuộn mới thoát; đã thoát thì không dùng cuộn quay lại chỗ đó.
 - AI không còn chọn bãi nằm sau vách núi vì tưởng có đường ngắn; đường không có thì đổi bãi khác ngay.
 - Vừa phải tháo chạy khỏi một bãi thì AI chưa tìm bãi quái mạnh hơn; yên ổn 5 phút rồi mới tính.
