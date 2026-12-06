@@ -15,6 +15,7 @@ import { dismount } from "./mount";
 import { codenameForRef, nameForCodename } from "./names";
 import { closeNpc, npcOpen } from "./nav";
 import { noteRecall } from "./reverse";
+import { itemUseBusy } from "./shop-gate";
 
 // The mall's Instant Return Scroll (ITEM_MALL_RETURN_SCROLL_HIGH_SPEED, 3
 // silk) is a return scroll too, and the quickest: read first.
@@ -109,7 +110,8 @@ export async function recallToTown( c: HeadlessClient, slot?: number ): Promise<
 		// The mount goes with the dismount; the town is reached without it.
 		await dismount( c );
 		await standDown( c );
-		if ( c.gameplay?.inventoryPending ) await c.sleepUntil( () => !c.gameplay?.inventoryPending, RECALL_SETTLE_MS );
+		// The use under way, not a catalogue read: that holds no item use.
+		if ( itemUseBusy( c ) ) await c.sleepUntil( () => !itemUseBusy( c ), RECALL_SETTLE_MS );
 		if ( c.isDead() ) return false;
 		const from = c.localPosition()?.point;
 		const before = c.travelState().revision, seq = c.lastEventSeq();

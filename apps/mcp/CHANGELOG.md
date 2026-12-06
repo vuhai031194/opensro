@@ -9,6 +9,14 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.12 - 2026-12-06
+
+- Build STR (kiếm, đao, giáo, cung, vũ khí châu Âu) lại đánh bằng skill vũ khí; từ bản 0.7.3 AI lỡ coi chúng là skill phép và chỉ bắn đòn thường.
+- Bạn mở cửa sổ game của chính nhân vật trong lúc AI chơi: AI vẫn uống bình và đọc cuộn về thành được, không còn kẹt "túi đang bận" rồi chết.
+- Lúc đó tiệm và Item Mall chỉ trả lời cửa sổ của bạn: AI nói rõ lý do và tạm không mua gì, thay vì thử mãi. Đóng cửa sổ hoặc để AI vào game trước.
+- AI không mở Item Mall giữa trận để mua túi bình nữa; việc mua để lúc nghỉ hoặc khi về thành.
+- AI chỉ báo "đã uống" khi bình thật sự được dùng; không dùng được thì báo một lần.
+
 ## 0.7.11 - 2026-12-04
 
 - Đang nghỉ giữa bãi mà bị đánh thì AI đánh trả, máu thấp thì đọc cuộn về thành, rồi nghỉ tiếp; không đứng chịu đòn tới chết.

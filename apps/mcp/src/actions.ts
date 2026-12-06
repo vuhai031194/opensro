@@ -29,6 +29,7 @@ import {
 	text
 } from "./names";
 import { parseRefusal, refusalMeaning } from "./refusals";
+import { cooperating, cooperatorText } from "./shop-gate";
 
 // The selected NPC's service bits (the targeting answer's capabilities).
 const NPC_SERVICES: readonly [number, string][] = [
@@ -564,9 +565,13 @@ export function walkOrigin( c: HeadlessClient, home: WorldPoint | undefined ): W
 /*
 ================
 openShop
+
+A co-operator's open is answered to the window it follows, never here
+(shop-gate.ts): it says so instead of waiting for goods that never come.
 ================
 */
 export async function openShop( c: HeadlessClient ): Promise<void> {
+	if ( cooperating( c ) ) throw new Error( cooperatorText( c ) );
 	const gid = c.gameplay?.target ?? 0;
 	if ( !gid ) throw new Error( "Select a merchant first." );
 	// Always ask, even when the client still lists this merchant's goods:

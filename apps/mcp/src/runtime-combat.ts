@@ -27,9 +27,11 @@ import { pickupFilter, pickupWanted } from "./loot";
 import { drinkForMp, holdFreshSkill, knockdownRefused, restBeforeNext } from "./runtime-control";
 import { selfHealTick, STRONG_LEVELS, STRONG_RANKS } from "./runtime-control";
 import { type HuntState, PICKUP_TRIES, TRIP_TIMEOUT_MS, workingPlan } from "./runtime-shared";
+import { laneBusy, laneRefused, useSent } from "./shop-gate";
 import type { Runtime } from "./runtime";
 
 const CAST_GAP_MS = 900;
+
 // A press waiting behind the open cast (gameplay skillQueue) is replaced by
 // any newer press or attack (the server keeps one, actionsession.go), so
 // the fight presses nothing while one waits. A wait longer than this (a
@@ -668,7 +670,8 @@ useItem
 Use a bag item for the runtime, unless a refusal benched it
 (itemRefused). Potions pass benchable false: the bench never keeps
 one from a character in danger, and the gauge drunk for (noteDrink).
-True when the use was sent.
+True when the use was sent; false, and nothing sent, while the client's
+item lane waits on another answer (laneBusy): the caller tries again.
 ================
 */
 export function useItem( this: Runtime, slot: number, benchable = true, lane?: "hp" | "mp" ): boolean {
@@ -677,7 +680,12 @@ export function useItem( this: Runtime, slot: number, benchable = true, lane?: "
 	if ( benchable && codename && this.bench.benched( `item:${codename}`, Date.now(), this.fingerprint ) ) {
 		return false;
 	}
+	if ( laneBusy( this ) ) {
+		laneRefused( this, codename, lane );
+		return false;
+	}
 	this.client.command( { kind: "item-use", slot } );
+	useSent( this );
 	noteDrink( this.client, codename, lane );
 	if ( codename ) this.lastItemUse = { codename, at: Date.now(), slot };
 	return true;

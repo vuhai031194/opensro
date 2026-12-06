@@ -19,6 +19,7 @@ import { BAG_FIRST_SLOT } from "./actions";
 import { careForAttackPet } from "./attack-pet";
 import { type CureItem, cureItem, nameForCodename } from "./names";
 import type { Runtime } from "./runtime";
+import { shopsClosed } from "./shop-gate";
 
 type AbnormalRecord = NonNullable<
 	NonNullable<Runtime["client"]["gameplay"]>["abnormalRecords"]
@@ -148,7 +149,8 @@ export function pillTrip( rt: Runtime, fighting: boolean, now: number ): boolean
 	const dying = !held && zombied( rt.client );
 	if ( fighting && !dying ) return false;
 	if ( now - (pillTripAt.get( rt ) ?? -Infinity) < PILL_TRIP_GAP_MS ) return false;
-	if ( rt.restockAffordable( "cure-pill" ) ) return false;
+	// A co-operator's Herbalist answers another window: no walk for nothing.
+	if ( shopsClosed( rt ) || rt.restockAffordable( "cure-pill" ) ) return false;
 	pillTripAt.set( rt, now );
 	rt.client.note(
 		"no-potion",

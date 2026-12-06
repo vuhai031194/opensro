@@ -31,6 +31,7 @@ import {
 } from "./runtime-shared";
 import { curePillCount } from "./runtime-cure";
 import { scrollRunning } from "./runtime-scrolls";
+import { cooperating, midFight, shopsClosed } from "./shop-gate";
 import { tally } from "./tally";
 import type { HuntState } from "./runtime-shared";
 import type { Runtime } from "./runtime";
@@ -137,6 +138,9 @@ const DAMAGE_SCROLL = "ITEM_MALL_DAMAGE_INC_20P_SCROLL";
 const DAMAGE_SCROLL_MS = 30 * 60000;
 const DAMAGE_RANKS: ReadonlySet<string> = new Set( [ "giant", "party giant", "unique", "titan" ] );
 const STOCK_RETRY_MS = 30 * 60000;
+// Mall stock waits this long at a hunt's start for a fight to end: a purchase
+// holds the bag's lane, potions with it (MoonLight, 2026-12-06).
+const STOCK_QUIET_WAIT_MS = 60000;
 // Premium Gold Time (owner, 2026-11-27): +100% EXP and SP for 28 days. A
 // hunt with no premium ticket running and PREMIUM_MIN_SILK silk buys the
 // package (250 silk) and uses it; a running ticket refuses another
@@ -271,6 +275,9 @@ the item so the rule does not walk the same way for nothing again.
 ================
 */
 export async function restockTrip( this: Runtime, npc: string, item: string, quantity: number ): Promise<string> {
+	// A co-operator's shop answers another window: no walk for nothing.
+	const closed = shopsClosed( this );
+	if ( closed ) throw new Error( closed );
 	try {
 		const gold = Number( this.client.gameplay?.progression?.gold ?? 0 );
 		const done = await restock(
@@ -377,8 +384,9 @@ export function supplyTick( this: Runtime, h: HuntState, now: number ): boolean 
 		);
 	}
 	// Bags come from the mall with no walk, so MP and a bigger size are not
-	// left until the HP potions run out.
-	if ( !h.target && now >= this.potionCheckAt && this.mallUsable() ) {
+	// left until the HP potions run out. Never in a fight: the purchase holds
+	// the bag's lane, and a co-operator's mall answers another window.
+	if ( !h.target && now >= this.potionCheckAt && !shopsClosed( this ) && this.mallUsable() && !midFight( this ) ) {
 		this.potionCheckAt = now + POTION_CHECK_MS;
 		const due = this.potionBagsWanted();
 		if ( due.length ) {
@@ -413,17 +421,22 @@ export function supplyTick( this: Runtime, h: HuntState, now: number ): boolean 
 		}
 		return false;
 	}
-	// Silk first: a bag of 1,000 drinks from the mall, no walk (owner).
-	const bags = this.potionBagsWanted();
-	if ( bags.length && this.mallUsable() ) {
-		return this.runTask( "potion bags from the Item Mall", () => this.mallSupplies( bags ) );
+	// Silk first: a bag of 1,000 drinks from the mall, no walk (owner). In a
+	// fight with potions still to drink the bags wait for it to end; with none
+	// left they are the way out, and no drink waits on the bag's lane.
+	const bags = this.mallUsable() ? this.potionBagsWanted() : [];
+	if ( bags.length ) {
+		if ( left > 0 && midFight( this ) ) return false;
+		return this.runTask( "potion bags from the Item Mall", () => this.mallSupplies( bags, left === 0 ) );
 	}
 	const own = this.rules.find( r => r.enabled !== false && r.do.action === "restock" )?.do;
 	const stock = own?.action === "restock" ? own : LEAVE_TOWN_DEFAULT;
 	const batch = this.affordableCount( stock.item );
-	const refusal = this.restockAffordable( stock.item ) ?? (batch < SUPPLY_TRIP_MIN_BATCH ?
-		`the gold buys only ${batch} (a trip waits for ${SUPPLY_TRIP_MIN_BATCH})` :
-		null);
+	const closed = shopsClosed( this );
+	const refusal = (closed ? closed.charAt( 0 ).toLowerCase() + closed.slice( 1 ) : null) ??
+		this.restockAffordable( stock.item ) ?? (batch < SUPPLY_TRIP_MIN_BATCH ?
+			`the gold buys only ${batch} (a trip waits for ${SUPPLY_TRIP_MIN_BATCH})` :
+			null);
 	if ( refusal && left === 0 && burn >= BROKE_HUNT_MAX_BURN ) {
 		this.stopHunt(
 			`no HP potions left, ${refusal}, and this area costs about ${
@@ -552,10 +565,15 @@ mallSupplies
 Buy from the Item Mall: the first codename of each kind that the mall
 sells (codenames of one kind share their ITEM_MALL_ prefix up to the
 size). A refusal (no silk, nothing on offer) ends quietly: the mall is
-left alone for MALL_RETRY_MS and the next check buys with gold.
+left alone for MALL_RETRY_MS and the next check buys with gold. Not for a
+co-operator, and not in a fight unless lifeline: what is bought is the way
+out (no HP potion left to drink, no ammunition to shoot).
 ================
 */
-export async function mallSupplies( this: Runtime, codenames: readonly string[] ): Promise<string> {
+export async function mallSupplies( this: Runtime, codenames: readonly string[], lifeline = false ): Promise<string> {
+	const closed = shopsClosed( this );
+	if ( closed ) return closed;
+	if ( !lifeline && midFight( this ) ) return "The Item Mall waits until the fight is over.";
 	const groups = new Map<string, string[]>();
 	for ( const codename of codenames ) {
 		const kind = codename.replace( /_\d+_BAG$/, "" );
@@ -579,11 +597,12 @@ export async function mallSupplies( this: Runtime, codenames: readonly string[] 
 mallUsable
 
 The Item Mall may be asked: not after a recent refusal (owner's
-decision 2026-11-27: the AI may buy anything the mall lists).
+decision 2026-11-27: the AI may buy anything the mall lists), and never by
+a co-operator, whose mall answers another window (shop-gate.ts).
 ================
 */
 export function mallUsable( this: Runtime ): boolean {
-	return Date.now() >= this.mallRefusedUntil;
+	return Date.now() >= this.mallRefusedUntil && !cooperating( this.client );
 }
 
 /*
@@ -670,7 +689,7 @@ export async function speedItemNow( this: Runtime, why: string ) {
 	// Magic POP's +50%) wait until no faster one is to be had (owner,
 	// 2026-12-03: the mall's 100%).
 	const full = () => FULL_SPEED.test( held()?.codename ?? "" );
-	if ( !full() && this.mallUsable() && now >= this.speedScrollRefusedUntil ) {
+	if ( !full() && this.mallUsable() && now >= this.speedScrollRefusedUntil && !midFight( this ) ) {
 		try {
 			c.note( "task", await buyMallItem( c, held() ? SPEED_SCROLLS.slice( 0, 1 ) : SPEED_SCROLLS ) );
 			await c.sleepUntil( full, SPEED_SCROLL_WAIT_MS );
@@ -756,7 +775,8 @@ mall and use it. Quiet on any refusal, retried after PREMIUM_RETRY_MS.
 */
 export async function ensurePremium( this: Runtime ) {
 	const c = this.client, now = Date.now();
-	if ( this.premiumBuying || now < this.premiumRetryAt || !this.mallUsable() ) return;
+	// Not in a fight: the next hunt start asks again.
+	if ( this.premiumBuying || now < this.premiumRetryAt || !this.mallUsable() || midFight( this ) ) return;
 	if ( this.premiumStatus() !== "Premium: none" ) return;
 	this.premiumBuying = true;
 	this.premiumRetryAt = now + PREMIUM_RETRY_MS;
@@ -841,16 +861,22 @@ export function resurrectInPlace( this: Runtime ): boolean {
 ensureStock
 
 Keep the mall supplies of STOCK_* in the bag, with silk to spare. Quiet
-on a refusal, tried again after STOCK_RETRY_MS.
+on a refusal, tried again after STOCK_RETRY_MS. A co-operator says once
+why it buys nothing (shopsClosed); a fight under way is waited out for
+STOCK_QUIET_WAIT_MS, else the next hunt start asks again.
 ================
 */
 export async function ensureStock( this: Runtime ) {
 	const c = this.client, now = Date.now();
-	if ( this.stocking || now < this.stockRetryAt || !this.mallUsable() ) return;
+	if ( this.stocking || now < this.stockRetryAt || shopsClosed( this ) || !this.mallUsable() ) return;
 	this.stocking = true;
 	this.stockRetryAt = now + STOCK_RETRY_MS;
 	const bought: string[] = [];
 	try {
+		if ( midFight( this ) && !await c.sleepUntil( () => !midFight( this ), STOCK_QUIET_WAIT_MS ) ) {
+			this.stockRetryAt = 0;
+			return;
+		}
 		const m = await openMall( c );
 		if ( m.silk + m.earnedSilk < STOCK_MIN_SILK ) return;
 		if ( !this.bagItem( RESURRECTION_SCROLL ) && this.premiumResurrections() === 0 ) {
@@ -947,14 +973,15 @@ export function reloadTick( this: Runtime, now: number ): boolean {
 		}
 		return true;
 	}
-	// In the field, a quiver from the mall: no walk back (owner).
+	// In the field, a quiver from the mall: no walk back (owner). Nothing left
+	// to shoot, it is bought in a fight too.
 	if ( !inTown( this.client ) && this.mallUsable() ) {
 		return this.runTask(
 			`out of ${ammo.item}s: a quiver from the Item Mall`,
-			() => this.mallSupplies( [ ammo.mall ] )
+			() => this.mallSupplies( [ ammo.mall ], true )
 		);
 	}
-	const refusal = this.restockAffordable( ammo.item );
+	const refusal = shopsClosed( this ) ?? this.restockAffordable( ammo.item );
 	if ( refusal ) {
 		this.stopHunt( `out of ${ammo.item}s: ${refusal}` );
 		return true;

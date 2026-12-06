@@ -13,6 +13,7 @@ import type { MallOffer, MallState } from "@/engine/contracts/item-mall";
 import { freeBagSlots } from "./actions";
 import type { HeadlessClient } from "./client";
 import { codenameForRef, nameForRef, text } from "./names";
+import { cooperating, cooperatorText } from "./shop-gate";
 import { tally } from "./tally";
 
 const OPEN_WAIT_MS = 8000;
@@ -22,7 +23,17 @@ export function mall( c: HeadlessClient ): MallState | undefined {
 	return c.gameplay?.itemMall as MallState | undefined;
 }
 
+/*
+================
+openMall
+
+The catalogue, as held when it is, else asked for. A co-operator's open
+is answered to the window it follows, never here (shop-gate.ts): it says
+so instead.
+================
+*/
 export async function openMall( c: HeadlessClient ): Promise<MallState> {
+	if ( cooperating( c ) ) throw new Error( cooperatorText( c ) );
 	const now = mall( c );
 	if ( now && !now.pending && now.offers.length ) return now;
 	c.command( { kind: "mall-open" } );

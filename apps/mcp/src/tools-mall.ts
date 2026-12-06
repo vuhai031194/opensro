@@ -17,6 +17,7 @@ import type { HeadlessClient } from "./client";
 import { fail, guard, ok, requireWorld, type Ctx } from "./context";
 import { balanceText, mall, offerName, openMall, price, purchase } from "./mall";
 import { codenameForRef, text } from "./names";
+import { cooperating, cooperatorText } from "./shop-gate";
 
 const LIST_MAX = 30;
 
@@ -98,6 +99,8 @@ export function registerMallTools( ctx: Ctx ) {
 			player_asked_alchemy: boolean;
 		} ) => {
 			const { c } = requireWorld( ctx );
+			// A co-operator's mall answers the window it follows (shop-gate.ts).
+			if ( cooperating( c ) ) return fail( cooperatorText( c ) );
 			const m = await openMall( c );
 			if ( a.action === "balance" ) return ok( balanceText( m ) );
 			if ( a.action === "list" || a.action === "pets" ) {

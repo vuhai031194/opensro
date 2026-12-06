@@ -73,6 +73,7 @@ import {
 import type { HuntPlan } from "./runtime";
 import type { HuntState } from "./runtime-shared";
 import type { Runtime } from "./runtime";
+import { shopsClosed } from "./shop-gate";
 
 // Gear is repaired in town at this share of durability left, and from the
 // field at this one.
@@ -778,6 +779,9 @@ Walk to npc, repair everything worn, then the gear errand there
 */
 export async function repairErrand( this: Runtime, npcName: string ): Promise<string> {
 	const c = this.client;
+	// A co-operator's smith answers another window: no walk for nothing.
+	const closed = shopsClosed( this );
+	if ( closed ) throw new Error( closed );
 	const { npc } = await goToNpc( c, this.deps.nav, { name: npcName }, TRIP_TIMEOUT_MS );
 	// A repair that failed does not end the errand: two trips in a row sold and
 	// enhanced nothing for it (play, 2026-12-04).

@@ -40,8 +40,9 @@ export function drinkPotions( this: Runtime ) {
 	if ( !zombie && hpPct < line && now - this.lastHpPotionAt > POTION_GAP_MS ) {
 		const slot = potionSlot( this.client, "hp", false, s => this.coolingItem( s ) );
 		if ( slot !== undefined ) {
-			if ( !this.coolingItem( slot ) ) {
-				this.useItem( slot, false, "hp" );
+			// Only a use the client's lane took is a drink: one it holds back
+			// is tried again next tick, and said once (useItem).
+			if ( !this.coolingItem( slot ) && this.useItem( slot, false, "hp" ) ) {
 				this.lastHpPotionAt = now;
 				noteDrink( this, hpPct, now );
 				// One line a potion: five vanished in three fights with no
@@ -64,8 +65,7 @@ export function drinkPotions( this: Runtime ) {
 		const mpPct = ((me.mp ?? me.maxMp) / me.maxMp) * 100;
 		if ( mpPct < rule.mpBelow && now - this.lastMpPotionAt > POTION_GAP_MS ) {
 			const slot = potionSlot( this.client, "mp", zombie, s => this.coolingItem( s ) );
-			if ( slot !== undefined && !this.coolingItem( slot ) ) {
-				this.useItem( slot, false, "mp" );
+			if ( slot !== undefined && !this.coolingItem( slot ) && this.useItem( slot, false, "mp" ) ) {
 				this.lastMpPotionAt = now;
 			}
 		}

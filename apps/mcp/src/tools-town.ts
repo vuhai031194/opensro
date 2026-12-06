@@ -14,6 +14,7 @@ import { buy, closeNpc, goToNpc, openShop, repairAll, restock, sell, shopText, B
 import type { HeadlessClient } from "./client";
 import { fail, guard, ok, requireAlive, requireWorld, type Ctx, pauseHunt } from "./context";
 import { itemSearch, text } from "./names";
+import { cooperating, cooperatorText } from "./shop-gate";
 
 // A background trip may cross a town and back.
 const TRIP_TIMEOUT_MS = 240000;
@@ -173,7 +174,10 @@ export function registerTownTools( ctx: Ctx ) {
 			inputSchema: { npc: z.string().default( "Blacksmith" ) }
 		},
 		guard( ( { npc }: { npc: string; } ) => {
-			const { rt } = requireAlive( ctx );
+			const { c, rt } = requireAlive( ctx );
+			// A co-operator's smith answers the window it follows: say so now,
+			// not after the walk.
+			if ( cooperating( c ) ) return fail( cooperatorText( c ) );
 			const started = rt.runTask( "repair", () => rt.repairErrand( npc ) );
 			return started ?
 				ok( `Going to ${npc} to repair; watch for task-done.` ) :
@@ -199,6 +203,7 @@ export function registerTownTools( ctx: Ctx ) {
 		},
 		guard( ( a: { item: string; quantity: number; npc: string; } ) => {
 			const { c, rt } = requireAlive( ctx );
+			if ( cooperating( c ) ) return fail( cooperatorText( c ) );
 			// A purse that buys not even one: the walk would end in a refused
 			// purchase. (An asked-for trip spends all the gold; no reserve.)
 			const gold = c.gameplay?.progression?.gold;
