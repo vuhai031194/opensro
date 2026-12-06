@@ -17,7 +17,7 @@ import { potionCount, potionSlot } from "./actions";
 import type { TrackedEntity } from "./client";
 import { distance, type WorldPoint } from "./geo";
 import { skillGearFits } from "./gear";
-import { WEAPON_MASTERIES } from "./builds";
+import { forceSkill } from "./builds";
 import { savedBuild } from "./growth";
 import { type ControlKind, controlSkillKind } from "./names";
 import { chasedNear, struckLately } from "./runtime-escape";
@@ -301,7 +301,7 @@ export function attackSkills( this: Runtime, plan: HuntPlan ): readonly number[]
 	if ( key === this.autoRotationKey ) return this.autoRotation;
 	const catalog = g?.skillCatalog ?? [];
 	const forceAttack = ( id: number ) =>
-		str && !!catalog.find( s => s.id === id )?.masteries?.some( m => !WEAPON_MASTERIES.has( m.ID ) );
+		str && forceSkill( catalog.find( s => s.id === id )?.masteries );
 	// Only skills the worn weapon can cast, by the rule the client's own
 	// basic-attack pick uses (weapon kinds against the primary weapon):
 	// a new Heuksal still holding the starter sword had every spear skill

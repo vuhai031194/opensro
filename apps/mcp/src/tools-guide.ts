@@ -14,7 +14,7 @@ import { z } from "zod";
 import { placePoints, walkOrigin } from "./actions";
 import { RIDE_MIN_WALK, RIDING } from "./mount";
 import { reachableAreas, walkScore, within } from "./areas";
-import { EARLY_GAP, LATE_GAP, LATE_GAP_FROM, WEAPON_MASTERIES } from "./builds";
+import { EARLY_GAP, forceSkill, LATE_GAP, LATE_GAP_FROM } from "./builds";
 import type { FarmWindow } from "./farm";
 import { Journeys, traveller, viaText } from "./travel";
 import { MODE_GOLD, PICKUP_BAND, pickupOn } from "./pets";
@@ -338,7 +338,7 @@ function skillsGuide( c: HeadlessClient, str = false ): string {
 	const aimed = list.filter( r => !r.passive && r.targetRequired && !r.targetSelf ).sort( ( a, b ) =>
 		b.level - a.level
 	);
-	const forceAttack = ( r: typeof rows[number] ) => str && !!r.masteries?.some( m => !WEAPON_MASTERIES.has( m.ID ) );
+	const forceAttack = ( r: typeof rows[number] ) => str && forceSkill( r.masteries );
 	const attacks = aimed.filter( r => !forceAttack( r ) ), forced = aimed.filter( forceAttack );
 	const buffs = list.filter( r => !r.passive && !(r.targetRequired && !r.targetSelf) );
 	const passives = list.filter( r => r.passive );

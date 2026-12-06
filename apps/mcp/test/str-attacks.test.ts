@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import type { HeadlessClient } from "../src/client";
 import { ChatGuard } from "../src/policy";
 import { Runtime, type HuntPlan } from "../src/runtime";
+import { forceSkill } from "../src/builds";
 
 const BICHEON = 257, COLD = 273, FIRE = 275;
 
@@ -25,7 +26,9 @@ test("A STR build attacks with its weapon's skills; its force skills stay for th
 		cooldownMs: 0,
 		trainable: true,
 		targetRequired: true,
-		masteries: [ { ID: mastery, Level: 1 } ]
+		// The server always sends two mastery slots; a one-mastery skill has { ID: 0 } in the second
+		// (skillcatalogue.go): read as a force mastery, it kept every bow skill out of a STR hunt (2026-12-06).
+		masteries: [ { ID: mastery, Level: 1 }, { ID: 0, Level: 0 } ]
 	});
 	const client = {
 		gameplay: {
@@ -53,4 +56,12 @@ test("A STR build attacks with its weapon's skills; its force skills stay for th
 	assert.deepEqual( rt.attackSkills( { ...plan, skills: [ 20, 10 ] } ), [ 10 ], "named in the plan too" );
 	stats = "int";
 	assert.deepEqual( rt.attackSkills( plan ), [ 20, 30, 10 ], "an INT build casts its elements" );
+});
+
+test("forceSkill: an empty second mastery slot is not a force mastery", () => {
+	const PACHEON = 259;
+	assert.equal( forceSkill( [ { ID: PACHEON }, { ID: 0 } ] ), false, "a bow skill" );
+	assert.equal( forceSkill( [ { ID: FIRE }, { ID: 0 } ] ), true, "a Fire skill" );
+	assert.equal( forceSkill( [ { ID: 0 }, { ID: 0 } ] ), false );
+	assert.equal( forceSkill( undefined ), false );
 });

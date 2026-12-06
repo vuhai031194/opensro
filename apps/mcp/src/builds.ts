@@ -293,6 +293,19 @@ export const WEAPON_MASTERIES: ReadonlySet<number> = new Set( [
 	MASTERY.warrior,
 	MASTERY.rogue
 ] );
+/*
+================
+forceSkill
+
+True for a skill a force mastery teaches: a STR build keeps these for their
+buffs. The server always sends two mastery slots (skillcatalogue.go), so a
+one-mastery skill carries { ID: 0 } in the second: counting that slot as a
+force mastery kept every bow skill out of a STR hunt (MoonLight, 2026-12-06).
+================
+*/
+export function forceSkill( masteries: readonly { ID: number; }[] | undefined ): boolean {
+	return !!masteries?.some( m => m.ID !== 0 && !WEAPON_MASTERIES.has( m.ID ) );
+}
 const IMBUE_LINE = /GIGONGTA/;
 // A skill line's generation: SKILL_CH_BOW_CRITICAL_A_02 is generation A of
 // BOW_CRITICAL; B opens later (mastery 27) and supersedes it. Chain steps
