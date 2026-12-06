@@ -17,8 +17,10 @@ A viewer sees public chat only, unless the owner shares the private kind.
 A control key the owner has barred from silk cannot buy in the Item Mall.
 
 Everyone sharing the character sees what it buys arrive in the bag. The
-Item Mall's delivery also carries the account's silk, so followers get its
-goods alone, as a shop's.
+Item Mall's delivery also carries the account's silk: a co-operator (the
+account's own sign-in or its control key) is shown it whole, so a purchase
+it made settles; a viewer gets its goods alone, as a shop's. A
+co-operator's catalogue is answered to it alone (action itemmall.go).
 
 ===========================================================================
 */
@@ -116,9 +118,12 @@ func (Policy) Private(f transport.Frame) bool {
 /*
 ================
 Delivery
+
+A catalogue without goods answers the playing client's own request and is
+shown to nobody.
 ================
 */
-func (Policy) Delivery(f transport.Frame) (transport.Frame, bool) {
+func (Policy) Delivery(g transport.Grant, f transport.Frame) (transport.Frame, bool) {
 	switch f.Opcode {
 	case opShopInventory:
 		return f, true
@@ -128,6 +133,9 @@ func (Policy) Delivery(f transport.Frame) (transport.Frame, bool) {
 		}
 		if json.Unmarshal(f.Payload, &bought) != nil || len(bought.Items) == 0 {
 			return transport.Frame{}, false
+		}
+		if g.Role != transport.GrantView {
+			return f, true
 		}
 		payload, err := json.Marshal(shopDelivery{Version: 1, Items: bought.Items})
 		return transport.Frame{Opcode: opShopInventory, Payload: payload}, err == nil

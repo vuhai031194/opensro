@@ -172,6 +172,30 @@ registerMall
 func (rt *Runtime) registerMall(hub *transport.Hub) {
 	hub.Handle(opMallCatalog, rt.hubHandler(hub, rt.HandleMallCatalog))
 	hub.Handle(opMallSilkHistory, rt.hubHandler(hub, rt.HandleMallSilkHistory))
+	// Port-only (transport/mirror.go): the owner beside the AI's control
+	// key, or the key beside the owner, opened an empty mall: its question
+	// reached no handler (play, 2026-12-06).
+	hub.OnMirrorAnswer(opMallCatalog, rt.mirrorAnswer(rt.HandleMallCatalog))
+	hub.OnMirrorAnswer(opMallSilkHistory, rt.mirrorAnswer(rt.HandleMallSilkHistory))
+}
+
+/*
+================
+mirrorAnswer
+
+A co-operator's question answered as the playing session's character, which
+is the account's own: the catalogue with its silk, or the silk history. A
+view code never asks one (transport/mirror.go).
+================
+*/
+func (rt *Runtime) mirrorAnswer(op opFunc) func(*transport.Session, []byte) []transport.Frame {
+	return func(playing *transport.Session, payload []byte) []transport.Frame {
+		character, division, bound := enterworld.SessionCharacter(rt.deps, playing)
+		if !bound {
+			return nil
+		}
+		return transportFrames(op(division, character, payload).Frames)
+	}
 }
 
 /*

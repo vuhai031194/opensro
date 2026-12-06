@@ -12,7 +12,8 @@ A follower with a view code only watches: nothing it sends reaches the
 game, before it follows or after, but its world entry. A co-operator (the owner's own sign-in beside a control key's
 session, or the control key beside the owner's) may also act: its requests
 run as the playing session, one at a time with that session's own, and the
-answers reach both.
+answers reach both. A question the playing client did not ask (the Item
+Mall's catalogue) is answered to the co-operator alone (OnMirrorAnswer).
 
 The controls: the control key moves and fights unless the owner holds the
 controls (OpMirrorPause, from the owner's session, following or playing).
@@ -131,9 +132,9 @@ type MirrorPolicy interface {
 	Forward(f Frame, mayMove bool) bool
 	// Private reports a frame a viewer sees only when the owner shares it.
 	Private(f Frame) bool
-	// Delivery is what followers are shown of a game control frame that
-	// brings the character goods; false for one that does not.
-	Delivery(f Frame) (Frame, bool)
+	// Delivery is what a follower with grant g is shown of a game control
+	// frame that brings the character goods; false for one that does not.
+	Delivery(g Grant, f Frame) (Frame, bool)
 	// Refusal is the answer to a request the sender's grant does not
 	// allow; empty allows it.
 	Refusal(g Grant, f Frame) []Frame
@@ -436,13 +437,7 @@ func (s *Session) mirrorWritten(f Frame, ordered bool) {
 		return
 	}
 	policy := s.hub.cfg.Mirror
-	if !mirrored(f) {
-		shown, ok := policy.Delivery(f)
-		if !ok {
-			return
-		}
-		f = shown
-	}
+	game := mirrored(f)
 	s.mirror.mu.Lock()
 	links := append([]*mirrorLink(nil), s.mirror.followers...)
 	s.mirror.mu.Unlock()
@@ -468,11 +463,18 @@ func (s *Session) mirrorWritten(f Frame, ordered bool) {
 		if grant.Role == GrantView && !grant.ShowPrivateChat && policy.Private(f) {
 			continue
 		}
+		shown := f
+		if !game {
+			var ok bool
+			if shown, ok = policy.Delivery(grant, f); !ok {
+				continue
+			}
+		}
 		// A follower that cannot keep up closes itself (slow consumer).
 		if ordered {
-			_ = link.follower.Send(f.Opcode, f.Payload)
+			_ = link.follower.Send(shown.Opcode, shown.Payload)
 		} else {
-			_ = link.follower.SendUnreliable(f.Opcode, f.Payload)
+			_ = link.follower.SendUnreliable(shown.Opcode, shown.Payload)
 		}
 		if joined {
 			s.hub.welcomeFollower(s, link.follower)
@@ -490,6 +492,23 @@ while registering handlers, before sessions connect.
 */
 func (h *Hub) OnMirrorJoin(frames func(playing *Session) []Frame) {
 	h.mirrorJoins = append(h.mirrorJoins, frames)
+}
+
+/*
+================
+OnMirrorAnswer
+
+Registers the game's answer to a co-operator's question on opcode: run
+for the playing session's character and sent to the co-operator alone,
+never to the playing client, which did not ask it. Call while registering
+handlers, before sessions connect.
+================
+*/
+func (h *Hub) OnMirrorAnswer(opcode uint16, answer func(playing *Session, payload []byte) []Frame) {
+	if h.mirrorAnswers == nil {
+		h.mirrorAnswers = map[uint16]func(*Session, []byte) []Frame{}
+	}
+	h.mirrorAnswers[opcode] = answer
 }
 
 /*
@@ -598,6 +617,10 @@ func (h *Hub) handleMirrorFrame(s *Session, f Frame) bool {
 		if !link.operate {
 			return true
 		}
+		if answer := h.mirrorAnswers[f.Opcode]; answer != nil {
+			h.answerAs(link.primary, s, answer, f.Payload)
+			return true
+		}
 		link.primary.mirror.mu.Lock()
 		paused := link.primary.mirror.paused
 		link.primary.mirror.mu.Unlock()
@@ -613,6 +636,23 @@ func (h *Hub) handleMirrorFrame(s *Session, f Frame) bool {
 		h.dispatchAs(link.primary, f)
 	}
 	return true
+}
+
+/*
+================
+answerAs
+
+A co-operator's question answered from the playing session's character,
+between that session's own requests as dispatchAs runs one.
+================
+*/
+func (h *Hub) answerAs(primary, asker *Session, answer func(*Session, []byte) []Frame, payload []byte) {
+	primary.dispatchMu.Lock()
+	frames := answer(primary, payload)
+	primary.dispatchMu.Unlock()
+	if len(frames) > 0 {
+		_ = asker.SendBatch(frames)
+	}
 }
 
 /*

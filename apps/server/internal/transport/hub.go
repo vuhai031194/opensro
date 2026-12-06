@@ -131,6 +131,9 @@ type Hub struct {
 	// mirrorJoins builds what a new follower needs (mirror.go); written
 	// only while handlers register.
 	mirrorJoins []func(*Session) []Frame
+	// mirrorAnswers answers a co-operator's questions by opcode
+	// (mirror.go OnMirrorAnswer); written only while handlers register.
+	mirrorAnswers map[uint16]func(*Session, []byte) []Frame
 }
 
 /*

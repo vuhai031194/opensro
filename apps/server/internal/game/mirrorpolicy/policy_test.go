@@ -94,17 +94,25 @@ func TestOnlyAKeyBarredFromSilkIsRefusedTheMall(t *testing.T) {
 
 /*
 ================
-TestFollowersSeeTheGoodsAndNotTheSilk
+TestViewersSeeTheGoodsAndNotTheSilk
+
+A co-operator is the account's own sign-in or its control key: it sees a
+purchase whole, so its own purchase settles on it (play, 2026-12-06). A
+viewer sees the goods alone.
 ================
 */
-func TestFollowersSeeTheGoodsAndNotTheSilk(t *testing.T) {
+func TestViewersSeeTheGoodsAndNotTheSilk(t *testing.T) {
+	viewer := transport.Grant{Role: transport.GrantView}
+	cooperators := []transport.Grant{{}, {Role: transport.GrantControl}, {Role: transport.GrantControl, NoSilk: true}}
 	shop := transport.Frame{Opcode: opShopInventory, Payload: []byte(`{"items":[]}`)}
-	if shown, ok := (Policy{}).Delivery(shop); !ok || shown.Opcode != opShopInventory {
-		t.Fatalf("a shop's goods: %v %v", shown, ok)
+	for _, grant := range append(cooperators, viewer) {
+		if shown, ok := (Policy{}).Delivery(grant, shop); !ok || shown.Opcode != opShopInventory {
+			t.Fatalf("a shop's goods to %+v: %v %v", grant, shown, ok)
+		}
 	}
 	mall := transport.Frame{Opcode: opMallCatalog,
 		Payload: []byte(`{"version":1,"silk":4321,"offers":[{"silk":20}],"items":[{"slot":13,"refObjId":3630,"body":[1,2]}]}`)}
-	shown, ok := (Policy{}).Delivery(mall)
+	shown, ok := (Policy{}).Delivery(viewer, mall)
 	if !ok || shown.Opcode != opShopInventory || strings.Contains(string(shown.Payload), "silk") {
 		t.Fatalf("a mall delivery: %v %s", ok, shown.Payload)
 	}
@@ -113,12 +121,20 @@ func TestFollowersSeeTheGoodsAndNotTheSilk(t *testing.T) {
 		!strings.Contains(string(goods.Items[0]), "3630") {
 		t.Fatalf("goods %s: %v", shown.Payload, err)
 	}
-	for _, hidden := range []transport.Frame{
-		{Opcode: opMallCatalog, Payload: []byte(`{"version":1,"silk":4321,"offers":[]}`)},
-		{Opcode: 17, Payload: []byte(`{"silk":4321}`)},
-	} {
-		if _, ok := (Policy{}).Delivery(hidden); ok {
-			t.Errorf("frame %d was shown", hidden.Opcode)
+	for _, grant := range cooperators {
+		if whole, ok := (Policy{}).Delivery(grant, mall); !ok || whole.Opcode != opMallCatalog ||
+			string(whole.Payload) != string(mall.Payload) {
+			t.Fatalf("a co-operator %+v was shown %v %s", grant, ok, whole.Payload)
+		}
+	}
+	for _, grant := range append(cooperators, viewer) {
+		for _, hidden := range []transport.Frame{
+			{Opcode: opMallCatalog, Payload: []byte(`{"version":1,"silk":4321,"offers":[]}`)},
+			{Opcode: 17, Payload: []byte(`{"silk":4321}`)},
+		} {
+			if _, ok := (Policy{}).Delivery(grant, hidden); ok {
+				t.Errorf("frame %d was shown to %+v", hidden.Opcode, grant)
+			}
 		}
 	}
 }

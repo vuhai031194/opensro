@@ -27,6 +27,8 @@ const (
 	mirrorGoodsFrame  uint16 = 15
 	mirrorGoodsShown  uint16 = 12
 	mirrorWalletFrame uint16 = 17
+	// A question the game answers to the co-operator that asked it.
+	mirrorQuestion uint16 = 18
 )
 
 type testMirrorPolicy struct{}
@@ -37,8 +39,14 @@ func (testMirrorPolicy) Forward(f Frame, mayMove bool) bool {
 
 func (testMirrorPolicy) Private(f Frame) bool { return f.Opcode == mirrorPrivateFrame }
 
-func (testMirrorPolicy) Delivery(f Frame) (Frame, bool) {
-	return Frame{Opcode: mirrorGoodsShown, Payload: f.Payload}, f.Opcode == mirrorGoodsFrame
+func (testMirrorPolicy) Delivery(g Grant, f Frame) (Frame, bool) {
+	if f.Opcode != mirrorGoodsFrame {
+		return Frame{}, false
+	}
+	if g.Role != GrantView {
+		return f, true
+	}
+	return Frame{Opcode: mirrorGoodsShown, Payload: f.Payload}, true
 }
 
 func (testMirrorPolicy) Refusal(g Grant, f Frame) []Frame {
@@ -349,6 +357,83 @@ func TestCooperatorActsAsThePlayingSession(t *testing.T) {
 		}
 		return false
 	})
+}
+
+/*
+================
+TestACooperatorsQuestionIsAnsweredToItAlone
+
+The owner opening the Item Mall beside the key got no catalogue: its
+request was neither forwarded nor answered (play, 2026-12-06).
+================
+*/
+func TestACooperatorsQuestionIsAnsweredToItAlone(t *testing.T) {
+	fixture := newMirrorFixture(t)
+	var mu sync.Mutex
+	asked := 0
+	fixture.hub.OnMirrorAnswer(mirrorQuestion, func(playing *Session, payload []byte) []Frame {
+		mu.Lock()
+		asked++
+		mu.Unlock()
+		return []Frame{{Opcode: mirrorQuestion, Payload: append([]byte{byte(playing.ID)}, payload...)}}
+	})
+	playing, playingConn := fixture.session("alice", Grant{Role: GrantControl, Character: mirrorName}, true)
+	viewer, _ := fixture.session("alice", Grant{Role: GrantView, Character: mirrorName}, false)
+	fixture.follow(viewer, MirrorFollow)
+	fixture.hub.dispatch(viewer, Frame{Opcode: mirrorQuestion, Payload: []byte{9}})
+	owner, ownerConn := fixture.session("alice", Grant{}, false)
+	fixture.follow(owner, MirrorFollow)
+	fixture.hub.dispatch(owner, Frame{Opcode: mirrorQuestion, Payload: []byte{9}})
+	expectFrame(t, ownerConn, mirrorQuestion)
+	ownerConn.mu.Lock()
+	for _, f := range ownerConn.wrote {
+		if f.Opcode == mirrorQuestion && !slices.Equal(f.Payload, []byte{byte(playing.ID), 9}) {
+			t.Errorf("answer %v, want one from the playing session's character", f.Payload)
+		}
+	}
+	ownerConn.mu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
+	if asked != 1 {
+		t.Fatalf("the question was answered %d times, want once: never to a viewer", asked)
+	}
+	if slices.Contains(opcodes(playingConn), mirrorQuestion) || len(fixture.ranAs()) != 0 {
+		t.Fatal("the playing client heard the question or its answer")
+	}
+}
+
+/*
+================
+TestCooperatorsSeeTheGoodsWholeAndViewersAsShown
+
+A co-operator's purchase settles on the delivery it is shown: the goods
+alone left its Item Mall waiting until the session resumed.
+================
+*/
+func TestCooperatorsSeeTheGoodsWholeAndViewersAsShown(t *testing.T) {
+	fixture := newMirrorFixture(t)
+	playing, _ := fixture.session("alice", Grant{Role: GrantControl, Character: mirrorName}, true)
+	owner, ownerConn := fixture.session("alice", Grant{}, false)
+	fixture.follow(owner, MirrorFollow)
+	viewer, viewerConn := fixture.session("alice", Grant{Role: GrantView, Character: mirrorName}, false)
+	fixture.follow(viewer, MirrorFollow)
+	for _, frame := range []Frame{
+		{Opcode: OpEnterWorldResult, Payload: []byte{1}},
+		{Opcode: mirrorGoodsFrame, Payload: []byte{3}},
+		{Opcode: mirrorWorldFrame, Payload: []byte{3}},
+	} {
+		if err := playing.Send(frame.Opcode, frame.Payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectFrame(t, ownerConn, mirrorWorldFrame)
+	expectFrame(t, viewerConn, mirrorWorldFrame)
+	if shown := opcodes(ownerConn); !slices.Contains(shown, mirrorGoodsFrame) || slices.Contains(shown, mirrorGoodsShown) {
+		t.Fatalf("co-operator saw %04X: want the delivery whole", shown)
+	}
+	if shown := opcodes(viewerConn); !slices.Contains(shown, mirrorGoodsShown) || slices.Contains(shown, mirrorGoodsFrame) {
+		t.Fatalf("viewer saw %04X: want the goods as the policy shows them", shown)
+	}
 }
 
 /*
