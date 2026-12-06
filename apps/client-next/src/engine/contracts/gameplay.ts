@@ -1143,6 +1143,11 @@ export interface GameplayState extends MoverPublication {
 	readonly avatarInventory?: readonly InventoryItem[];
 	readonly inventory: readonly InventoryItem[];
 	readonly inventoryPending: boolean;
+	// Port-only: an item use would be refused now (the item lane waits on a
+	// move, a use, a purchase, ...). Unlike inventoryPending, a shop's or the
+	// Item Mall's catalogue read still out does not count. Absent from a
+	// publication that predates it: read inventoryPending then.
+	readonly itemUseBusy?: boolean;
 	// Port-only, not native: the container a sort is rearranging
 	// (inventory-sort-run.ts), absent when none is.
 	readonly inventorySorting?: InventorySortContainer;

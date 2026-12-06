@@ -1739,7 +1739,8 @@ request went out.
 			if ( notice && !quiet ) api.notice( notice );
 			return false;
 		}
-		if ( inventory.state().inventoryPending ) return false;
+		// A catalogue read out holds no use (inventory laneBusy).
+		if ( inventory.state().itemUseBusy ) return false;
 		const refusal = inventory.useNotice( slot, context );
 		if ( refusal ) {
 			if ( !quiet ) api.notice( refusal );
@@ -3667,10 +3668,13 @@ state here before a command can claim a native wire conversation.
 			// A player's own inventory command ends a sort: the container is
 			// theirs again, and the sort never plans around a drag in flight.
 			if ( INVENTORY_SORT_CANCELLERS.includes( command.kind ) ) inventorySort.cancel();
+			// An item use waits on the item lane alone: a shop's or the Item
+			// Mall's catalogue read still out moves nothing, and potions went
+			// undrunk behind one for up to 90 s (MoonLight, 2026-12-06).
+			if ( command.kind === "item-use" && inventory.state().itemUseBusy ) throw Error( "Inventory is busy" );
 			if (
 				[
 					"inventory-move",
-					"item-use",
 					"skill-withdraw",
 					"mastery-withdraw",
 					"item-drop",

@@ -821,21 +821,28 @@ test("the inventory backstop ends the wait even while the stream keeps flowing",
 
 /*
 ================
-inbound progress holds an open mall request
+inbound progress does not hold the mall's catalogue read
 
-The mall's request rides the same ordered stream, so the bag's holds
-carry it: a catalog answer behind a burst is not a lost request.
+A catalogue read moves nothing: it waits 10 s whatever frames arrive, then
+retires with its reason, and the session lives (MoonLight, 2026-12-06: held
+by every frame, a co-operator's read kept the bag's lane for up to 90 s).
+A purchase still holds with the stream (mall-balance-push.test.mjs).
 ================
 */
-test("inbound progress holds an open mall request with the bag's answers", () => {
+test("inbound progress does not hold the mall's catalogue read", () => {
 	const inv = createInventory( () => {} );
 	inv.openMall( 0 );
-	for ( let now = 1000; now <= 30000; now += 1000 ) {
+	for ( let now = 1000; now < 10000; now += 1000 ) {
 		inv.noteInboundProgress( now );
 		inv.step( now );
 	}
-	// The last frame (30000) holds the catalog request to 40000.
-	assert.throws( () => inv.step( 40001 ), /Mall request timed out; held=1 firstHoldAgeMs=39001; reconnect/ );
+	assert.equal( inv.state().inventoryPending, true );
+	assert.equal( inv.step( 10000 ), true, "the retire republishes the bag" );
+	assert.equal( inv.state().inventoryPending, false );
+	assert.equal( inv.state().itemMall?.error, "The Item Mall did not answer" );
+	assert.equal( inv.state().itemMall?.pending, false );
+	// Retired, not lost: the mall opens again.
+	assert.doesNotThrow( () => inv.openMall( 10001 ) );
 });
 test("an item use answer sets the stack the server reports, as 755E40, even after another change", () => {
 	// Production incident: 0xB5BD 01 19 1f00 ec10 (slot 25, 31 left, an HP

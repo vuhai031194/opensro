@@ -278,3 +278,72 @@ test("shop completion identity advances only for matching replies and timeout, n
 	assert.equal( inv.state().shopCompletionRevision, 2 );
 	assert.equal( inv.state().shop, undefined );
 });
+
+/*
+================
+a shop's catalogue read holds no item use
+
+MoonLight, 2026-12-06: a co-operator's shop and mall opens went unanswered,
+and every potion the AI pressed was refused locally while they waited. The
+read moves nothing: a use goes out, and only the item lane holds the next.
+================
+*/
+test("a shop's catalogue read holds no item use, and every other bag command waits for it", () => {
+	const sent = [], inv = createInventory( f => sent.push( f ) );
+	inv.bootstrap( {
+		inventorySlotCount: 109,
+		equipmentSlotCount: 13,
+		refItemSnapshot: [ { refObjId: 1, typeFlags: 0x6c, nativeFields: { maxStack: 50 } } ],
+		equipItems: [ { refObjId: 1, slot: 14, body: [ 1, 0, 0, 0, 10, 0 ] } ]
+	} );
+	inv.openShop( 17, 0 );
+	assert.equal( inv.state().inventoryPending, true, "the read still holds the bag's other commands" );
+	assert.equal( inv.state().itemUseBusy, false );
+	const used = inv.use( 14, 100 );
+	assert.equal( used?.opcode, 0x75bd, "the potion goes out while the catalogue is read" );
+	assert.equal( sent.at( -1 ), used );
+	assert.equal( inv.state().itemUseBusy, true, "the use's own answer holds the lane" );
+	assert.throws( () => inv.use( 14, 200 ), /unavailable/ );
+	assert.throws( () => inv.move( 14, 15, 1, 200 ), /unavailable/ );
+	inv.receive( 0xb5bd, Uint8Array.of( 1, 14, 9, 0, 0x6c, 0 ) );
+	assert.equal( inv.state().inventory.find( row => row.slot === 14 )?.quantity, 9 );
+	assert.equal( inv.state().itemUseBusy, false );
+	assert.equal( inv.state().inventoryPending, true, "the catalogue is still owed" );
+	assert.throws( () => inv.trade( true, 2, 1, 0, 300 ), /unavailable/ );
+	inv.receive( 11, json( catalog ) );
+	assert.equal( inv.state().shop?.npc, 17 );
+	assert.equal( inv.state().inventoryPending, false );
+	inv.trade( true, 2, 1, 0, 400 );
+	assert.equal( inv.state().itemUseBusy, true, "a purchase is a real item transaction" );
+	assert.throws( () => inv.use( 14, 500 ), /unavailable/ );
+});
+
+/*
+================
+an unanswered catalogue read is not held by the stream
+
+Every inbound frame used to extend the read's wait, up to 90 s. It now
+waits CATALOG_ANSWER_MS and retires with its notice; the session lives,
+and a late catalogue is set aside.
+================
+*/
+test("an unanswered catalogue read retires after 10 s whatever frames arrive", () => {
+	const inv = createInventory( () => {} );
+	inv.bootstrap( { inventorySlotCount: 109, equipmentSlotCount: 13 } );
+	inv.openShop( 17, 0 );
+	for ( let now = 1000; now < 10000; now += 1000 ) {
+		inv.noteInboundProgress( now );
+		inv.holdForReferences( now, now + 10000, now + 90000 );
+		assert.equal( inv.step( now ), false );
+	}
+	assert.equal( inv.state().inventoryPending, true );
+	assert.equal( inv.step( 10000 ), true );
+	assert.equal( inv.state().inventoryPending, false );
+	assert.equal( inv.state().error, "Merchant did not open the shop" );
+	assert.equal( inv.receive( 11, json( catalog ) ), true );
+	assert.equal( inv.state().shop, undefined, "a late catalogue opens nothing" );
+	assert.doesNotThrow( () => inv.step( 100000 ) );
+	inv.openShop( 17, 100001 );
+	inv.receive( 11, json( catalog ) );
+	assert.equal( inv.state().shop?.npc, 17 );
+});

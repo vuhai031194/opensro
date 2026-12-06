@@ -236,6 +236,56 @@ test("a purchase draws on the earned balance", () => {
 	);
 });
 
+const PURCHASE = { group: 852, shop: 2, tab: 0, slot: 0, packageId: 20000, quantity: 1, points: 0 };
+
+/*
+================
+purchasing
+
+A mall with its catalogue read and a purchase out since at: the request
+the stream holds (a catalogue read keeps its own fixed wait).
+================
+*/
+function purchasing( at ) {
+	const mall = createMall();
+	mall.open( at );
+	mall.projection( json( catalogue() ) );
+	mall.purchase( PURCHASE, at );
+	return mall;
+}
+
+/*
+================
+a catalogue read is never held
+
+MoonLight, 2026-12-06: it moves nothing, so it waits 10 s whatever the
+stream does, and retires with its reason instead of ending the session.
+================
+*/
+test("a catalogue read is never held, and retires unanswered with its reason", () => {
+	const mall = createMall();
+	mall.open( 0 );
+	mall.holdUntil( 5000, 15000, 95000 );
+	mall.step( 9999 );
+	assert.equal( mall.reading(), true );
+	assert.equal( mall.purchasing(), false );
+	assert.equal( mall.step( 10000 ), true, "the retire republishes the mall" );
+	assert.equal( mall.pending(), false );
+	assert.equal( mall.state()?.error, "The Item Mall did not answer" );
+	assert.equal( mall.state()?.offers.length, 0 );
+	// A late catalogue is set aside; the next read's answer opens the mall.
+	assert.equal( mall.projection( json( catalogue() ) ), undefined );
+	mall.open( 20000 );
+	mall.projection( json( catalogue() ) );
+	assert.equal( mall.state()?.error, undefined );
+	assert.equal( mall.state()?.offers.length, 2 );
+	// One that came in time stays, and its late echo never retires a purchase.
+	mall.purchase( PURCHASE, 30000 );
+	assert.equal( mall.purchasing(), true );
+	assert.equal( mall.projection( json( catalogue() ) ), undefined );
+	assert.equal( mall.purchasing(), true );
+});
+
 /*
 ================
 a mall request's reference hold stops at its limit
@@ -245,8 +295,7 @@ lost request open (#2148).
 ================
 */
 test("a mall request's reference hold stops at its limit", () => {
-	const mall = createMall();
-	mall.open( 0 );
+	const mall = purchasing( 0 );
 	for ( let at = 5000; at <= 90000; at += 5000 ) {
 		mall.holdUntil( at, at + 10000, at + 90000 );
 		mall.step( at );
@@ -269,11 +318,12 @@ The limit belongs to one request: the next must not inherit a spent one.
 ================
 */
 test("a new mall request takes a fresh reference limit", () => {
-	const mall = createMall();
-	mall.open( 0 );
+	const mall = purchasing( 0 );
 	mall.holdUntil( 0, 10000, 90000 );
 	mall.reset();
-	mall.open( 200000 );
+	mall.open( 199000 );
+	mall.projection( json( catalogue() ) );
+	mall.purchase( PURCHASE, 200000 );
 	mall.holdUntil( 205000, 215000, 290000 );
 	mall.step( 214999 );
 	// The stamp belongs to the new request too: held at 205000, not at 0.

@@ -3637,6 +3637,60 @@ test("an unanswered inventory transaction resumes the session without replaying 
 	assert.equal( incidents.length, 1 );
 });
 
+// An Item Mall catalogue with one offer the purchase below may buy.
+const LOST_MALL_CATALOGUE = {
+	version: 1,
+	silk: 300,
+	earnedSilk: 0,
+	giftSilk: 0,
+	points: 0,
+	tabs: [ { shop: 2, tab: 0, category: "MALL_CONSUME", label: "Consumables" } ],
+	offers: [ {
+		group: 852,
+		shop: 2,
+		tab: 0,
+		slot: 0,
+		packageId: 20000,
+		name: "Package 0",
+		description: "Description",
+		icon: "item/example.ddj",
+		silk: 20,
+		giftSilk: 0,
+		currencyMask: 22,
+		allowsPoints: true,
+		purchaseLimit: 5,
+		itemIds: [ 100 ]
+	} ]
+};
+const LOST_MALL_PURCHASE = { group: 852, shop: 2, tab: 0, slot: 0, packageId: 20000, quantity: 1, points: 0 };
+
+/*
+================
+an unanswered mall catalogue read retires and the session lives
+
+The read moves nothing (MoonLight, 2026-12-06): it waits 10 s, then shows
+its reason; nothing resumes, and the mall opens again.
+================
+*/
+test("an unanswered mall catalogue read retires with its reason and the session lives", async t => {
+	const { world, incidents } = await lostAnswerWorld( t );
+	world.command( { kind: "mall-open" } );
+	world.step( 10004 );
+	world.step( 10010 );
+	assert.equal( world.status().phase, "world", "a lost catalogue is no lost item answer" );
+	assert.equal( incidents.length, 0 );
+	// The newest gameplay publication naming the mall shows the reason.
+	let mall;
+	for ( let batch; (batch = world.take()); ) {
+		world.ack( batch.sequence );
+		for ( const event of batch.events ) {
+			if ( event.kind === "gameplay" && "itemMall" in event.state ) mall = event.state.itemMall;
+		}
+	}
+	assert.equal( mall?.error, "The Item Mall did not answer" );
+	assert.doesNotThrow( () => world.command( { kind: "mall-open" } ) );
+});
+
 /*
 ================
 an unanswered mall request resumes the session
@@ -3648,6 +3702,9 @@ inventory transaction does, and the bootstrap's mall reset retires it.
 test("an unanswered mall request resumes the session without replaying it", async t => {
 	const { world, sockets, incidents, enter } = await lostAnswerWorld( t );
 	world.command( { kind: "mall-open" } );
+	sockets[0].receive( 15, new TextEncoder().encode( JSON.stringify( LOST_MALL_CATALOGUE ) ) );
+	world.step( 6 );
+	world.command( { kind: "mall-buy", request: LOST_MALL_PURCHASE } );
 	const sent = sockets[0].sent.at( -1 ).slice();
 	world.step( 10004 );
 	assert.equal( world.status().phase, "world", "the answer still has time" );

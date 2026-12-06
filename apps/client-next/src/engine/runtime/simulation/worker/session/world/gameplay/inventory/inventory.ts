@@ -135,6 +135,12 @@ const COS_PICKUP_ANSWER_MS = 15000;
 // (#2148; the movement receipt rule of #1978 on the item lane).
 const INBOUND_HOLD_MS = 10000;
 const INBOUND_LIMIT_MS = 90000;
+// Port-only: a shop's catalogue read (the open's control-11 answer) moves no
+// item, so it is no item transaction. Its answer is waited for this long and
+// no longer, never held by the inbound stream, and it holds no item use: a
+// co-operator's reads went unanswered while every potion waited up to 90 s
+// behind them (MoonLight, 2026-12-06).
+const CATALOG_ANSWER_MS = 10000;
 /*
 ================
 createInventory
@@ -199,6 +205,9 @@ export function createInventory(
 	let timedOut = false, timedOutRequest = "", timedOutDetail = "";
 	let bindingMoves: import("@/engine/foundation/gameplay/quickslot-inventory").QuickslotInventoryMove[] = [];
 	let shop: import("@/engine/foundation/gameplay/commerce").ShopState | undefined;
+	// The shop open waiting for its catalogue (CATALOG_ANSWER_MS): a read,
+	// apart from the item lane's pending (reading, laneBusy).
+	let shopOpening: { npc: number; deadline: number; } | null = null;
 	let shopCompletionRevision = 0;
 	let shopSource: typeof shop, shopPresentation: typeof shop;
 	/*
@@ -557,7 +566,8 @@ holdAnswer
 An open answer waits behind the inbound stream (the reference frames, or
 any frame at all): its deadline reaches until, never past the limit the
 first hold fixed - a stream that never ends must not keep an answer open
-forever. The mall's open request rides the same stream and holds with it.
+forever. A mall purchase rides the same stream and holds with it; a
+catalogue read (a shop's, the mall's) keeps its own fixed wait.
 ================
 	*/
 	function holdAnswer( now: number, until: number, limit: number ) {
@@ -578,8 +588,32 @@ for the Magic Pang window's own slot (CIFItemSlot_DispatchActivation
 ================
 	*/
 	function busy() {
-		return pending !== null || mall.pending() || timedOut || alchemy.state().pending ||
+		return laneBusy() || reading();
+	}
+	/*
+================
+laneBusy
+
+The item lane proper: a request whose answer moves, spends or changes an
+item (a move, a use, a purchase, a sale, a repair), or a desynchronized bag.
+Item use waits on this alone.
+================
+	*/
+	function laneBusy() {
+		return pending !== null || mall.purchasing() || timedOut || alchemy.state().pending ||
 			magicOption.state().phase === "waiting";
+	}
+	/*
+================
+reading
+
+Port-only: a catalogue read is out - a shop's goods (shopOpening) or the
+Item Mall's. It moves nothing, so potions and scrolls still go out while
+it waits; every other bag command waits for it, as before.
+================
+	*/
+	function reading() {
+		return shopOpening !== null || mall.reading();
 	}
 	/*
 ================
@@ -1013,6 +1047,9 @@ bootstrap
 			slots.clear();
 			avatars.clear();
 			pending = null;
+			// A shop open the re-entry outlived is no longer answered: held, it
+			// kept the lane busy for its 10 s and then told a stale refusal.
+			shopOpening = null;
 			shop = undefined;
 			timedOut = false;
 			timedOutRequest = "";
@@ -1806,7 +1843,7 @@ openShop
 			const frame = { opcode: NPC_ACTION_REQUEST_OPCODE, payload };
 			send( frame );
 			if ( shop?.npc !== gid ) shop = undefined;
-			pending = { opcode: 11, source: 0, npc: gid, deadline: now + 10000 };
+			shopOpening = { npc: gid, deadline: now + CATALOG_ANSWER_MS };
 			return frame;
 		},
 		/*
@@ -1954,7 +1991,8 @@ use
 		use( n: number, now = 0, context?: CosItemUseContext, message?: string, links: readonly ChatLinkRef[] = [] ) {
 			if ( timedOut ) throw Error( timeoutMessage() );
 			const item = slots.get( slot( n ) );
-			if ( !item || busy() ) {
+			// A catalogue read out (reading) holds no use: only the lane does.
+			if ( !item || laneBusy() ) {
 				throw new Error( "Item use unavailable" );
 			}
 			if ( itemCooldown( itemCooldowns, item.typeFlags, now ) ) return null;
@@ -2106,8 +2144,8 @@ receive
 				// 75AE50 kind 2: the NPC refused the function request (category 13,
 				// e.g. code 4 too far). No catalogue follows a refused shop open, so
 				// release it now; gameplay owns the notice.
-				if ( p[0] === 2 && pending?.opcode === 11 ) {
-					pending = null;
+				if ( p[0] === 2 && shopOpening ) {
+					shopOpening = null;
 					shop = undefined;
 					shopCompletionRevision++;
 					error = null;
@@ -2306,9 +2344,11 @@ receive
 						}) ),
 						specialty: specialtyShopPage( parsed.offers )
 					};
-				if ( pending?.opcode !== 11 || pending.npc !== next.npc ) return true;
+				// A catalogue no open waits for (a late one, another sharing
+				// client's) is set aside.
+				if ( shopOpening?.npc !== next.npc ) return true;
 				shop = next;
-				pending = null;
+				shopOpening = null;
 				shopCompletionRevision++;
 				error = next.error ?? null;
 				return true;
@@ -2719,7 +2759,8 @@ step
 		step( now: number ) {
 			const rentalUpdates = companionRentals.step( slots.values(), now );
 			for ( const item of rentalUpdates ) slots.set( item.slot, item );
-			mall.step( now );
+			// A catalogue read that retired unanswered changed the mall's state.
+			const mallRetired = mall.step( now );
 			market.expire( now );
 			const active = itemCooldowns.filter( row => now < row.startedAtMs + row.durationMs ),
 				expired = active.length !== itemCooldowns.length;
@@ -2735,8 +2776,10 @@ step
 				return true;
 			}
 			if ( phase !== gacha.state().phase ) return true;
-			if ( pending?.opcode === 11 && now >= pending.deadline ) {
-				pending = null;
+			// An unanswered catalogue read moved nothing: it retires with its
+			// notice, and the session lives on (a late catalogue is set aside).
+			if ( shopOpening && now >= shopOpening.deadline ) {
+				shopOpening = null;
 				shop = undefined;
 				shopCompletionRevision++;
 				error = "Merchant did not open the shop";
@@ -2757,7 +2800,7 @@ step
 				timedOut = true;
 				throw Error( timeoutMessage(), { cause: INVENTORY_TRANSACTION_TIMEOUT } );
 			}
-			return unlocked || expired || rentalUpdates.length > 0;
+			return unlocked || expired || rentalUpdates.length > 0 || mallRetired;
 		},
 		bag,
 		/*
@@ -2816,6 +2859,7 @@ state
 				inventory: bag(),
 				itemFlashes,
 				inventoryPending: busy(),
+				itemUseBusy: laneBusy(),
 				error
 			};
 		},
@@ -2842,6 +2886,7 @@ clear
 			arena.clear();
 			mallDelivery = null;
 			shop = undefined;
+			shopOpening = null;
 			timedOut = false;
 			timedOutRequest = "";
 			timedOutDetail = "";

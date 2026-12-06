@@ -5,6 +5,8 @@ mall.ts - one outstanding mall request and its authoritative completion
 
 A purchase stages its currency and inventory projection until the native
 receipt matches. A timed-out purchase requires resynchronization, never retry.
+A catalogue read moves nothing: it waits CATALOG_TIMEOUT_MS, never held by
+the inbound stream, and an unanswered one retires with its reason shown.
 
 ===========================================================================
 */
@@ -17,6 +19,22 @@ import { viewOf } from "@/engine/foundation/binary/byte-view";
 
 const ITEM_MOVE_REQUEST = 0x706d;
 const REQUEST_TIMEOUT_MS = 10000;
+// Port-only: the catalogue read's whole wait. A co-operator's read went
+// unanswered and, held by every inbound frame, kept the bag's lane - its
+// potions with it - for up to 90 s before ending the session (MoonLight,
+// 2026-12-06). It moved nothing, so giving up loses nothing.
+const CATALOG_TIMEOUT_MS = 10000;
+const CATALOG_UNANSWERED = "The Item Mall did not answer";
+// The balances shown with that reason when no catalogue came before it.
+const NO_CATALOG = {
+	tabs: [],
+	offers: [],
+	silk: 0,
+	earnedSilk: 0,
+	earnedTradable: false,
+	giftSilk: 0,
+	points: 0
+} as const;
 
 // A wallet field is the server's uint32 (domain.MallBalance).
 const MAX_BALANCE = 0xffffffff;
@@ -128,7 +146,7 @@ export function createMall() {
 			if ( request || expired ) throw Error( "Mall request unavailable" );
 			const frame = { opcode: MALL_CATALOG_CONTROL, payload: new Uint8Array() };
 			request = "catalog";
-			deadline = now + REQUEST_TIMEOUT_MS;
+			deadline = now + CATALOG_TIMEOUT_MS;
 			holdLimit = 0;
 			firstHeldAt = undefined;
 			if ( state ) state = { ...state, pending: true, error: undefined };
@@ -193,6 +211,12 @@ export function createMall() {
 				request = null;
 				return undefined;
 			}
+			// A purchase's own answer always brings its goods (itemmall.go
+			// mallFrame). One with none is a catalogue: the late answer to a
+			// read that gave up (step), or another sharing client's open shown
+			// to the playing one. Set aside: the purchase still waits on its
+			// goods and receipt, and a receipt without them still fails.
+			if ( decoded.items === undefined ) return undefined;
 			if ( !Array.isArray( decoded.items ) || decoded.items.length === 0 ) throw Error( "Missing mall delivery" );
 			staged = decoded.state;
 			return decoded.items;
@@ -306,7 +330,8 @@ export function createMall() {
   ================
   */
 		holdUntil( now: number, until: number, limit: number ) {
-			if ( !request ) return;
+			// A catalogue read keeps its own fixed wait (CATALOG_TIMEOUT_MS).
+			if ( !request || request === "catalog" ) return;
 			if ( !holdLimit ) firstHeldAt = now;
 			holdLimit ||= limit;
 			deadline = Math.max( deadline, Math.min( until, holdLimit ) );
@@ -314,12 +339,24 @@ export function createMall() {
 		/*
   ================
   step
+
+  True when an unanswered catalogue read retired: the mall changed.
   ================
   */
-		step( now: number ) {
+		step( now: number ): boolean {
 			if ( silk?.pending && now >= silkDeadline ) {
 				silk = { ...silk, pending: false };
 				silkDeadline = 0;
+			}
+			if ( request === "catalog" && now >= deadline ) {
+				request = null;
+				state = {
+					...(state ?? NO_CATALOG),
+					pending: false,
+					error: CATALOG_UNANSWERED,
+					revision: ++revision
+				};
+				return true;
 			}
 			if ( request && now >= deadline ) expired = true;
 			// The purchase lane's answer is an item result: a lost one resumes the
@@ -336,6 +373,7 @@ export function createMall() {
 					}
 				);
 			}
+			return false;
 		},
 		/*
   ================
@@ -344,6 +382,24 @@ export function createMall() {
   */
 		pending() {
 			return request !== null;
+		},
+		/*
+  ================
+  purchasing
+
+  A purchase is out: an item transaction, unlike a catalogue read.
+  ================
+  */
+		purchasing() {
+			return request !== null && request !== "catalog";
+		},
+		/*
+  ================
+  reading
+  ================
+  */
+		reading() {
+			return request === "catalog";
 		},
 		/*
   ================
