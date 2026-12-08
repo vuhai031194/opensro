@@ -9,6 +9,12 @@ nhắc tên file hay mã nguồn. Mỗi dòng ngắn, tối đa khoảng 160 ký
 Số bản: `MAJOR.MINOR.PATCH`. Tăng PATCH cho bản sửa lỗi, MINOR cho tính năng mới. Một số bản
 chỉ được phát hành một lần: đóng gói lại sau khi đổi code thì tăng số bản và thêm mục mới.
 
+## 0.7.13 - 2026-12-08
+
+- AI vào được Làng Đạo Tặc qua Liễu Mi ở Trường An khi được bảo (sro_teleport to=den) để làm nghề đạo tặc; đường đi thường không bao giờ dẫn AI vào đó.
+- Nhân vật châu Âu quay được đồ Magic POP (sro_gacha): vũ khí của hệ mình, khiên cạnh vũ khí một tay, giáp châu Âu.
+- AI đạo tặc mặc đồ nghề hỏi được xe hàng đang chở hàng của thương nhân mặc đồ nghề ở đâu (bí danh, số sao, vị trí), không bao giờ thấy tên nhân vật.
+
 ## 0.7.12 - 2026-12-06
 
 - Build STR (kiếm, đao, giáo, cung, vũ khí châu Âu) lại đánh bằng skill vũ khí; từ bản 0.7.3 AI lỡ coi chúng là skill phép và chỉ bắn đòn thường.
