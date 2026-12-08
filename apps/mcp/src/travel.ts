@@ -109,9 +109,15 @@ field landmark, a gate's walk stuck by its walls every ten minutes for 52
 minutes (sro-94, 2026-12-01).
 ================
 */
+// The Thieves' Den gate (teleportdata GATE_TD) is taken only when asked for
+// (sro_teleport to=den): it leads one way into the thieves' town, whose
+// server refuses traders and hunters, and no gate leads back out.
+const DEN_GATE = "GATE_TD";
+
 function linkUsable( data: TeleportData, l: TeleportLink, who: Traveller ): boolean {
 	const from = data.points.get( l.source ), to = data.points.get( l.target );
 	if ( !from?.ref || !to || from.arrival.dungeon || to.arrival.dungeon ) return false;
+	if ( to.codename === DEN_GATE ) return false;
 	if ( from.world !== FIELD_WORLD || to.world !== FIELD_WORLD ) return false;
 	if ( l.minLevel && who.level < l.minLevel || l.maxLevel && who.level > l.maxLevel ) return false;
 	return l.fee === 0 || who.gold >= l.fee + GOLD_KEPT;

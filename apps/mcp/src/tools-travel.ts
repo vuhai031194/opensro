@@ -40,7 +40,11 @@ const TOWN_CODES: Readonly<Record<string, string>> = {
 	hotan: "_KT_",
 	khotan: "_KT_",
 	constantinople: "_EU_",
-	samarkand: "_CA_"
+	samarkand: "_CA_",
+	// The Thieves' Den (GATE_TD; "Thief Town", "Làng Đạo Tặc" by name).
+	den: "_TD_",
+	thiefden: "_TD_",
+	banditden: "_TD_"
 };
 
 // Lower case without the Vietnamese marks: "Don Hoang" finds "Đôn Hoàng".

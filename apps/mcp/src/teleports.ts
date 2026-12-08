@@ -17,7 +17,7 @@ comes back as a notice.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { toWorld, type WorldPoint } from "./geo";
-import { readUtf16Rows } from "./names";
+import { places, readUtf16Rows, refForCodename } from "./names";
 
 // teleportdata's world column (portal_catalog.go): 1 is the open field. A
 // fortress's gates lead into its own world (Hotan's is 4), arenas and
@@ -53,9 +53,19 @@ export interface TeleportData {
 /*
 ================
 parseTeleports
+
+A point served by an NPC rather than a building (GATE_NPC_CH_KISAENG6, the
+Jangan Gisaeng's way into the Thieves' Den) carries region 0 and no
+coordinates: it stands where its NPC stands (npcAt). Placed at region 0,
+it was never "near" anyone and the den could not be entered (play,
+2026-12-08). One whose NPC is not known is left out.
 ================
 */
-export function parseTeleports( pointRows: readonly string[][], linkRows: readonly string[][] ): TeleportData {
+export function parseTeleports(
+	pointRows: readonly string[][],
+	linkRows: readonly string[][],
+	npcAt: ( ref: number ) => WorldPoint | undefined = () => undefined
+): TeleportData {
 	const points = new Map<number, TeleportPoint>();
 	for ( const r of pointRows ) {
 		if ( r[0] !== "1" ) continue;
@@ -69,12 +79,14 @@ export function parseTeleports( pointRows: readonly string[][], linkRows: readon
 			!Number.isInteger( id ) || !Number.isFinite( x ) || !Number.isFinite( z ) || !Number.isInteger( region ) ||
 			!Number.isInteger( world )
 		) continue;
+		const arrival = region === 0 ? npcAt( ref ) : toWorld( region, x, z );
+		if ( !arrival ) continue;
 		points.set( id, {
 			id,
 			codename: r[2] ?? "",
 			ref,
 			zoneSymbol: r[4] ?? "",
-			arrival: toWorld( region, x, z ),
+			arrival,
 			world
 		} );
 	}
@@ -105,9 +117,21 @@ export function loadTeleports( textdataDir: string ): TeleportData {
 	if ( cache ) return cache;
 	const pointsFile = join( textdataDir, "teleportdata.txt" ), linksFile = join( textdataDir, "teleportlink.txt" );
 	cache = existsSync( pointsFile ) && existsSync( linksFile ) ?
-		parseTeleports( readUtf16Rows( pointsFile ), readUtf16Rows( linksFile ) ) :
+		parseTeleports( readUtf16Rows( pointsFile ), readUtf16Rows( linksFile ), npcStand ) :
 		{ points: new Map(), links: [] };
 	return cache;
+}
+
+/*
+================
+npcStand
+
+Where the NPC of a reference stands, from the NPC directory (names.ts places).
+================
+*/
+function npcStand( ref: number ): WorldPoint | undefined {
+	const place = ref ? places.find( p => refForCodename( p.codename ) === ref ) : undefined;
+	return place ? toWorld( place.regionId, place.x, place.z ) : undefined;
 }
 
 export function linksFrom( data: TeleportData, source: number ): TeleportLink[] {

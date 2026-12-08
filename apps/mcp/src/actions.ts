@@ -37,6 +37,7 @@ const NPC_SERVICES: readonly [number, string][] = [
 	[ 0x2, "talk" ],
 	[ 0x8, "repair" ],
 	[ 0x40, "return point" ],
+	[ 0x80, "teleport" ],
 	[ 0x200, "withdraw" ],
 	[ 0x4000, "guild storage" ]
 ];

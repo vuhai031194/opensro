@@ -264,3 +264,40 @@ test("A teleport is asked for by its #id, its name with or without marks, or a t
 	assert.equal( goesTo( "Jangan", dock ), true );
 	assert.equal( goesTo( "Hotan", donwhang ), false );
 });
+
+// Play, 2026-12-08: the Jangan Gisaeng's gate into the Thieves' Den (teleportdata 7,
+// GATE_NPC_CH_KISAENG6, NPC 2046) has region 0 and no coordinates; placed there it was
+// never near anyone and "to=den" found nothing.
+const DEN_ROWS = [
+	[ "1", "7", "GATE_NPC_CH_KISAENG6", "2046", "SN_ZONE_25022", "0", "0", "0", "0", "0", "0", "0", "1" ],
+	[ "1", "8", "GATE_TD", "2197", "SN_ZONE_25022", "24758", "760", "-28", "900", "80", "0", "1", "1" ]
+];
+const DEN_LINK = [ "1", "7", "8", "0", "0", "0", "2", ...Array( 14 ).fill( "0" ) ];
+
+test("A gate an NPC serves stands where its NPC stands, and is left out when the NPC is unknown", async () => {
+	const { parseTeleports } = await import( "../src/teleports" );
+	const gisaeng = at( 6209, 997 );
+	const placed = parseTeleports( DEN_ROWS, [ DEN_LINK ], ref => ref === 2046 ? gisaeng : undefined );
+	assert.deepEqual( placed.points.get( 7 )?.arrival, gisaeng );
+	assert.deepEqual( placed.links.map( l => [ l.source, l.target ] ), [ [ 7, 8 ] ] );
+	const unknown = parseTeleports( DEN_ROWS, [ DEN_LINK ] );
+	assert.equal( unknown.points.has( 7 ), false );
+	assert.equal( unknown.links.length, 0 );
+});
+
+test("The Thieves' Den is asked for as den or by its name, and no planned way goes through it", async () => {
+	const { goesTo } = await import( "../src/tools-travel" );
+	assert.equal( goesTo( "den", { id: 8, name: "Thief Town", codename: "GATE_TD" } ), true );
+	assert.equal( goesTo( "Đạo Tặc", { id: 8, name: "Làng Đạo Tặc", codename: "GATE_TD" } ), true );
+	assert.equal( goesTo( "den", { id: 2, name: "Đôn Hoàng", codename: "GATE_WC" } ), false );
+	// The den one hop off, its land beyond a river: a hunt's way never takes it.
+	const den: TeleportData = {
+		points: new Map( [
+			point( 1, 600, 400 ),
+			[ 2, { id: 2, codename: "GATE_TD", ref: 102, zoneSymbol: "P2", arrival: at( 600, 700 ), world: 1 } ]
+		] ),
+		links: [ link( 1, 2, 0 ) ]
+	};
+	const journeys = new Journeys( walker(), () => den );
+	assert.equal( await journeys.plan( at( 0, 0 ), at( 600, 800 ), RICH ), null );
+});
