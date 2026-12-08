@@ -44,7 +44,7 @@ export const AMMO_CODENAMES: Readonly<Record<number, RegExp>> = {
 };
 
 // Weapon kinds (gear.ts WEAPON_KINDS) by the codename part that names them.
-const WEAPON_PARTS: Readonly<Record<string, number>> = {
+export const WEAPON_PARTS: Readonly<Record<string, number>> = {
 	CH_SWORD: 2,
 	CH_BLADE: 3,
 	CH_SPEAR: 4,

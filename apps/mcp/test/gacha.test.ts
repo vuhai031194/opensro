@@ -47,6 +47,31 @@ test("the weapon mastery anywhere in the build, the worn kind, and a shield besi
 	);
 });
 
+test("a European build draws European gear from the European groups", () => {
+	// Owner, 2026-12-08: European characters drew nothing.
+	const warrior = { key: "warrior", masteries: [ 513, 518 ], stats: "str" as const };
+	const set = wantedPieces( { degree: 3, pieces: "set" }, warrior, [], false );
+	assert.ok( set[0]!.codename.test( "ITEM_EU_SWORD_03_C_RARE" ) && set[0]!.group === 5 );
+	assert.ok( set[1]!.codename.test( "ITEM_EU_SHIELD_03_C_RARE" ) && set[1]!.group === 5 );
+	assert.ok( set.slice( 2 ).every( w => w.group === 7 ) && set.length === 8 );
+	assert.ok( set.some( w => w.codename.test( "ITEM_EU_M_HEAVY_03_BA_C_RARE" ) ) );
+	assert.ok( !set.some( w => w.codename.test( "ITEM_CH_SWORD_03_C_RARE" ) ) );
+	// The worn weapon of either mastery; a two-handed one takes no shield.
+	const axe = wantedPieces( { degree: 5, pieces: "weapon" }, warrior, [ "ITEM_EU_AXE_04_A" ], false );
+	assert.deepEqual( axe.map( w => w.name ), [ "D5 axe" ] );
+	const support = { key: "custom", masteries: [ 518, 517 ], stats: "int" as const };
+	const harp = wantedPieces( { degree: 2, pieces: "set" }, support, [ "ITEM_EU_HARP_01_A" ], true );
+	assert.ok( harp[0]!.codename.test( "ITEM_EU_HARP_02_C_RARE" ) && harp.length === 7 );
+	assert.ok( harp.slice( 1 ).every( w => w.group === 8 ) );
+	assert.ok( harp.some( w => w.codename.test( "ITEM_EU_W_CLOTHES_02_HA_C_RARE" ) ) );
+	// Nothing worn: the first mastery's weapon, a cleric's staff with its shield.
+	assert.deepEqual(
+		wantedPieces( { degree: 2, pieces: "weapon" }, support, [], true ).map( w => w.name ),
+		[ "D2 staff", "D2 shield" ]
+	);
+	assert.ok( drawsFemale( undefined, "", [ "ITEM_EU_W_LIGHT_01_BA_A" ] ) );
+});
+
 test("pieces already held are not drawn again, other seals do not count", () => {
 	const wanted = wantedPieces( { degree: 6, pieces: "weapon" }, BOW, [], true );
 	assert.equal( missingPieces( wanted, [ "ITEM_CH_BOW_06_B_RARE", "ITEM_CH_BOW_06_C" ] ).length, 1 );

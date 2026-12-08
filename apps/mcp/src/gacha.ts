@@ -35,6 +35,8 @@ import type { SavedBuild } from "./builds";
 import type { HeadlessClient } from "./client";
 import { buyMallItem } from "./mall";
 import { distance } from "./geo";
+import { TWO_HANDED_KINDS } from "./gear";
+import { WEAPON_PARTS } from "./loot";
 import type { NavQuery } from "./nav";
 import { codenameForRef } from "./names";
 import { bodySex, junkNow, sellJunk, storeAway, storeNow, wearUpgrades } from "./outfit";
@@ -45,24 +47,33 @@ const MACHINE = "npc_ch_gacha_machine";
 const GUIDE = "npc_ch_gacha_operator";
 const CARD = "ITEM_MALL_GACHA_CARD";
 const COUPON = /^ITEM_MALL_GACHA_CARD_(WIN|LOSE)/;
-// The server's prize-list filter numbers (item/gacha/vsro_seals.go).
+// The server's prize-list filter numbers (item/gacha/vsro_seals.go): the
+// European groups follow the Chinese ones in the same order.
 const WEAPON_GROUP = 1;
 const ARMOUR_GROUP_MALE = 3;
 const ARMOUR_GROUP_FEMALE = 4;
+const EUROPEAN_GROUPS_AFTER = 4;
 const SUN_SEAL = 3;
 // The weapon, a shield beside a one-handed one, and the six armour pieces:
 // the owner's full set.
 const ARMOUR_PARTS = [ "HA", "SA", "BA", "LA", "AA", "FA" ] as const;
-// Weapon masteries and the weapons each fights with, the first drawn when
-// none of them is worn: sword and blade take a shield (gear.ts
-// TWO_HANDED_KINDS), the rest are held in both hands.
+// Weapon masteries and the weapons each fights with (the weapon the
+// mastery's skills ask for in skilldata), the first drawn when none of them
+// is worn. Owner, 2026-12-08: European characters draw too; their
+// masteries (builds.ts MASTERY) start at 513.
 const WEAPONS: Readonly<Record<number, readonly string[]>> = {
 	257: [ "SWORD", "BLADE" ],
 	258: [ "SPEAR", "TBLADE" ],
-	259: [ "BOW" ]
+	259: [ "BOW" ],
+	513: [ "SWORD", "TSWORD", "AXE" ],
+	514: [ "TSTAFF" ],
+	515: [ "CROSSBOW", "DAGGER" ],
+	516: [ "DARKSTAFF" ],
+	517: [ "HARP" ],
+	518: [ "STAFF" ]
 };
-const WITH_SHIELD: ReadonlySet<string> = new Set( [ "SWORD", "BLADE" ] );
-const WORN_WEAPON = /^ITEM_CH_(SWORD|BLADE|SPEAR|TBLADE|BOW)_/;
+const FIRST_EUROPEAN_MASTERY = 513;
+const WORN_WEAPON = /^ITEM_(?:CH|EU)_([A-Z]+)_\d\d_/;
 // Cards bought at once: at least CARD_BATCH, then a share of those rolled so
 // far, so that a win leaves few over. And the bag slots left for what the guide
 // hands out.
@@ -111,12 +122,14 @@ export interface WantedPiece {
 wantedPieces
 
 The Seal of Sun codenames an order asks for: the weapon of the build's
-weapon mastery, wherever the build lists it, of the kind worn (a blade
+weapon masteries, wherever the build lists them, of the kind worn (a blade
 user drew a sword; a Force or Lightning build first drew nothing, playtest
 2026-11-30); a shield beside a one-handed weapon, at every degree (owner,
 2026-12-01); and for a set the six armour pieces of the character's cloth, protector or heavy line and
 gender, as its worn armour shows them (cloth for a full-INT build with
-none worn).
+none worn). A build of European masteries draws European gear from the
+European groups: drawn as Chinese gear, it asked for no piece it could
+wear (owner, 2026-12-08).
 ================
 */
 export function wantedPieces(
@@ -126,25 +139,32 @@ export function wantedPieces(
 	female: boolean
 ): WantedPiece[] {
 	const dd = String( order.degree ).padStart( 2, "0" );
-	const kinds = WEAPONS[build?.masteries.find( m => WEAPONS[m] ) ?? 0];
-	if ( !kinds ) throw new Error( "The build names no weapon mastery: save one with sro_build action=set" );
+	const masteries = build?.masteries.filter( m => WEAPONS[m] ) ?? [];
+	if ( !masteries.length ) {
+		throw new Error( "The build names no weapon mastery: save one with sro_build action=set" );
+	}
+	const race = masteries[0]! >= FIRST_EUROPEAN_MASTERY ? "EU" : "CH";
+	const groups = race === "EU" ? EUROPEAN_GROUPS_AFTER : 0;
+	const kinds = masteries.flatMap( m => WEAPONS[m]! );
 	const weapon = worn.map( c => WORN_WEAPON.exec( c )?.[1] ).find( k => !!k && kinds.includes( k ) ) ?? kinds[0]!;
 	const piece = ( name: string, group: number, codename: string ): WantedPiece => ({
 		name: `D${order.degree} ${name}`,
-		group,
+		group: group + groups,
 		degree: order.degree,
-		codename: new RegExp( `^${codename}_C_RARE$` )
+		codename: new RegExp( `^ITEM_${race}_${codename}_C_RARE$` )
 	});
-	const out = [ piece( weapon.toLowerCase(), WEAPON_GROUP, `ITEM_CH_${weapon}_${dd}` ) ];
-	if ( WITH_SHIELD.has( weapon ) ) out.push( piece( "shield", WEAPON_GROUP, `ITEM_CH_SHIELD_${dd}` ) );
+	const out = [ piece( weapon.toLowerCase(), WEAPON_GROUP, `${weapon}_${dd}` ) ];
+	if ( !TWO_HANDED_KINDS.has( WEAPON_PARTS[`${race}_${weapon}`] ?? 0 ) ) {
+		out.push( piece( "shield", WEAPON_GROUP, `SHIELD_${dd}` ) );
+	}
 	if ( order.pieces === "weapon" ) return out;
-	const armour = worn.map( c => /^ITEM_CH_[MW]_(CLOTHES|LIGHT|HEAVY)_/.exec( c )?.[1] ).find( Boolean ) ??
+	const armour = worn.map( c => /^ITEM_(?:CH|EU)_[MW]_(CLOTHES|LIGHT|HEAVY)_/.exec( c )?.[1] ).find( Boolean ) ??
 		(build?.stats === "str" ? "HEAVY" : "CLOTHES");
 	for ( const part of ARMOUR_PARTS ) {
 		out.push( piece(
 			`${armour.toLowerCase()} ${part}`,
 			female ? ARMOUR_GROUP_FEMALE : ARMOUR_GROUP_MALE,
-			`ITEM_CH_${female ? "W" : "M"}_${armour}_${dd}_${part}`
+			`${female ? "W" : "M"}_${armour}_${dd}_${part}`
 		) );
 	}
 	return out;
@@ -176,7 +196,7 @@ again, 203,000 gold of them sold).
 */
 export function drawsFemale( sex: string | undefined, model: string, worn: readonly string[] ): boolean {
 	if ( sex ) return sex === "W";
-	return /_WOMAN_/.test( model ) || worn.some( codename => /^ITEM_CH_W_/.test( codename ) );
+	return /_WOMAN_/.test( model ) || worn.some( codename => /^ITEM_(?:CH|EU)_W_/.test( codename ) );
 }
 
 /*
