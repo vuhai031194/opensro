@@ -336,6 +336,7 @@ type API struct {
 	characterKeys           bool
 	keyRevoked              func(divisionID, characterName string, role characterkey.Role)
 	viewerCount             func(divisionID, characterName string) int
+	thiefCaravans           ThiefCaravansQuery
 	keys                    keyBook
 
 	allowedOrigins map[string]struct{}
@@ -613,6 +614,13 @@ func (api *API) Handler() http.Handler {
 		KeyEntryPath,
 		api.requireRunning(
 			releaseprotocol.Require(http.HandlerFunc(api.handleKeyEntry)),
+		),
+	)
+	// Port-only, not native (thief_caravans.go): off answers DISABLED.
+	mux.Handle(
+		ThiefCaravansPath,
+		api.requireRunning(
+			releaseprotocol.Require(http.HandlerFunc(api.handleThiefCaravans)),
 		),
 	)
 	mux.HandleFunc("/marks/", api.handleGuildMark)

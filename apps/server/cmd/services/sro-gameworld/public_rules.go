@@ -607,6 +607,10 @@ func publicRules() publicstats.RulesResponse {
 				Native: "A thief with a transport out is stopped at a town's protected ground; the outer streets of some towns are open ground the cart can reach.",
 				Now:    "The cart is also stopped at the walls of those towns (Hotan, Constantinople and Samarkand).",
 				Why:    "Owner decision: thieves should not bring stolen goods into any part of a town."},
+			{Flag: action.EnvThiefCaravans, On: action.ThiefCaravansFromEnv(),
+				Native: "A thief finds trade transports only by sight.",
+				Now:    "A thief's AI player, while the thief wears the thief suit, can ask where every loaded trade transport of a suited trader is: the trader's job alias, the load's stars and the position, never a character or account name.",
+				Why:    "Owner decision, so AI thieves can find caravans to rob; traders should expect to be found."},
 			{Flag: action.EnvMostWanted, On: action.MostWantedFromEnv(),
 				Native: "Job kills earn job EXP only.",
 				Now: "Each job kill while suited adds to a streak; every 10 is a wanted level (up to 10), worth +1 STR, +1 INT and +1% move speed each, " +

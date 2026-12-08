@@ -169,12 +169,15 @@ export type SessionCommand =
 	// Port-only, not native (SRO_AI_SHARED): one call on the AI players'
 	// shared board, posted with the control key the session signed in
 	// with; spot and seat are the board's entries (agent/aishared), sent
-	// as given. The answer lands in aiSharedResult below.
+	// as given. The answer lands in aiSharedResult below. caravans also
+	// asks for the trade transports a thief in its suit may hunt (the
+	// shard's SRO_THIEF_CARAVANS).
 	| {
 		readonly kind: "ai-shared";
 		readonly operationId: number;
 		readonly spot?: Readonly<Record<string, number | string>>;
 		readonly seat?: Readonly<Record<string, number>>;
+		readonly caravans?: boolean;
 	}
 	| {
 		readonly kind: "logout";

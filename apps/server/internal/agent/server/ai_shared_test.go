@@ -96,3 +96,63 @@ func TestAISharedFilesUnderTheKeysCharacter(t *testing.T) {
 		t.Fatalf("off = %d %s", response.Code, response.Body.String())
 	}
 }
+
+/*
+================
+TestAISharedRelaysTheThiefCaravans
+
+With caravans set the Agent asks the shard's thief caravan route with the
+key alone (the shard's decoder refuses any other field) and returns the
+shard's list beside the board, or the shard's refusal as caravansCode.
+================
+*/
+func TestAISharedRelaysTheThiefCaravans(t *testing.T) {
+	refusal := ""
+	worker := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != shardThiefCaravansPath {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "accountId": "tester", "characterName": "Zin",
+				"role": "control"})
+			return
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var body struct {
+			Key string `json:"key"`
+		}
+		if err := decoder.Decode(&body); err != nil || body.Key != "SROC-1" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "code": "BAD_REQUEST"})
+			return
+		}
+		if refusal != "" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "code": refusal})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "caravans": []map[string]any{
+			{"alias": "Merchant", "stars": 3, "regionId": 0x5d87, "x": 100, "z": 200}}})
+	})
+	fixture := newAgentFixture(t, worker, worker, func(config *Config) {
+		board, err := aishared.New(config.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.AIShared = board
+	})
+	publishFixtureLease(t, fixture, "alpha", "worker-alpha", 1, 0)
+	post := func() map[string]any {
+		return decodeObject(t, performJSON(t, fixture.handler, http.MethodPost, aiSharedPath,
+			`{"key":"SROC-1","serverId":"alpha","caravans":true}`, ""))
+	}
+	answer := post()
+	caravans, _ := answer["caravans"].([]any)
+	if answer["ok"] != true || answer["spots"] == nil || len(caravans) != 1 || answer["caravansCode"] != nil {
+		t.Fatalf("answer = %v", answer)
+	}
+	if row, _ := caravans[0].(map[string]any); row["alias"] != "Merchant" || row["stars"] != float64(3) {
+		t.Fatalf("row = %v", row)
+	}
+	refusal = "NO_SUIT"
+	if refused := post(); refused["ok"] != true || refused["caravansCode"] != "NO_SUIT" || refused["caravans"] != nil {
+		t.Fatalf("refused = %v", refused)
+	}
+}

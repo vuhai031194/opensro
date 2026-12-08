@@ -360,7 +360,8 @@ One call at a time; the answer is published by operation.
 			key: key.key,
 			serverId: key.serverId,
 			...(command.spot ? { spot: command.spot } : {}),
-			...(command.seat ? { seat: command.seat } : {})
+			...(command.seat ? { seat: command.seat } : {}),
+			...(command.caravans ? { caravans: true } : {})
 		};
 		http.aiShared( identity.apiBase, body, AbortSignal.timeout( AI_SHARED_TIMEOUT_MS ) ).then(
 			result => {

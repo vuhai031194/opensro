@@ -15,6 +15,10 @@ still checked on every call, so a blocked account stops at once and a
 revoked key within aiSharedKeyLifetime. The key is never logged or kept.
 
 One POST both posts (a spot, a seat, or neither) and answers the board.
+With caravans set it also asks the shard for the trade transports a thief
+in its suit may hunt (owner, 2026-12-08; the shard's SRO_THIEF_CARAVANS,
+agent/api thief_caravans.go): the shard resolves the key itself and decides,
+and its refusal comes back as caravansCode beside the board.
 
 ===========================================================================
 */
@@ -23,6 +27,7 @@ package agentserver
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -68,6 +73,7 @@ func (server *Server) handleAIShared(w http.ResponseWriter, r *http.Request) {
 		ServerID string         `json:"serverId"`
 		Spot     *aishared.Spot `json:"spot"`
 		Seat     *aishared.Seat `json:"seat"`
+		Caravans bool           `json:"caravans"`
 	}
 	if err := decodeJSON(r, &request); err != nil || request.Key == "" || len(request.Key) > maxKeyBytes {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "code": "BAD_REQUEST"})
@@ -95,7 +101,40 @@ func (server *Server) handleAIShared(w http.ResponseWriter, r *http.Request) {
 		refuse(err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "now": view.Now, "spots": view.Spots, "seats": view.Seats})
+	result := map[string]any{"ok": true, "now": view.Now, "spots": view.Spots, "seats": view.Seats}
+	if request.Caravans {
+		caravans, code := server.thiefCaravans(w, r, request.Key, request.ServerID)
+		if code != "" {
+			result["caravansCode"] = code
+		} else {
+			result["caravans"] = caravans
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+/*
+================
+thiefCaravans
+
+The shard's trade transport list for the key's character, or the code it
+refused with. The shard checks the key and the character again: the board's
+remembered answer says nothing about the character's job.
+================
+*/
+func (server *Server) thiefCaravans(w http.ResponseWriter, r *http.Request, key, serverID string) (json.RawMessage, string) {
+	definition, ok := server.catalog.Resolve(serverID)
+	if !ok || !definition.Enabled {
+		return nil, "UNKNOWN_SHARD"
+	}
+	answer, _, ok := server.askShardKey(w, keyAsk{r: r, definition: definition, key: key, path: shardThiefCaravansPath})
+	if !ok {
+		return nil, answer.Code
+	}
+	if len(answer.Caravans) == 0 {
+		return json.RawMessage("[]"), ""
+	}
+	return answer.Caravans, ""
 }
 
 /*

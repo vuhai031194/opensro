@@ -593,6 +593,7 @@ export class HeadlessClient {
 	aiShared( entry: {
 		spot?: Readonly<Record<string, number | string>>;
 		seat?: Readonly<Record<string, number>>;
+		caravans?: boolean;
 	} ): Promise<AiSharedResult> {
 		const operationId = Date.now() % 1000000;
 		this.sessionCommand( { kind: "ai-shared", operationId, ...entry } );

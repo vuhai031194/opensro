@@ -18,7 +18,7 @@ import { itemEquipmentOverlay } from "@/engine/foundation/ui/item-equipment-over
 import { BAG_FIRST_SLOT, closeNpc, goToNpc, openShop } from "./actions";
 import type { HeadlessClient } from "./client";
 import { fail, guard, ok, requireWorld, type Ctx, pauseHunt } from "./context";
-import { distance, toWorld } from "./geo";
+import { distance, toWorld, type WorldPoint } from "./geo";
 import { codenameForRef, nameForCodename, places, text } from "./names";
 import { noticeMark, noticesSince } from "./notices";
 
@@ -87,6 +87,63 @@ function jobText( c: HeadlessClient ): string {
 	return lines.join( "\n" );
 }
 
+// The caravans listed at most, nearest first.
+const CARAVANS_SHOWN = 15;
+// Why the server shared no caravans (Agent ai_shared.go caravansCode,
+// agent/api thief_caravans.go).
+const CARAVAN_REFUSALS: Readonly<Record<string, string>> = {
+	DISABLED: "this server does not share the caravans",
+	AI_SHARED_DISABLED: "this server does not share the caravans",
+	NOT_THIEF: "the server does not count this character as a thief",
+	NO_SUIT: "the server does not see the thief suit worn",
+	NOT_IN_WORLD: "the server does not see this character in the world",
+	NO_KEY: "only a session signed in with the character's control key may ask",
+	CONTROL_KEY_REQUIRED: "only a session signed in with the character's control key may ask",
+	RATE_LIMITED: "asked too often: wait a minute"
+};
+
+/*
+================
+caravansText
+
+The server's trade transport list (Agent /title/ai-shared with caravans),
+nearest first from here, in words. The server sends each transport's pose
+region-local (agent/api thief_caravans.go), as the monster query does.
+================
+*/
+export function caravansText(
+	body: unknown,
+	code: string | undefined,
+	here: WorldPoint | undefined
+): ReturnType<typeof ok> {
+	const answer = (body ?? {}) as { caravans?: unknown; caravansCode?: unknown; };
+	const refused = typeof answer.caravansCode === "string" ? answer.caravansCode : code;
+	if ( !Array.isArray( answer.caravans ) ) {
+		return fail( `No caravan list: ${CARAVAN_REFUSALS[refused ?? ""] ?? refused ?? "no answer"}.` );
+	}
+	const rows = answer.caravans.flatMap( raw => {
+		const r = raw as { alias?: unknown; stars?: unknown; regionId?: unknown; x?: unknown; z?: unknown; } | null;
+		if ( !r || typeof r.alias !== "string" || ![ r.regionId, r.x, r.z ].every( Number.isFinite ) ) return [];
+		return [ {
+			alias: r.alias,
+			stars: Number( r.stars ) || 0,
+			...toWorld( Number( r.regionId ), Number( r.x ), Number( r.z ) )
+		} ];
+	} );
+	if ( !rows.length ) return ok( "No trade transport is out on the map now." );
+	const far = ( r: WorldPoint ) => here ? distance( here, r ) : 0;
+	rows.sort( ( a, b ) => far( a ) - far( b ) );
+	const lines = rows.slice( 0, CARAVANS_SHOWN ).map( r =>
+		`${r.alias || "(no alias)"}: ${r.stars} star(s) at (${Math.round( r.x )}, ${Math.round( r.y )})${
+			here ? `, ${Math.round( far( r ) )} units off` : ""
+		}`
+	);
+	const head = `${rows.length} trade transport(s) out${
+		rows.length > CARAVANS_SHOWN ? `, the ${CARAVANS_SHOWN} nearest` : ""
+	}:`;
+	return ok( [ head, ...lines ].join( "\n" ) );
+}
+
 async function talkReady( ctx: Ctx, c: HeadlessClient, codenames: readonly string[] ): Promise<number> {
 	const code = nearestOf( c, codenames );
 	if ( !code ) throw new Error( "No such NPC is known on this map." );
@@ -107,16 +164,20 @@ export function registerJobTools( ctx: Ctx ) {
 		{
 			title: "Job (trader, hunter, thief)",
 			description:
-				"The job system from level 20. action=status (default). action=join job=trader|hunter|thief alias=<2-12 letters, not a character name>: join at the nearest guild (fee (level-20) x 5000 gold; the thief guild is in the Thieves' Den) and take the alias. action=suit_on: buy (if needed) and wear the job suit; job PvP is on while it is worn, and a party must be of the same kind. action=suit_off: in a town. action=leave: at your guild (thieves and hunters wait 7 days to rejoin).",
+				"The job system from level 20. action=status (default). action=join job=trader|hunter|thief alias=<2-12 letters, not a character name>: join at the nearest guild (fee (level-20) x 5000 gold; the thief guild is in the Thieves' Den) and take the alias. action=suit_on: buy (if needed) and wear the job suit; job PvP is on while it is worn, and a party must be of the same kind. action=suit_off: in a town. action=leave: at your guild (thieves and hunters wait 7 days to rejoin). action=caravans (a thief with the suit on, where the server shares them): every loaded trade transport of a trader in the suit, by the trader's job alias, the load's stars and where it is, nearest first.",
 			inputSchema: {
-				action: z.enum( [ "status", "join", "suit_on", "suit_off", "leave" ] ).default( "status" ),
+				action: z.enum( [ "status", "join", "suit_on", "suit_off", "leave", "caravans" ] ).default( "status" ),
 				job: z.enum( [ "trader", "hunter", "thief" ] ).optional(),
 				alias: z.string().regex( /^[A-Za-z0-9_]{2,12}$/ ).optional()
 			}
 		},
 		guard(
 			async (
-				a: { action: "status" | "join" | "suit_on" | "suit_off" | "leave"; job?: JobName; alias?: string; }
+				a: {
+					action: "status" | "join" | "suit_on" | "suit_off" | "leave" | "caravans";
+					job?: JobName;
+					alias?: string;
+				}
 			) => {
 				const { c } = requireWorld( ctx );
 				const g = () => c.gameplay!;
@@ -170,6 +231,14 @@ export function registerJobTools( ctx: Ctx ) {
 
 				const job = JOB_NAMES[current] as JobName | undefined;
 				if ( !job ) return fail( "No job yet: sro_job action=join first." );
+
+				if ( a.action === "caravans" ) {
+					if ( job !== "thief" || !suitWorn( c ) ) {
+						return fail( "Only a thief with the suit on sees the caravans: sro_job action=suit_on first." );
+					}
+					const answer = await c.aiShared( { caravans: true } );
+					return caravansText( answer.body, answer.code, c.localPosition()?.point );
+				}
 
 				if ( a.action === "suit_on" ) {
 					if ( suitWorn( c ) ) return ok( jobText( c ) );

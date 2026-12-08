@@ -31,21 +31,26 @@ const (
 	keyEntryPath = "/title/key-entry"
 	// shardKeyEntryPath is the GameWorld's side (agent/api character_keys.go).
 	shardKeyEntryPath = "/auth/key-entry"
-	maxKeyBytes       = 64
-	keyTicketResolve  = "resolve"
+	// shardThiefCaravansPath is the GameWorld's caravan list for a control
+	// key (agent/api thief_caravans.go). Port-only, not native.
+	shardThiefCaravansPath = "/auth/thief-caravans"
+	maxKeyBytes            = 64
+	keyTicketResolve       = "resolve"
 	// keyAttestationLifetime is how long the shard has to use the Agent's
 	// session for one ticket.
 	keyAttestationLifetime = 30 * time.Second
 )
 
 // keyAsk is one question to a shard about a key; session is the Agent's
-// signed session for the key's account, empty while resolving.
+// signed session for the key's account, empty while resolving. path is the
+// shard's route, the key entry when empty.
 type keyAsk struct {
 	r          *http.Request
 	definition shard.Definition
 	key        string
 	ticket     string
 	session    string
+	path       string
 }
 
 // shardKeyAnswer is the part of the GameWorld's answer the Agent reads.
@@ -57,6 +62,9 @@ type shardKeyAnswer struct {
 	Role          string `json:"role"`
 	Token         string `json:"token"`
 	ExpiresAtUnix int64  `json:"expiresAtUnix"`
+	// Caravans is the thief caravan list (shardThiefCaravansPath), passed on
+	// as the shard wrote it.
+	Caravans json.RawMessage `json:"caravans"`
 }
 
 /*
@@ -165,12 +173,22 @@ func (server *Server) askShardKey(w http.ResponseWriter, ask keyAsk) (shardKeyAn
 	failed := func(code string) (shardKeyAnswer, int, bool) {
 		return shardKeyAnswer{Code: code}, http.StatusBadGateway, false
 	}
-	body, err := json.Marshal(map[string]string{"key": ask.key, "ticket": ask.ticket})
+	// The key entry takes the key and its ticket; the thief caravan route
+	// (no ticket) the key alone, as the shard's strict decoder requires.
+	request := map[string]string{"key": ask.key}
+	if ask.ticket != "" {
+		request["ticket"] = ask.ticket
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return failed("INTERNAL")
 	}
+	path := ask.path
+	if path == "" {
+		path = shardKeyEntryPath
+	}
 	forward, err := http.NewRequestWithContext(ask.r.Context(), http.MethodPost,
-		strings.TrimSuffix(ask.definition.ControlURL, "/")+shardKeyEntryPath, bytes.NewReader(body))
+		strings.TrimSuffix(ask.definition.ControlURL, "/")+path, bytes.NewReader(body))
 	if err != nil {
 		return failed("SHARD_FAILED")
 	}
