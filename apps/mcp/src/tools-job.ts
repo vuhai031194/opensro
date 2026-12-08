@@ -154,13 +154,15 @@ export function registerJobTools( ctx: Ctx ) {
 						);
 						c.command( { kind: "job-alias", gid, mode: 1, alias } );
 						await waitFor( c, () => g().job?.alias === alias );
-						return ok( `Joined the ${a.job}s${
-							g().job?.alias === alias ?
-								` as ${alias}` :
-								`, but the alias "${alias}" was refused (${
-									lastNotice( c, notices )
-								}); join again with another alias`
-						}.\n${jobText( c )}` );
+						return ok(
+							`Joined the ${a.job === "thief" ? "thieves" : `${a.job}s`}${
+								g().job?.alias === alias ?
+									` as ${alias}` :
+									`, but the alias "${alias}" was refused (${
+										lastNotice( c, notices )
+									}); join again with another alias`
+							}.\n${jobText( c )}`
+						);
 					} finally {
 						closeNpc( c );
 					}
